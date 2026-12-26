@@ -1,0 +1,104 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { checkVersion, detectVersion } from '../dist/compatibility.js'
+import { launchArgs } from '../dist/launcher.js'
+
+test('only the exact validated CLI banner is accepted', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'omb-version-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const executable = join(dir, 'fixture')
+  const banner = (value) => writeFileSync(
+    executable,
+    `#!/bin/sh\n[ "$1" = --version ] || exit 1\necho '${value}'\n`,
+    { mode: 0o700 },
+  )
+  assert.throws(() => checkVersion(executable), /requires 2\.1\.354/)
+  for (const value of ['2.1.355 (Claude Code)', '2.1.3540 (Claude Code)', '2.1.354 unknown', '']) {
+    banner(value)
+    assert.throws(() => checkVersion(executable), /requires 2\.1\.354/)
+  }
+  banner('2.1.354 (Claude Code)')
+  checkVersion(executable)
+  banner('2.1.355 (Claude Code)')
+  assert.equal(detectVersion(executable), '2.1.355')
+  for (const bad of ['02.1.354', '2.1.0354', '2.1.355-beta', '2.1', '2.1.354\nother']) {
+    banner(bad + ' (Claude Code)')
+    assert.throws(() => detectVersion(executable), /Unsupported Claude Code/)
+  }
+})
+
+test('the command-line policy pins tool confinement without excluding project settings', () => {
+  const [flag, raw] = launchArgs(['--resume', 'id'], [], {})
+  const { sandbox, permissions } = JSON.parse(raw)
+  assert.equal(flag, '--settings')
+  assert.equal(sandbox.enabled, true)
+  assert.equal(sandbox.failIfUnavailable, true)
+  assert.equal(sandbox.autoAllowBashIfSandboxed, false)
+  assert.equal(sandbox.allowUnsandboxedCommands, false)
+  assert.equal(sandbox.network.allowAllUnixSockets, false)
+  assert.ok(sandbox.filesystem.denyRead.some(path => path.endsWith('/openmodelbridge')))
+  assert.ok(permissions.deny.some(rule => rule.includes('openmodelbridge-claude')))
+  for (const sandbox of [{ enabled: false }, { excludedCommands: ['bash'] }, null])
+    assert.throws(() => launchArgs(['--settings', JSON.stringify({ sandbox })], [], {}))
+  const extra = { permissions: { deny: ['Read(.env)'], defaultMode: 'plan' } }
+  const merged = JSON.parse(launchArgs(['--settings', JSON.stringify(extra)], [], {})[1])
+  assert.ok(merged.permissions.deny.includes('Read(.env)'))
+  assert.equal(merged.permissions.defaultMode, 'plan')
+})
+
+test('off keeps tool isolation without injecting any integration settings', () => {
+  const args = ['--continue', '-p', 'one two']
+  const result = launchArgs(['--settings', '{"theme":"dark"}', ...args], null, {})
+  assert.deepEqual(result.slice(2), args)
+  const { sandbox, permissions, ...user } = JSON.parse(result[1])
+  assert.deepEqual(user, { theme: 'dark' })
+  assert.equal(sandbox.allowUnsandboxedCommands, false)
+  assert.ok(permissions.deny.some(rule => rule.includes('openmodelbridge-claude')))
+  assert.throws(() => launchArgs(['--settings', '{"sandbox":{"enabled":false}}'], null, {}))
+  for (const flag of ['--model', '--fallback-model']) {
+    assert.throws(() => launchArgs([flag, 'omb/ci/shared'], null, {}))
+    assert.throws(() => launchArgs([flag + '=omb/ci/shared'], null, {}))
+  }
+  assert.throws(() => launchArgs(['--settings', '{"model":"omb/ci/shared"}'], null, {}))
+})
+
+test('launcher preserves ordinary arguments and settings while pinning transport', () => {
+  const ordinary = ['--resume', 'session-id', '-p', 'one two', '--', '--settings']
+  const result = launchArgs(ordinary, ['omb/ci/shared'], { NO_PROXY: 'internal' })
+  assert.deepEqual(result.slice(2), ordinary)
+  assert.equal(result[0], '--settings')
+  const settings = JSON.parse(result[1])
+  assert.equal(settings.env.ANTHROPIC_BASE_URL, 'https://127.0.0.1:19003')
+  assert.equal(settings.env.CLAUDE_CODE_USE_BEDROCK, '0')
+  assert.equal(settings.env.CLAUDE_CODE_DISABLE_REPLAYED_THINKING_PROBE, '1')
+  assert.ok(settings.env.NO_PROXY.includes('internal'))
+  assert.equal(settings.modelOverrides['omb/ci/shared'], 'omb/ci/shared')
+  assert.equal(settings.env.ANTHROPIC_API_KEY, undefined)
+  const custom = launchArgs(
+    ['--settings', '{"theme":"dark","env":{"MY_OPTION":"1"}}', '--continue'],
+    [],
+    {},
+  )
+  assert.equal(JSON.parse(custom[1]).theme, 'dark')
+  assert.equal(JSON.parse(custom[1]).env.MY_OPTION, '1')
+  assert.deepEqual(custom.slice(2), ['--continue'])
+  assert.deepEqual(
+    launchArgs(['--settings={}', '--setting-sources=user,project', '/model'], [], {}).slice(2),
+    ['--setting-sources=user,project', '/model'],
+  )
+  for (const flags of [
+    ['--settings'],
+    ['--settings', 'bad'],
+    ['--settings', '{"env":{"CLAUDE_CODE_DISABLE_REPLAYED_THINKING_PROBE":"0"}}'],
+    ['--settings=broken'],
+    ['--setting-sources=project'],
+    ['--settings', './personal.json'],
+    ['--settings', '{"env":{"CLAUDE_CONFIG_DIR":"/tmp/alternate"}}'],
+    ['--settings', '{}', '--settings', '{}'],
+    ['--settings', '{"env":{"ANTHROPIC_BASE_URL":"https://other.invalid"}}'],
+  ])
+    assert.throws(() => launchArgs(flags, [], {}))
+})

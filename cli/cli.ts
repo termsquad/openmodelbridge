@@ -1,0 +1,149 @@
+#!/usr/bin/env node
+import { privatePair, profileDir, selectProfile } from './platform.js'
+import { existsSync, readFileSync } from 'node:fs'
+import { type Speed, codes, names, parseCommand, readyLabel, render } from './config.js'
+import { control, dir, ensure, guard } from './runtime.js'
+import { setup, slots } from './install.js'
+import { line, syncPicker, removing } from './preferences.js'
+import { notice, update } from './update.js'
+async function main() {
+  process.umask(0o077)
+  const [, , op, args = ''] = process.argv
+  if (op === '--version' || op === '-v') {
+    console.log(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version)
+    return
+  }
+  if (!op || op === '--help' || op === '-h') {
+    console.log('OpenModelBridge\n  npx openmodelbridge setup\n  omb\n  omb claude off\n  omb claude on\n  omb update\n  npx openmodelbridge@latest update\n  npx openmodelbridge uninstall')
+    return
+  }
+  guard()
+  if (existsSync(removing) && op !== 'uninstall') throw Error('Removal pending. Run uninstall to finish.')
+  if (op !== 'setup' && op !== 'uninstall' && existsSync(dir + '/install.json')) selectProfile()
+  switch (op) {
+    case 'setup':
+      return setup()
+    case 'update':
+      return update()
+    case 'uninstall':
+      if (!existsSync(profileDir) && !existsSync(dir)) return
+      selectProfile()
+      return (await import('./retire.js')).retire()
+    case 'render': {
+      const input = JSON.parse(readFileSync(0, 'utf8'))
+      const Session = input.session_id,
+        Model = input.model?.id
+      let speed: Speed | undefined
+      if (Session && Model) {
+        speed = await control<Speed>('speed', { Session, Model }).catch(() => undefined)
+      }
+      console.log(render(input, speed) + notice())
+      return
+    }
+    case 'prepare':
+    case 'selection': {
+      const row = JSON.parse(readFileSync(0, 'utf8'))
+      const pre = op === 'prepare'
+      if (row.hook_event_name !== (pre ? 'PreModelSwitch' : 'PostModelSwitch')) throw Error()
+      try {
+        await control(op, {
+          Session: row.session_id,
+          From: row.from_model,
+          Model: row.to_model,
+          Source: row.source,
+          Requested: row.requested_model,
+        })
+      } catch {
+        if (pre) {
+          console.error('OpenModelBridge could not verify this change. Use the model picker.')
+          process.exitCode = 2
+        }
+      }
+      return
+    }
+    case 'start': {
+      const row = JSON.parse(readFileSync(0, 'utf8'))
+      if (row.hook_event_name !== 'SessionStart') throw Error()
+      const state = await ensure()
+      if (state.Frozen) return
+      if (row.source === 'startup') {
+        await control('start', { Session: row.session_id, Source: row.source, Model: row.model })
+      } else if (row.source === 'fork') {
+        console.error('OpenModelBridge blocks forks and branches. Resume the original session.')
+        process.exitCode = 2
+        return
+      } else if (!Object.hasOwn(state.Sessions, row.session_id)) {
+        return
+      }
+      await control('catalog')
+      await syncPicker()
+      return
+    }
+    case 'providers': {
+      const [action, Slot] = parseCommand(args)
+      if (Slot && !slots.includes(Slot))
+        throw Error('Request refused. Provider is outside this validation.')
+      if (action === 'connect') {
+        console.log(
+          names[Slot] +
+            ' · Run omb in a private terminal.\n' +
+            'Choose ' +
+            names[Slot] +
+            ' and use the hidden prompt. Return here and run /providers.\n' +
+            (privatePair
+              ? 'Never paste a key into Claude Code.'
+              : 'Offline test only. Use synthetic keys. Never paste a key into Claude Code.'),
+        )
+        return
+      }
+      const data = await control(action === 'status' ? 'catalog' : action, { Slot })
+      if (!data.Frozen) await syncPicker()
+      // Only public menu fields may cross into the mod.
+      const providers = slots.map((i) => {
+        const p = data.Providers[i]
+        return {
+          name: names[i],
+          code: codes[i],
+          status: p.Disabled ? 'Disabled' : data.Available[i] ? readyLabel(i) : 'Not connected',
+          count: data.Available[i] ? (p.Models?.length ?? 0) : 0,
+          stale: p.Stale,
+        }
+      })
+      if (action === 'status') console.log(JSON.stringify(providers))
+      else {
+        const p = providers[Slot - 1]
+        console.log(
+          p.name +
+            ' · ' +
+            p.status +
+            (action === 'refresh' ? ' · Catalog refreshed' : '') +
+            (p.count ? ' · ' + p.count + ' available in /model' : ''),
+        )
+      }
+      return
+    }
+    case 'status-line': {
+      const enabled = await line(args === 'on' || args === 'off' ? args === 'on' : undefined)
+      console.log(
+        'Status line ' +
+          (enabled ? 'enabled' : 'disabled') +
+          '. Use /status-line on or /status-line off.',
+      )
+      return
+    }
+    default:
+      throw Error('Use openmodelbridge setup, update or uninstall.')
+  }
+}
+main().catch((e) => {
+  // Do not surface arbitrary subprocess output, request contents or SDK errors.
+  console.error(
+    e instanceof Error &&
+      /^(Activation blocked|Use |Unsupported platform|Unsupported Claude|Existing |Removal pending|Memory-only|Configuration changed|Close all Claude sessions|Cannot start|Gateway unavailable|Request refused|Session |No consent|Unresolved)/.test(
+        e.message,
+      )
+      ? e.message.split('\n')[0]
+      : 'OpenModelBridge could not finish. No automatic fallback.',
+  )
+  process.exitCode = 1
+})
