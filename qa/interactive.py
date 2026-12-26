@@ -360,15 +360,18 @@ try:
             menu=enter(fd,'/model',1.5)
             clean_menu=menu.lower().replace(" ","")
             match=re.search(r'(\d)\.sonnet',clean_menu)
-            # The picker scrolls with the current model in larger catalogs.
-            for _ in range(8):
-                if match:
-                    break
-                os.write(fd,b'\x1b[A')
-                clean_menu+=terminal.read(fd,.3).lower().replace(' ','')
-                match=re.search(r'(\d)\.sonnet',clean_menu)
-            assert match, clean_menu[-680:]
-            os.write(fd,match[1].encode())
+            if match:
+                os.write(fd,match[1].encode())
+            else:
+                # A partially repainted picker can omit unchanged row numbers.
+                for _ in range(8):
+                    os.write(fd,b'\x1b[A')
+                    selection=terminal.read(fd,.3).lower().replace(' ','')
+                    if '❯sonnet' in selection:
+                        os.write(fd,b'\r')
+                        break
+                else:
+                    raise AssertionError('Sonnet was not selectable')
             reply=terminal.read(fd,2)
         elif pick:
             view=enter(fd,'/model',1.5)
