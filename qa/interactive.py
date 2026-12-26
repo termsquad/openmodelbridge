@@ -360,7 +360,14 @@ try:
             menu=enter(fd,'/model',1.5)
             clean_menu=menu.lower().replace(" ","")
             match=re.search(r'(\d)\.sonnet',clean_menu)
-            assert match
+            # The picker scrolls with the current model in larger catalogs.
+            for _ in range(8):
+                if match:
+                    break
+                os.write(fd,b'\x1b[A')
+                clean_menu+=terminal.read(fd,.3).lower().replace(' ','')
+                match=re.search(r'(\d)\.sonnet',clean_menu)
+            assert match, clean_menu[-680:]
             os.write(fd,match[1].encode())
             reply=terminal.read(fd,2)
         elif pick:
@@ -392,7 +399,7 @@ try:
             compact=(response+press(b'\x0c')).replace(' ','')
             save('tokens', RESULT.get('tokens',True) and '10tokensin/30tokensout' in compact)
             save('speed_bar', RESULT.get('speed_bar',True) and bool(re.search(r'█▒░{8}~[0-9.]+TPS',compact)) and '%ctx' not in compact)
-        print('turn',number,'completed', 'MOCK_OK' in response)
+        print('turn',number,'completed', 'MOCK_OK' in response,'ports',[e['port'] for e in EVENTS])
         turns.append(dict(completed='MOCK_OK' in response,markers=[e['port'] for e in EVENTS if number in e['markers']],ports=[e['port'] for e in EVENTS],prompt=[e['port'] for e in EVENTS if e['prompt']],
               prior=any(e['prior'] for e in EVENTS),auth=all(e['correct'] and e['model_ok'] for e in EVENTS)))
     save('switch',turns)
