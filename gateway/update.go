@@ -138,6 +138,7 @@ func (u *updates) schedule(delay time.Duration) {
 }
 
 var distFile = regexp.MustCompile("^package/dist/([a-zA-Z0-9_-]+[.]js|gateway|package[.]json)$")
+var pluginFile = regexp.MustCompile(`^package/plugin/([.]claude-plugin/plugin[.]json|hooks/(hooks[.]json|[A-Za-z0-9_-]+[.]js))$`)
 
 func readInstall(dir string) installation {
 	var m installation
@@ -184,10 +185,20 @@ func stage(dir string, pkg release, data []byte, claude string) error {
 			}
 			continue
 		}
-		if !distFile.MatchString(h.Name) {
+		var name string
+		switch {
+		case pluginFile.MatchString(h.Name):
+			name = strings.TrimPrefix(h.Name, "package/")
+			if h.Size > 1<<20 || os.MkdirAll(filepath.Dir(filepath.Join(next, name)), 0700) != nil {
+				return bad
+			}
+		case strings.HasPrefix(h.Name, "package/plugin/"):
+			return bad
+		case distFile.MatchString(h.Name):
+			name = filepath.Base(h.Name)
+		default:
 			continue
 		}
-		name := filepath.Base(h.Name)
 		out, err := os.OpenFile(filepath.Join(next, name), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0700)
 		if err != nil {
 			return bad
@@ -214,7 +225,11 @@ func stage(dir string, pkg release, data []byte, claude string) error {
 		}
 		expected.Claude = claude
 	}
-	if readInstall(next) != expected {
+	candidate := readInstall(next)
+	// The installed validator checks the new digest against the extracted
+	// files and runs Claude's plugin checks before the runtime can be swapped.
+	expected.Plugin = candidate.Plugin
+	if candidate != expected || candidate.Plugin == "" {
 		return bad
 	}
 	for _, name := range []string{"launch.js", "occ.js"} {
@@ -294,7 +309,13 @@ func (s *gateway) applyUpdate(ctx context.Context, version, claude string) strin
 	}
 	head, _, _ := strings.Cut(string(js), "\n")
 	node := strings.TrimPrefix(head, "#!")
-	const probe = `import { supported } from './candidate/compatibility.js'; process.stdout.write(supported)`
+	const probe = `
+		import { readFileSync } from 'node:fs'
+		import { resolve } from 'node:path'
+		import { supported } from './candidate/compatibility.js'
+		import { preparePlugin } from './dist/plugin.js'
+		preparePlugin(resolve('candidate'), JSON.parse(readFileSync('install.json')).original)
+		process.stdout.write(supported)`
 	pin, err := exec.CommandContext(ctx, node, "--input-type=module", "--eval", probe).Output()
 	if err != nil || string(pin) != readInstall("candidate").Claude {
 		return "invalid"

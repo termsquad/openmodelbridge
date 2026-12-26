@@ -11,11 +11,18 @@ if [[ ${2:-package} == package ]]; then
 fi
 cp "$tarball" "$lab/"
 mkdir "$lab/consumer"
+tar -tzf "$tarball" | grep -Fx 'package/npm-shrinkwrap.json'
+if [[ ${2:-package} == bridge ]]; then
+  tarball=previous/openccmodels-0.1.0-experimental.3.tgz
+  # The old preview did not ship its lockfile. Resolve its dependency from
+  # the same version used by that preview's source build.
+  npm install --prefix "$lab/consumer" --ignore-scripts --no-audit --no-fund --cache "$lab/cache" eventsource-parser@3.1.1
+fi
 npm install --prefix "$lab/consumer" --omit=optional --ignore-scripts --no-audit --no-fund --cache "$lab/cache" "$PWD/$tarball"
 du -sh "$lab/consumer/node_modules"
 mkdir "$lab/standalone"
 cp qa/package.py qa/update.py "$lab/"
-if [[ ${2:-package} == update ]]; then
+if [[ ${2:-package} != package ]]; then
   sed -i '/^assert .CheaperInference. in dialog/i exec(open("../update.py").read())' "$lab/package.py"
 fi
 chmod 755 "$lab" "$lab/claude"

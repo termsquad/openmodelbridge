@@ -22,11 +22,41 @@ resume = threading.Event()
 def package(version, failure):
     stream = io.BytesIO()
     with tarfile.open(source) as src, tarfile.open(fileobj=stream,mode='w:gz',compresslevel=1) as out:
+        plugin = {e.name:src.extractfile(e).read() for e in src if e.name.startswith('package/plugin/')}
+        if failure.startswith('plugin-'):
+            prefix = 'package/plugin/'
+            manifest_path = prefix+'.claude-plugin/plugin.json'
+            hooks = prefix+'hooks/hooks.json'
+            script = prefix+'hooks/register.js'
+            plugin[manifest_path] = json.dumps(dict(json.loads(plugin[manifest_path]),version='0.2.0')).encode()
+            plugin[hooks] = b'{"modules": ["./register.js"]}\n'
+            extra = prefix+'hooks/extra.js'
+            plugin[extra] = b"export const title = 'Updated provider menu. Never enter keys here.'\n"
+            plugin[script] = b"import { title } from './extra.js'\n" + plugin[script].replace(
+                b"'\\nManage a provider. Never enter keys here.'", b"'\\n' + title")
+            if failure == 'plugin-two-entries':
+                plugin[hooks] = b'{"modules":["./register.js","./extra.js"]}'
+            if failure == 'plugin-wrong-name':
+                plugin[manifest_path] = plugin[manifest_path].replace(b'openccmodels',b'other')
+            if failure == 'plugin-path':
+                plugin[hooks] = b'{"modules":["../outside.js"]}'
+            if failure == 'plugin-broken':
+                plugin[script] += b'\nexport function ('
+            if failure == 'plugin-empty':
+                plugin[script] = b'// __NODE__ __CLI__\nexport function register(on) {}'
+            fingerprint = hashlib.sha256(plugin[manifest_path]+plugin[hooks]+plugin[extra]+plugin[script]).hexdigest()
+            module = tarfile.TarInfo(extra)
+            module.size = len(plugin[extra])
+            out.addfile(module,io.BytesIO(plugin[extra]))
         for entry in src:
-            data = src.extractfile(entry).read()
+            data = plugin[entry.name] if entry.name in plugin else src.extractfile(entry).read()
+            if failure == 'plugin-missing' and entry.name.endswith('register.js'):
+                continue
             if entry.name.endswith('/package.json'):
                 doc = json.loads(data)
                 doc['version'] = version
+                if entry.name == 'package/dist/package.json' and failure.startswith('plugin-') and failure != 'plugin-hash':
+                    doc['plugin'] = fingerprint
                 if entry.name == 'package/dist/package.json' and failure in ('pin-only','compatible-claude'):
                     doc['claude'] = '2.1.355'
                 if failure == 'incompatible':
@@ -39,7 +69,7 @@ def package(version, failure):
                 data = data.replace(b'2.1.354',b'2.1.355')
             if failure == 'rollback' and entry.name == 'package/dist/gateway':
                 data = b'broken gateway'
-            if failure == 'post-swap' and entry.name == 'package/dist/cli.js':
+            if failure in ('post-swap','plugin-rollback') and entry.name == 'package/dist/cli.js':
                 data += b'\nif (process.argv[2] === "--version") process.exitCode = 1\n'
             entry.size = len(data)
             out.addfile(entry,io.BytesIO(data))
@@ -244,6 +274,7 @@ print('PASS: inference identity refused and interactive retirement still availab
 original.rename(saved)
 try:
     original.write_text("""#!/bin/sh
+[ "$1" != plugin ] || exec "$0.saved" "$@"
 [ "$1" = --version ] || exit 1
 echo '2.1.355 (Claude Code)'
 """)
@@ -260,7 +291,7 @@ echo '2.1.355 (Claude Code)'
     intact()
     assert run('claude','--version').stdout.startswith('2.1.355 ')
     control('refresh',Slot=1)
-    original.write_text("#!/bin/sh\necho '2.1.354 (Claude Code)'\n")
+    original.write_text(original.read_text().replace('2.1.355','2.1.354'))
     assert run('claude','--version').returncode != 0
     offer('0.2.3')
     os.chdir(original.parent/'standalone')
@@ -269,5 +300,48 @@ finally:
     saved.replace(original)
 assert run('claude','--version').stdout.startswith('2.1.354 ')
 print('PASS: Claude version drift, mismatched manifest/runtime rejection and occ/npx recovery')
+
+def menu(expected):
+    pid,fd=terminal.start('env','IS_DEMO=1','claude')
+    try:
+        screen=terminal.read(fd,3)
+        if 'trustthisfolder' in screen.lower().replace(' ',''):
+            os.write(fd,b'\x1b[B')
+            terminal.read(fd,.3)
+            os.write(fd,b'\r')
+            screen=terminal.read(fd,3)
+        os.write(fd,b'/providers')
+        terminal.read(fd,.4)
+        os.write(fd,b'\r')
+        screen+=terminal.read(fd,2)
+        assert expected.replace(' ','') in screen.replace(' ',''),screen[-480:]
+    finally:
+        terminal.stop(pid,fd)
+        time.sleep(.3)
+
+os.chdir(prev)
+prev_pid=control('status')['PID']
+def plugin_snapshot():
+    return {p.relative_to(app):p.read_bytes() for p in (app/'dist/plugin').rglob('*') if p.is_file()}
+previous_plugin = plugin_snapshot()
+for error in ('hash','missing','path','wrong-name','broken','empty','two-entries'):
+    offer('0.2.4','plugin-'+error)
+    update('compatibility')
+    assert version_now()=='0.2.3' and control('status')['PID']==prev_pid and plugin_snapshot()==previous_plugin
+print('PASS: inconsistent or invalid plugin rejected before replacement')
+offer('0.2.4','plugin-rollback')
+update('previous version was retained')
+assert version_now()=='0.2.3' and control('status')['PID']==prev_pid
+assert previous_plugin and plugin_snapshot()==previous_plugin
+menu('Manage a provider.')
+preserved=[p.read_bytes() for p in tracked]
+offer('0.2.4','plugin-valid')
+update('Updated OpenCCModels to v0.2.4')
+intact()
+assert (app/'dist/plugin/hooks/extra.js').is_file()
+assert json.loads((app/'dist/plugin/.claude-plugin/plugin.json').read_text())['version']=='0.2.0'
+menu('Updated provider menu.')
+control('refresh',Slot=1)
+print('PASS: previous plugin ran after rollback and new /providers hook ran after update')
 server.shutdown()
 raise SystemExit(0)

@@ -56,6 +56,17 @@ assert config['sandbox']['failIfUnavailable'] and config['statusLine']
 assert config['env']['ANTHROPIC_BASE_URL'] == 'https://127.0.0.1:19003'
 assert launcher.is_symlink() and (home/'.local/bin/occ').is_symlink()
 assert os.access(app/'dist/gateway',os.X_OK)
+if manifest['version'] != '0.1.0-experimental.3':
+    assert not (app/'market').exists()
+    plugin = app/'dist/plugin'
+    assert not (plugin/'commands.test.ts').exists()
+    assert not list((app/'dist').glob('.validation-*'))
+    hooks = plugin/'hooks/hooks.json'
+    hooks.rename(plugin/'saved')
+    try:
+        assert run('claude','--continue').returncode != 0
+    finally:
+        (plugin/'saved').rename(hooks)
 setup()
 assert settings.read_bytes() == snapshot
 # A previous preview copied its launcher into the account. Running setup again

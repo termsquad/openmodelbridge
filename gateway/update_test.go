@@ -49,3 +49,16 @@ func TestLatestCache(t *testing.T) {
 		}
 	}
 }
+
+func TestPluginArchivePaths(t *testing.T) {
+	for _, path := range []string{".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/register.js", "hooks/new-feature.js"} {
+		if !pluginFile.MatchString("package/plugin/" + path) {
+			t.Fatal("expected plugin file", path)
+		}
+	}
+	for _, path := range []string{"../gateway", "hooks/../../cli.js", "hooks/extra.sh", "hooks/.js", "hooks/sub/a.js", "settings.json", "hooks/commands.test.ts"} {
+		if pluginFile.MatchString("package/plugin/" + path) {
+			t.Fatal("unexpected plugin file", path)
+		}
+	}
+}

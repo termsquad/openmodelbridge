@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { preparePlugin } from './plugin.js'
 import { checkVersion } from './compatibility.js'
 import { accountBuild } from './target.js'
 import { createInterface } from 'node:readline/promises'
@@ -114,44 +115,18 @@ export function line(enabled: boolean) {
   write(meta, { ...m, installed: { ...m.installed, statusLine }, line: enabled })
 }
 
-function installPlugin(original: string) {
-  const base = dir + '/market'
-  mkdirSync(base + '/.claude-plugin', { recursive: true })
-  cpSync(root + 'plugin', base + '/plugin', { recursive: true })
-  const js = base + '/plugin/hooks/register.js'
-  writeFileSync(
-    js,
-    readFileSync(js, 'utf8')
-      .replace('__NODE__', node)
-      .replace('__CLI__', cli)
-      .replace(
-        'Native subscription (simulated)',
-        privatePair ? 'Check subscription with /status' : 'Native subscription (simulated)',
-      ),
-  )
-  write(base + '/.claude-plugin/marketplace.json', {
-    name: market,
-    owner: { name: 'TermSquad' },
-    plugins: [{ name: 'openccmodels', source: './plugin', description: 'Local providers' }],
-  })
-  run(original, 'plugin', 'marketplace', 'add', base)
-  try {
-    run(original, 'plugin', 'install', 'openccmodels@' + market, '--scope', 'user')
-  } catch (e) {
-    run(original, 'plugin', 'marketplace', 'remove', market)
-    throw e
-  }
-}
+// Earlier previews installed a marketplace copy. Only remove it on retirement.
 function removePlugin() {
-  const m = existsSync(meta) ? json(meta) : {}
+  const m = json(meta)
+  if (m.inlinePlugin) return
   if (!m.pluginRemoved) {
-    run(m.original ?? 'claude', 'plugin', 'uninstall', 'openccmodels@' + market, '--scope', 'user')
+    run(m.original, 'plugin', 'uninstall', 'openccmodels@' + market, '--scope', 'user')
     m.pluginRemoved = true
-    if (existsSync(meta)) write(meta, m)
+    write(meta, m)
   }
   if (!m.marketRemoved) {
-    run(m.original ?? 'claude', 'plugin', 'marketplace', 'remove', market)
-    if (existsSync(meta)) write(meta, { ...m, marketRemoved: true })
+    run(m.original, 'plugin', 'marketplace', 'remove', market)
+    write(meta, { ...m, marketRemoved: true })
   }
 }
 
@@ -187,8 +162,7 @@ export async function setup() {
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     let pid = 0
     let launched = false
-    let plugin = false,
-      serviceCreated = false
+    let serviceCreated = false
     try {
       cpSync(root + 'dist', dir + '/dist', { recursive: true })
       if (accountBuild) symlinkSync('dist/package.json', dir + '/package.json')
@@ -215,9 +189,9 @@ export async function setup() {
           dir + '/' + name + '.crt',
         )
       write(dir + '/state.json', { Sessions: {} })
-      installPlugin(original)
-      plugin = true
-      const base = json(settings)
+      cpSync(root + 'plugin', dir + '/dist/plugin', { recursive: true })
+      preparePlugin(dir + '/dist', original)
+      const base = before
       const installed = merge(base, own)
       serviceCreated = provisionService()
       write(meta, {
@@ -232,7 +206,7 @@ export async function setup() {
         installed: { ...own, modelPicker: base.modelPicker, statusLine: base.statusLine },
         statusConsent,
         service: serviceCreated,
-        originalPluginKeys: ['enabledPlugins', 'extraKnownMarketplaces'].filter((k) => k in before),
+        inlinePlugin: true,
       })
       pid = (await ensure()).PID
       write(settings, installed)
@@ -245,8 +219,7 @@ export async function setup() {
       if (launched) removeLauncher()
       if (pid || serviceCreated) stopGateway(serviceCreated, pid)
       if (existsSync(service)) rmSync(service)
-      if (plugin) removePlugin()
-      write(settings, before)
+      if (existsSync(settings)) write(settings, before)
       rmSync(dir, { recursive: true })
       throw e
     }
@@ -327,7 +300,7 @@ export async function finish(data: Snapshot) {
   await control('purge')
   stopGateway(m.service, data.PID)
   for (const key of ['enabledPlugins', 'extraKnownMarketplaces']) {
-    if (!m.originalPluginKeys.includes(key) && Object.keys(restored[key] ?? {}).length === 0)
+    if (!m.inlinePlugin && !m.originalPluginKeys.includes(key) && Object.keys(restored[key] ?? {}).length === 0)
       delete restored[key]
   }
   write(settings, restored)
