@@ -13,6 +13,8 @@ Both commands check stable `latest` immediately. An equal or newer installed ver
 
 The update protocol requires a bundled plugin and the detected Claude Code version. Setup, update and uninstall refuse incompatible installation formats. Use the original package to remove an incompatible installation. Never delete an unresolved profile to force an upgrade.
 
+**Private previews before experimental.8** pin the former repository URL in the installed gateway. Both update commands use that gateway and will reject archives with the new URL. Use the original archive for safe removal before installing the new preview. The repository check remains exact.
+
 ## Recovering after a Claude Code change
 
 Both update commands can check for a release even when a recognized Claude Code version differs from the installed pin. The updater runs the recorded original executable with `--version` before the lookup and again after confirmation. It accepts only the expected three-number Claude Code banner. It sends this version to the local control endpoint. The registry never receives it.
@@ -48,11 +50,11 @@ SemVer comparison uses Go's x/mod library. The status command reads the local fi
 
 ## Publishing remains disabled
 
-The [release workflow](../.github/workflows/release.yml) only responds to a published GitHub Release in `termsquad/openccmodels`. Its first job requires the repository variable `OPENMODELBRIDGE_PUBLISH` to equal `true`. Leave it unset until publication is explicitly authorized. CI and the private archive command retain the publication guard.
+The [release workflow](../.github/workflows/release.yml) only responds to a published GitHub Release in `termsquad/openmodelbridge`. Its first job requires the repository variable `OPENMODELBRIDGE_PUBLISH` to equal `true`. Leave it unset until publication is explicitly authorized. CI and the private archive command retain the publication guard.
 
 Before enabling publication, a maintainer must complete the following steps.
 
 1. Confirm control of the unscoped npm name `openmodelbridge` and complete any initial package registration under separate authorization. Resolve the outstanding subscription and distribution review. Verify the protected release commit on the supported Linux account.
-2. Protect release tags and create a GitHub environment named `npm` with required reviewers and tag restrictions. Configure [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) for GitHub Actions, organization `termsquad`, repository `openccmodels`, workflow filename `release.yml`, environment `npm`, and direct publish permission. Do not configure a permanent token.
+2. Protect release tags and create a GitHub environment named `npm` with required reviewers and tag restrictions. Configure [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) for GitHub Actions, organization `termsquad`, repository `openmodelbridge`, workflow filename `release.yml`, environment `npm`, and direct publish permission. Do not configure a permanent token.
 3. Review the package version and matching lockfile. Use canonical SemVer without build metadata. A stable tag such as `v0.2.0` must be a normal release. A prerelease tag such as `v0.3.0-rc.1` must be marked as a prerelease. The workflow selects `latest` and `next` respectively. Tag or flag mismatches stop the build.
 4. Only after approval, enable the variable and publish a reviewed [GitHub Release](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release). The workflow never creates releases. CI runs the TypeScript, Go, race, security and routing checks first. A separate job builds the Linux x64 package and installs the exact release archive. Only that staging manifest drops the private flag. The final job verifies the artifact checksum and publishes with provenance on a GitHub-hosted runner using Node 24 and npm 11.5.1 or later. Only this job receives `id-token: write`. No package scripts run during publication.

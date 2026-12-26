@@ -1,4 +1,4 @@
-module github.com/termsquad/openccmodels/gateway
+module github.com/termsquad/openmodelbridge/gateway
 
 go 1.22
 

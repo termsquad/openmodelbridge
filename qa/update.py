@@ -62,6 +62,8 @@ def package(version, failure):
                 if failure == 'incompatible':
                     doc['protocol'] = 'unsupported'
                 if entry.name == 'package/package.json':
+                    if failure == 'wrong-repository':
+                        doc['repository']['url'] = 'git+https://github.com/other/openmodelbridge.git'
                     doc.pop('dependencies',None)  # No remote SDK resolution for the recovery fixture.
                     manifest = doc
                 data = json.dumps(doc).encode()
@@ -227,12 +229,13 @@ def intact():
     assert run('claude','--version').returncode==0
 
 for failure,reason in [('download','Download failed'),('corrupt','integrity'),('incompatible','compatibility'),
+                       ('wrong-repository','compatibility'),
                        ('rollback','previous version was retained'),('post-swap','previous version was retained')]:
     offer(version,failure)
     update(reason)
     assert version_now()==old and control('status')['PID']==initial['PID']
     intact()
-print('PASS: download failure, corruption, compatibility refusal, failed gateway and post-swap rollback')
+print('PASS: download failure, corruption, compatibility and repository refusal, failed gateway and post-swap rollback')
 offer(version,'slow')
 pid,fd=terminal.start('omb','update')
 try:

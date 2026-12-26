@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   verify:
-    if: github.repository == 'termsquad/openccmodels' && vars.OPENMODELBRIDGE_PUBLISH == 'true'
+    if: github.repository == 'termsquad/openmodelbridge' && vars.OPENMODELBRIDGE_PUBLISH == 'true'
     uses: ./.github/workflows/ci.yml
 
   package:

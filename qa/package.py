@@ -43,6 +43,8 @@ def setup():
 
 manifest = json.loads(Path('node_modules/openmodelbridge/package.json').read_text())
 assert manifest['private'] and not manifest.get('scripts')
+assert manifest['homepage'] == 'https://github.com/termsquad/openmodelbridge'
+assert manifest['repository']['url'] == 'git+' + manifest['homepage'] + '.git'
 assert manifest['os'] == ['linux'] and manifest['cpu'] == ['x64']
 assert run('npx','openmodelbridge','--version').stdout.strip() == manifest['version']
 help_text = run('npx','openmodelbridge','--help').stdout

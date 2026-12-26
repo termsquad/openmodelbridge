@@ -209,7 +209,7 @@ func stage(dir string, pkg release, data []byte, claude string) error {
 		}
 	}
 	if manifest.Name != "openmodelbridge" || manifest.Version != pkg.Version || len(manifest.OS) != 1 || manifest.OS[0] != "linux" ||
-		len(manifest.CPU) != 1 || manifest.CPU[0] != "x64" || manifest.Repository.URL != "git+https://github.com/termsquad/openccmodels.git" {
+		len(manifest.CPU) != 1 || manifest.CPU[0] != "x64" || manifest.Repository.URL != "git+https://github.com/termsquad/openmodelbridge.git" {
 		return bad
 	}
 	old := filepath.Join(dir, "dist")

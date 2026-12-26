@@ -1,5 +1,11 @@
 # Private npm archive validation
 
+## Repository rename in experimental.8
+
+The Linux x64 package test in TermSquad job `e9fe1d91-3d48-4c9b-b599-ed20da7febad` verified the installed homepage and Git URL for `termsquad/openmodelbridge`, setup, profile switching and removal. The private archive `openmodelbridge-0.1.0-experimental.8.tgz` has SHA-256 `642cca6cb48eb285d1cf5a658ec96d68729d6a24c249b7065068456329a10296`.
+
+The simulated registry in job `dbfb6d0a-8309-47b1-978b-2e76ad033302` served an archive with a valid integrity digest and a different repository owner. The gateway refused it and preserved the running version, provider availability and profile. Updates with the canonical URL passed. Reproduce in separate disposable guests with `bash qa/run.sh package` and `bash qa/run.sh update`. See [preview compatibility](../../updates.md#user-workflow) for installations from before the rename.
+
 ## Claude integration switch in experimental.7
 
 The Linux x64 preview used Claude Code 2.1.354 and synthetic accounts in disposable TermSquad guests. Run each case in a fresh guest with `bash qa/run.sh <case>`. No provider credentials or published npm package are required.

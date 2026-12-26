@@ -2,13 +2,13 @@
 
 **Your favorite models, in Claude Code.**
 
-[OpenModelBridge](https://github.com/termsquad/openccmodels) is an experimental local extension for the original Claude Code CLI. One Go process routes Messages requests. A TypeScript installer configures the native model picker, a local mod and a compact status line.
+[OpenModelBridge](https://github.com/termsquad/openmodelbridge) is an experimental local extension for the original Claude Code CLI. One Go process routes Messages requests. A TypeScript installer configures the native model picker, a local mod and a compact status line.
 
-**Private Linux x64 preview.** The npm package is unpublished. Use an isolated test account and a trusted local archive. The preview supports native Claude plus four external providers. Inference with Command Code, RouterPlus and Fireworks Nexus has been tested with mocks only. The [live test report](https://github.com/termsquad/openccmodels/blob/feat/linux-mvp/docs/validation/readiness/README.md) covers a separate validation build. Subscription support through a local gateway and contractual authorization remain unconfirmed.
+**Private Linux x64 preview.** The npm package is unpublished. Use an isolated test account and a trusted local archive. The preview supports native Claude plus four external providers. Inference with Command Code, RouterPlus and Fireworks Nexus has been tested with mocks only. The [live test report](https://github.com/termsquad/openmodelbridge/blob/feat/linux-mvp/docs/validation/readiness/README.md) covers a separate validation build. Subscription support through a local gateway and contractual authorization remain unconfirmed.
 
 ## Install the preview
 
-Use **0.1.0-experimental.7** on a fresh isolated account. Repeating setup does not upgrade the launcher.
+Use **0.1.0-experimental.8** on a fresh isolated account. Repeating setup does not upgrade the launcher.
 
 If you tested the previous name, use that preview's original local package to uninstall it first. Setup stops if it finds an existing preview installation. OpenModelBridge keeps its own profile in `~/.local/share/openmodelbridge-claude`. It leaves earlier profiles, credentials and history in place. Sign in through Claude Code and use `omb` to connect providers in the new profile. Historical validation reports retain the names used during testing.
 
@@ -21,7 +21,7 @@ Setup uses `~/.local/bin` if that directory comes before Claude Code on PATH and
 Until publication, use the local archive in an empty directory outside your projects. Keep the archive for removal. Replace the sample path with its absolute path.
 
 ```sh
-npm_config_omit=optional npm_config_ignore_scripts=true npx --yes --package=/path/to/openmodelbridge-0.1.0-experimental.7.tgz openmodelbridge setup
+npm_config_omit=optional npm_config_ignore_scripts=true npx --yes --package=/path/to/openmodelbridge-0.1.0-experimental.8.tgz openmodelbridge setup
 ```
 
 Alternatively, install the preview locally to use the shorter commands. Keep this directory for removal.
@@ -29,7 +29,7 @@ Alternatively, install the preview locally to use the shorter commands. Keep thi
 ```sh
 mkdir -p ~/openmodelbridge-preview
 cd ~/openmodelbridge-preview
-npm install --omit=optional --ignore-scripts /path/to/openmodelbridge-0.1.0-experimental.7.tgz
+npm install --omit=optional --ignore-scripts /path/to/openmodelbridge-0.1.0-experimental.8.tgz
 npx openmodelbridge setup
 ```
 

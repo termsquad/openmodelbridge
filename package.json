@@ -1,12 +1,12 @@
 {
   "name": "openmodelbridge",
-  "version": "0.1.0-experimental.7",
+  "version": "0.1.0-experimental.8",
   "description": "Your favorite models, in Claude Code.",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/termsquad/openccmodels.git"
+    "url": "git+https://github.com/termsquad/openmodelbridge.git"
   },
-  "homepage": "https://github.com/termsquad/openccmodels",
+  "homepage": "https://github.com/termsquad/openmodelbridge",
   "license": "MIT",
   "private": true,
   "type": "module",
