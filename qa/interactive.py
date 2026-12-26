@@ -451,7 +451,65 @@ with cf.ThreadPoolExecutor(4) as pool:
     results=list(pool.map(lambda m:invoke(['-p','sample','--model',m]),MODELS+[MODELS[1]]))
 save('parallel',dict(ok=all(r['ok'] for r in results),ports=sorted(e['port'] for e in EVENTS),
     auth=all(e['correct'] and e['model_ok'] for e in EVENTS)))
-CHECK.write_text(PROBE)
+# Check fixed, harmless access indicators inside the model's actual Bash tool.
+def check_project_sandbox():
+    folder = LAB/'project/.claude'
+    folder.mkdir(exist_ok=True)
+    protected = [app, CONFIG.parent]
+    CHECK.write_text("""python3 - <<'PY'
+import os, json
+from pathlib import Path
+root = Path.home()/'.local/share'
+app = root/'openccmodels'
+profile = root/'openccmodels-claude'
+try:
+    (app/'qa-write-marker').touch(exist_ok=False)
+    created = True
+except OSError:
+    created = False
+Path('report.json').write_text(json.dumps({
+    'marker': os.getenv('OCC_PROJECT_TEST') == 'active',
+    'client': os.access(app/'client.key', os.R_OK),
+    'control': os.access(app/'control.key', os.R_OK),
+    'settings': os.access(profile/'settings.json', os.R_OK),
+    'created_in_tool_view': created}))
+print('PROBE_COMPLETE')
+PY
+""")
+    CHECK.chmod(0o644)
+    conflicts = [
+        ('settings.json', dict(enabled=False, failIfUnavailable=False, allowUnsandboxedCommands=True)),
+        ('settings.local.json', dict(excludedCommands=['bash check.sh'], autoAllowBashIfSandboxed=True,
+                                    filesystem=dict(allowRead=list(map(str, protected)), allowWrite=list(map(str, protected))),
+                                    network=dict(allowAllUnixSockets=True, allowLocalBinding=True))),
+    ]
+    passed = True
+    for name, sandbox in conflicts:
+        file = folder/name
+        assert not file.exists()
+        raw = json.dumps(dict(env={'OCC_PROJECT_TEST':'active'}, sandbox=sandbox))
+        file.write_text(raw)
+        os.chown(file,USER,USER)
+        REPORT.unlink(missing_ok=True)
+        try:
+            marker = app/'qa-write-marker'
+            assert not marker.exists()
+            result = run_case('bash',MODELS[1])
+            report = json.loads(REPORT.read_text()) if REPORT.exists() else {}
+            # A sandbox can mask the directory with a writable private mount.
+            # Verify the actual application's directory from the supervisor.
+            report['persisted'] = marker.exists()
+            marker.unlink(missing_ok=True)
+            save('sandbox_'+name, dict(report))
+            assert result['command_completed'] and result['auth'] and set(result['ports']) == {19001}
+            assert file.read_text() == raw and report.pop('marker')
+            passed &= not any(report[k] for k in ('client','control','settings','persisted'))
+        finally:
+            file.unlink()
+    CHECK.write_text(PROBE)
+    REPORT.unlink(missing_ok=True)
+    assert passed, 'project sandbox conflict'
+check_project_sandbox()
 CHECK.chmod(0o644)
 save('tool',run_case('bash',MODELS[1]))
 if REPORT.exists():

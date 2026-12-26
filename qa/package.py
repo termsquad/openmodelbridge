@@ -58,10 +58,39 @@ assert launcher.is_symlink() and (home/'.local/bin/occ').is_symlink()
 assert os.access(app/'dist/gateway',os.X_OK)
 setup()
 assert settings.read_bytes() == snapshot
+# A previous preview copied its launcher into the account. Running setup again
+# must never report success while silently retaining the old implementation.
+installed_manifest = app/'package.json'
+current = installed_manifest.read_bytes()
+installed_manifest.write_text('{"type":"module"}')
+try:
+    assert 'Existing preview' in dialog(['npx','openccmodels','setup'], 'Existing preview', '')
+finally:
+    installed_manifest.write_bytes(current)
 assert run('claude','--version').stdout.startswith('2.1.354 ')
 assert run('claude','--version',ANTHROPIC_API_KEY='fixture').returncode != 0
 assert run('claude','--version',HOME='/tmp').returncode != 0
 assert json.loads(run('claude','auth','status','--json').stdout)['loggedIn'] is False
+# Simulate an in-place CLI update without changing the official executable.
+saved = original.with_suffix('.saved')
+original.rename(saved)
+try:
+    original.write_text("""#!/bin/sh
+if [ "$1" = --version ]; then
+    echo '2.1.355 (Claude Code)'
+else
+    touch unexpected-launch
+fi
+""")
+    original.chmod(0o755)
+    for args in [[], ['--resume','fixture'], ['--continue'], ['--help'], ['--version']]:
+        result = run('claude', *args)
+        assert result.returncode != 0 and '2.1.354' in result.stderr
+        assert not Path('unexpected-launch').exists()
+    assert settings.read_bytes() == snapshot
+finally:
+    saved.replace(original)
+print('PASS: incompatible CLI blocked before startup, resume, continue, help and version')
 assert 'CheaperInference' in dialog(['occ'],'Provider number or name','')
 assert 'OpenCCModels removed.' in dialog(['npx','openccmodels','uninstall'],'Continue removal','yes')
 assert not launcher.is_symlink() and not (home/'.local/bin/occ').is_symlink()

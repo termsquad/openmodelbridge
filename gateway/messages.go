@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -60,6 +61,51 @@ func reject(w http.ResponseWriter, status int) {
 		w.Header().Set("X-Should-Retry", "false")
 	}
 	http.Error(w, "OpenCCModels blocked this request", status)
+}
+
+// Use only fixed descriptions. Upstream text and headers can echo private input.
+func providerError(w http.ResponseWriter, slot, status int, headers http.Header) {
+	name := [...]string{"Anthropic", "CheaperInference", "Command Code"}[slot]
+	kind, detail := "api_error", "Provider unavailable."
+	retry := false
+	switch status {
+	case 400, 404, 413, 422:
+		kind, detail = "invalid_request_error", "The provider rejected the request."
+	case 401:
+		kind, detail = "authentication_error", "Check the selected provider's credentials."
+	case 402:
+		kind, detail = "billing_error", "Check the account balance."
+	case 403:
+		kind, detail = "permission_error", "Access denied. Check model and plan permissions."
+	case 429:
+		kind, detail = "rate_limit_error", "Rate or usage limit reached."
+		retry = headers.Get("X-Should-Retry") == "true"
+	case 529:
+		kind, detail, retry = "overloaded_error", "The provider is overloaded.", true
+	case 408, 500, 502, 503, 504:
+		retry = true
+	default:
+		status, detail = 502, "Unexpected provider response."
+	}
+	// The gateway never replays requests. A 429 can indicate a hard spend cap.
+	if headers.Get("X-Should-Retry") == "false" {
+		retry = false
+	} else if retry || status == 429 {
+		delay := headers.Get("Retry-After")
+		if seconds, err := strconv.ParseUint(delay, 10, 32); err == nil {
+			w.Header().Set("Retry-After", strconv.FormatUint(seconds, 10))
+			retry = true
+		} else if date, err := http.ParseTime(delay); err == nil && date.After(time.Now()) {
+			w.Header().Set("Retry-After", date.UTC().Format(http.TimeFormat))
+			retry = true
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Should-Retry", strconv.FormatBool(retry))
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": map[string]string{
+		"type": kind, "message": fmt.Sprintf("%s HTTP %d. %s", name, status, detail),
+	}})
 }
 
 // Adapt only the request copy. An ordinary user message closes the previous
@@ -250,23 +296,17 @@ func (s *gateway) messages(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.client.Do(req)
 	if err != nil {
-		http.Error(w, "OpenCCModels could not complete the connection to the selected provider.", http.StatusBadGateway)
+		providerError(w, slot, http.StatusBadGateway, nil)
 		return
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		// Avoid exposing upstream headers or error text, which may echo private input.
-		status := http.StatusBadGateway
-		if res.StatusCode == http.StatusBadRequest || res.StatusCode == http.StatusUnprocessableEntity {
-			status = res.StatusCode
-			w.Header().Set("X-Should-Retry", "false")
-		}
-		http.Error(w, fmt.Sprintf("OpenCCModels received HTTP %d from the selected provider.", res.StatusCode), status)
+		providerError(w, slot, res.StatusCode, res.Header)
 		return
 	}
 	typ := strings.Split(res.Header.Get("Content-Type"), ";")[0]
 	if typ != "text/event-stream" && typ != "application/json" {
-		http.Error(w, "OpenCCModels received an unexpected response format from the selected provider.", http.StatusBadGateway)
+		providerError(w, slot, res.StatusCode, nil)
 		return
 	}
 	w.Header().Set("Content-Type", typ)

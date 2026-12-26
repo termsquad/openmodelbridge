@@ -1,6 +1,47 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { checkVersion } from '../dist/compatibility.js'
 import { launchArgs } from '../dist/launcher.js'
+
+test('only the exact validated CLI banner is accepted', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'occ-version-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const executable = join(dir, 'fixture')
+  const banner = (value) => writeFileSync(
+    executable,
+    `#!/bin/sh\n[ "$1" = --version ] || exit 1\necho '${value}'\n`,
+    { mode: 0o700 },
+  )
+  assert.throws(() => checkVersion(executable), /requires 2\.1\.354/)
+  for (const value of ['2.1.355 (Claude Code)', '2.1.3540 (Claude Code)', '2.1.354 unknown', '']) {
+    banner(value)
+    assert.throws(() => checkVersion(executable), /requires 2\.1\.354/)
+  }
+  banner('2.1.354 (Claude Code)')
+  checkVersion(executable)
+})
+
+test('the command-line policy pins tool confinement without excluding project settings', () => {
+  const [flag, raw] = launchArgs(['--resume', 'id'], [], {})
+  const { sandbox, permissions } = JSON.parse(raw)
+  assert.equal(flag, '--settings')
+  assert.equal(sandbox.enabled, true)
+  assert.equal(sandbox.failIfUnavailable, true)
+  assert.equal(sandbox.autoAllowBashIfSandboxed, false)
+  assert.equal(sandbox.allowUnsandboxedCommands, false)
+  assert.equal(sandbox.network.allowAllUnixSockets, false)
+  assert.ok(sandbox.filesystem.denyRead.some(path => path.endsWith('/openccmodels')))
+  assert.ok(permissions.deny.some(rule => rule.includes('openccmodels-claude')))
+  for (const sandbox of [{ enabled: false }, { excludedCommands: ['bash'] }, null])
+    assert.throws(() => launchArgs(['--settings', JSON.stringify({ sandbox })], [], {}))
+  const extra = { permissions: { deny: ['Read(.env)'], defaultMode: 'plan' } }
+  const merged = JSON.parse(launchArgs(['--settings', JSON.stringify(extra)], [], {})[1])
+  assert.ok(merged.permissions.deny.includes('Read(.env)'))
+  assert.equal(merged.permissions.defaultMode, 'plan')
+})
 
 test('launcher preserves ordinary arguments and settings while pinning transport', () => {
   const ordinary = ['--resume', 'session-id', '-p', 'one two', '--', '--settings']

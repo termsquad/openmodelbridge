@@ -8,6 +8,8 @@
 
 ## Install the preview
 
+Use **0.1.0-experimental.1** on a fresh isolated account. Stop using experimental.0. Project settings could weaken its tool sandbox. An older installation must be retired safely before installing this preview. Repeating setup does not upgrade the launcher. Keep the matching archive for removal.
+
 The preview targets native Linux x64 and Claude Code 2.1.354. It requires Node.js 22.15+ on the 22.x line or Node.js 24+, npm, OpenSSL, socat and Bubblewrap with working unprivileged user and network namespaces. The archive includes the Go gateway and compiled CLI. Installation needs no compiler, administrator privileges or TermSquad account.
 
 Use an unprivileged account with its real home at `/home/<user>`, swap disabled, no session bus or runtime directory variables, and no inherited provider credentials or overrides. The tested profile uses memory-only keys. Setup refuses incompatible environments. Do not disable host security controls to make a workstation eligible.
@@ -17,7 +19,7 @@ Use an unprivileged account with its real home at `/home/<user>`, swap disabled,
 Until publication, use the local archive in an empty directory outside your projects. Keep the archive for removal. Replace the sample path with its absolute path.
 
 ```sh
-npm_config_omit=optional npm_config_ignore_scripts=true npx --yes --package=/path/to/openccmodels-0.1.0-experimental.0.tgz openccmodels setup
+npm_config_omit=optional npm_config_ignore_scripts=true npx --yes --package=/path/to/openccmodels-0.1.0-experimental.1.tgz openccmodels setup
 ```
 
 Alternatively, install the preview locally to use the shorter commands. Keep this directory for removal.
@@ -25,7 +27,7 @@ Alternatively, install the preview locally to use the shorter commands. Keep thi
 ```sh
 mkdir -p ~/openccmodels-preview
 cd ~/openccmodels-preview
-npm install --omit=optional --ignore-scripts /path/to/openccmodels-0.1.0-experimental.0.tgz
+npm install --omit=optional --ignore-scripts /path/to/openccmodels-0.1.0-experimental.1.tgz
 npx openccmodels setup
 ```
 
@@ -39,6 +41,12 @@ Use the interactive picker for provider changes. Only a verified fresh start can
 
 If omitting a block would empty a message or change an unfinished tool turn, the gateway stops before sending the request. Continue with the previous provider or start a new Claude conversation in those cases. A blocked session can leave uninstall pending.
 
+### Compatibility and isolation
+
+Setup and every launcher invocation check the original executable for Claude Code 2.1.354. A different version, a failed check or an unrecognized response blocks launch, including resume. Updates are left under Claude Code's control. After an update, wait for a compatible preview. Do not launch the separate profile directly. To support another version, revalidate the sandbox, routing, picker hooks, session lifecycle and package before changing the version in `cli/compatibility.ts`.
+
+The launcher supplies the sandbox policy and tool deny rules through [command-line settings](https://code.claude.com/docs/en/sandbox-admin-config#limit-how-a-repository-can-loosen-bash-sandboxing). It preserves ordinary project and local settings and rejects caller-supplied inline sandbox overrides. Use trusted projects with no arbitrary hooks, host-capable plugins, MCP servers or bypass modes. This protects the tested tool paths only. A program running freely as the account owner can exercise that account's authority.
+
 ### Connect a provider
 
 Setup opens the provider menu. You can press Enter to skip it. To add another provider or update a key later, run **`occ`** in a private terminal. No arguments are needed.
@@ -48,6 +56,8 @@ Setup opens the provider menu. You can press Enter to skip it. To add another pr
 3. After the catalog loads, use `/model` in Claude Code. The menu closes after one connection.
 
 Never pass keys on the command line or paste them into Claude Code. Memory-only credentials disappear when the gateway exits. Run `occ` to reconnect.
+
+For inference requests, HTTP 401 indicates a credential problem, 403 indicates denied access and 429 indicates a rate or usage limit. The gateway returns a sanitized provider name and message. It never switches providers or replays requests. It signals that transient failures may be retried by the client. A 429 needs a valid retry delay or explicit retry hint. An upstream refusal to retry takes precedence.
 
 ### Inside Claude Code
 

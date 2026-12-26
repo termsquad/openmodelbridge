@@ -8,6 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { checkVersion } from './compatibility.js'
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
 import { isDeepStrictEqual as same } from 'node:util'
@@ -154,12 +155,14 @@ function removePlugin() {
 export async function setup() {
   if (!stdin.isTTY || !stdout.isTTY) throw Error('Use an independent interactive terminal.')
   checkPairShell()
-  const original = originalCLI(existsSync(meta) ? json(meta).original : undefined)
-  checkPlatform()
-  selectProfile(!existsSync(meta))
-  if (!run(original, '--version').startsWith('2.1.354 '))
-    throw Error('Unsupported Claude Code version.')
   const firstInstall = !existsSync(meta)
+  const version = json(root + 'package.json').version
+  if (!firstInstall && json(dir + '/package.json').version !== version)
+    throw Error('Existing preview differs. Use its matching uninstall command before reinstalling.')
+  const original = originalCLI(firstInstall ? undefined : json(meta).original)
+  checkPlatform()
+  selectProfile(firstInstall)
+  checkVersion(original)
   if (firstInstall) {
     const before = existsSync(settings) ? json(settings) : {}
     const own = profile(before)
@@ -185,7 +188,7 @@ export async function setup() {
       serviceCreated = false
     try {
       cpSync(root + 'dist', dir + '/dist', { recursive: true })
-      write(dir + '/package.json', { type: 'module' })
+      write(dir + '/package.json', { type: 'module', version })
       for (const name of ['client', 'service', 'control'])
         run(
           'openssl',
@@ -232,7 +235,7 @@ export async function setup() {
       if (statusConsent) line(true)
       installLauncher()
       launched = true
-      if (!run('claude', '--version').startsWith('2.1.354 ')) throw Error()
+      checkVersion('claude')
     } catch (e) {
       if (launched) removeLauncher()
       if (pid || serviceCreated) stopGateway(serviceCreated, pid)

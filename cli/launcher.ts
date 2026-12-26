@@ -20,7 +20,14 @@ export function launchArgs(args: string[], models: string[], env: NodeJS.Process
     input = JSON.parse(raw)
     rest.splice(i--, flag === '--settings' ? 2 : 1)
   }
-  const route: Record<string, string> = { ...profile({}).env }
+  // Claude Code applies additional restrictions to project sandbox entries
+  // when allowUnsandboxedCommands is false in the command-line scope.
+  if ('sandbox' in input) throw Error()
+  const permissions = input.permissions ?? {}
+  if (typeof permissions !== 'object' || Array.isArray(permissions) ||
+      ('deny' in permissions && !Array.isArray(permissions.deny))) throw Error()
+  const policy = profile({ permissions })
+  const route: Record<string, string> = { ...policy.env }
   // A retry without prior reasoning would silently change the conversation.
   route.CLAUDE_CODE_DISABLE_REPLAYED_THINKING_PROBE = '1'
   for (const id of [
@@ -67,6 +74,8 @@ export function launchArgs(args: string[], models: string[], env: NodeJS.Process
   }
   const settings = {
     ...input,
+    sandbox: policy.sandbox,
+    permissions: policy.permissions,
     env: { ...vars, ...route, NO_PROXY: bypass, no_proxy: bypass },
     modelOverrides: overrides,
   }

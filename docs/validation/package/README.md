@@ -1,5 +1,26 @@
 # Private npm archive validation
 
+## Security update for experimental.1
+
+Retire experimental.0. Its launcher pinned transport settings but relied on user settings alone for tool confinement. In remote job `2bf3a0b5-3629-44d7-9f73-e65aa1ffbd84` a permitted Bash fixture reported read access to both synthetic local identities and the separate profile settings under two conflicting project configurations. The test queried permissions only. It never read identity contents or established disclosure of a real API key.
+
+The launcher now passes the existing sandbox policy and deny rules through `--settings`. In particular, setting `allowUnsandboxedCommands` to false at this scope triggers Claude Code's [project-entry restrictions](https://code.claude.com/docs/en/sandbox-admin-config#limit-how-a-repository-can-loosen-bash-sandboxing). Arrays can merge across sources. Simply passing an empty exclusion list would be insufficient. Caller-provided inline sandbox policy is refused. Project settings continue to load.
+
+Job `e2d00952-d7aa-4321-b9e6-c3c3cea3ff3f` ran the [main fixture](../../../qa/interactive.py) on Linux with Claude Code 2.1.354 and local mock receivers. All 13 existing regressions and the routing check passed. The added cases ran the same permitted tool in each project. A supervisor checked the real application directory after the tool exited.
+
+| Project conflict | Ordinary setting visible | Client, control and profile readable | Marker in tool view | Marker persisted in application directory |
+| --- | --- | --- | --- | --- |
+| Shared sandbox switches | Yes | No | Yes | No |
+| Local exceptions and access lists | Yes | No | Yes | No |
+
+This covers specific Bash settings on the pinned version. Host-capable hooks, unconfined plugins, arbitrary same-account processes and bypass modes remain outside the tested boundary. The original executable is trusted. The version check does not attest its contents or prevent a concurrent replacement between checking and execution.
+
+The [package test](../../../qa/package.py) passed in job `2bcb77a4-c039-4948-8693-9e08512415e8`. A simulated update to 2.1.355 blocked launch, resume, continue, help and version. Restoring the validated binary allowed normal operation. Setup rejected a legacy installation without a version. Both offline installation and removal paths passed. The private file `openccmodels-0.1.0-experimental.1.tgz` was 2,662,808 bytes with SHA-256 `6802e9e12d7845a4096e488df3a35f870b397450840714648b24df7de701c309`.
+
+The [CI workflow](../../../.github/workflows/ci.yml) builds the CLI and gateway, runs Node and Go regressions including the Go race detector, then installs and inspects a local archive. It needs no provider secrets or Claude installation. Interactive setup and Claude Code tool confinement remain separate remote sandbox tests. The [provider tests](../../../gateway/errors_test.go) check sanitized HTTP responses, a single dispatch and [retry hints](https://platform.claude.com/docs/en/api/errors). These tests do not establish how many times a live client will retry.
+
+## Original archive baseline
+
 The Linux x64 preview is an unpublished npm archive. Both manifests set `private: true`. The [installer instructions](../../../README.md#install-the-preview) require a clean, unprivileged test account. The npm registry does not supply this preview.
 
 ## What changed
