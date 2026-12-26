@@ -12,7 +12,7 @@ export function notice() {
     if (cache.Current === json(dir + '/package.json').version &&
         typeof cache.Latest === 'string' && /^\d+\.\d+\.\d+$/.test(cache.Latest) &&
         Date.now() - cache.Checked * 1000 < 6 * 3600000)
-      return ' · Update available: v' + cache.Latest + ' · occ update'
+      return ' · Update available: v' + cache.Latest + ' · omb update'
   } catch {
     // The local cache is optional. Rendering never contacts npm.
   }
@@ -25,13 +25,13 @@ const problems: Record<string, string> = {
   invalid: 'Package integrity or compatibility check failed. The installed version is unchanged.',
   rollback: 'Health checks or activation failed. The previous version was retained.',
   download: 'Download failed. The installed version is unchanged.',
-  changed: 'The available release changed. Run occ update again.',
+  changed: 'The available release changed. Run omb update again.',
 }
 
 export async function update() {
   if (!accountBuild || process.argv.length !== 3 || !process.stdin.isTTY ||
       !process.stdout.isTTY || !process.stderr.isTTY || process.env.CLAUDECODE) {
-    console.error('Use occ update in an independent interactive terminal.')
+    console.error('Use omb update in an independent interactive terminal.')
     process.exitCode = 1
     return
   }
@@ -52,23 +52,23 @@ export async function update() {
         process.exitCode = 1
         return
       }
-      console.log('OpenCCModels v' + Current + ' is up to date.')
+      console.log('OpenModelBridge v' + Current + ' is up to date.')
       return
     }
-    console.log('OpenCCModels v' + Current + ' → v' + Latest)
+    console.log('OpenModelBridge v' + Current + ' → v' + Latest)
     if ((await ask('Install this update? [y/N] ')).toLowerCase() !== 'y') return
     if (detectVersion(original) !== Claude) throw Error('changed')
     const result = await control<Offer>('upgrade', { Model: Latest, Claude })
     if (result.Problem) throw Error(result.Problem)
     if (json(dir + '/package.json').version !== Latest) throw Error()
-    console.log('Updated OpenCCModels to v' + Latest + '.')
+    console.log('Updated OpenModelBridge to v' + Latest + '.')
     if (json(dir + '/package.json').claude !== detectVersion(original)) {
       console.error('Launch remains blocked until a compatible release is available.')
       process.exitCode = 1
     }
   } catch (e) {
     const reason = e instanceof Error ? problems[e.message] : undefined
-    console.error(reason || 'Update could not be confirmed. Run occ update to check the installed version.')
+    console.error(reason || 'Update could not be confirmed. Run omb update to check the installed version.')
     process.exitCode = 1
   }
 }

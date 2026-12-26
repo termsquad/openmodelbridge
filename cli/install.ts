@@ -122,7 +122,7 @@ export async function setup() {
   const firstInstall = !existsSync(meta)
   const version = json(root + 'package.json').version
   if (!firstInstall && installation().version !== version)
-    throw Error('Existing installation differs. Use occ update to check for updates.')
+    throw Error('Existing installation differs. Use omb update to check for updates.')
   const { original, file } = originalCLI(firstInstall ? undefined : json(meta).original)
   checkPlatform()
   selectProfile(firstInstall)
@@ -198,7 +198,7 @@ export async function setup() {
       installLauncher(file)
       launched = true
       checkVersion(launcherPath())
-      if (file) console.log('Added OpenCCModels to PATH in ' + file + '. Open a new terminal before using claude.')
+      if (file) console.log('Added OpenModelBridge to PATH in ' + file + '. Open a new terminal before using claude.')
     } catch (e) {
       if (launched) removeLauncher()
       if (pid || serviceCreated) stopGateway(serviceCreated, pid)
@@ -234,7 +234,7 @@ export const slots = privatePair && !accountBuild ? [1] : externalSlots
 export async function providerMenu(state: Snapshot) {
   if (state.Frozen) throw Error('Removal pending. Run uninstall to continue or cancel.')
   if (!privatePair) console.log('Offline laboratory only. Use synthetic credentials.')
-  console.log('\nOpenCCModels · Providers')
+  console.log('\nOpenModelBridge · Providers')
   for (const i of slots) {
     const status = state.Providers[i].Disabled
       ? 'Disabled'
@@ -278,7 +278,7 @@ export async function finish(data: Snapshot) {
   // The native picker may replace the validation profile's initial model.
   if (privatePair && current.model !== m.installed.model) delete m.installed.model
   const restored = restore(current, m.before, m.installed)
-  if (restored.model?.startsWith('occ/')) {
+  if (restored.model?.startsWith('omb/')) {
     if (m.before.model) restored.model = m.before.model
     else delete restored.model
   }

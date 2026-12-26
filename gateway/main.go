@@ -49,11 +49,11 @@ func main() {
 				os.Exit(1)
 			}
 			home = account.HomeDir
-		} else if !regexp.MustCompile("^/tmp/occ[.][a-zA-Z0-9]+/home$").MatchString(home) {
+		} else if !regexp.MustCompile("^/tmp/omb[.][a-zA-Z0-9]+/home$").MatchString(home) {
 			os.Exit(1)
 		}
 		if err != nil || !memoryOnlySwap(os.ReadFile) ||
-			os.Getenv("HOME") != home || cwd != home+"/.local/share/openccmodels" {
+			os.Getenv("HOME") != home || cwd != home+"/.local/share/openmodelbridge" {
 			os.Exit(1)
 		}
 		if pairHome != "@account" {

@@ -2,9 +2,9 @@
 # Called only by qa/run.sh in a disposable guest. Use real npm installation.
 set -euo pipefail
 lab=$1
-[[ ! -e .git && "$lab" =~ ^/tmp/occ\.[a-zA-Z0-9]+$ && -x "$lab/claude" ]] || exit 2
+[[ ! -e .git && "$lab" =~ ^/tmp/omb\.[a-zA-Z0-9]+$ && -x "$lab/claude" ]] || exit 2
 npm run pack:linux
-tarball="openccmodels-$(node -p "require('./package.json').version").tgz"
+tarball="openmodelbridge-$(node -p "require('./package.json').version").tgz"
 if [[ ${2:-package} == package ]]; then
   cp "$tarball" export/
   sha256sum "$tarball" > export/SHA256SUMS

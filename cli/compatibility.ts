@@ -12,7 +12,7 @@ export function installation() {
 
 // Extend only after revalidating picker hooks, routing and tool confinement.
 export const supported = '2.1.354'
-export const versionError = 'Unsupported Claude Code. OpenCCModels requires ' + supported + '. Run occ update to check for compatibility.'
+export const versionError = 'Unsupported Claude Code. OpenModelBridge requires ' + supported + '. Run omb update to check for compatibility.'
 
 export function detectVersion(original: string) {
   try {

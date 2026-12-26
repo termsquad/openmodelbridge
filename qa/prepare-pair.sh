@@ -12,7 +12,7 @@ read -r -p 'Confirm this is a private, unrecorded guest terminal outside agent c
 for dep in node npm python3 go bwrap socat openssl; do
   command -v "$dep" >/dev/null || { echo "Missing guest prerequisite $dep" >&2; exit 2; }
 done
-lab=$(mktemp -d /tmp/occ.XXXXXXXX)
+lab=$(mktemp -d /tmp/omb.XXXXXXXX)
 trap 'rm -rf -- "$lab"' EXIT
 mkdir -p "$lab/home/.local/bin" "$lab/admin" "$lab/project" "$lab/src"
 cp -R cli gateway plugin package.json package-lock.json tsconfig.json qa scripts "$lab/src/"
@@ -30,23 +30,23 @@ npm ci --ignore-scripts --omit=optional --no-audit --no-fund
 node_modules/.bin/tsc
 node --test qa/*.test.mjs
 (cd gateway && go test ./... && go vet ./...)
-# Bind both halves to this exact disposable home. Never use occ_lab here.
+# Bind both halves to this exact disposable home. Never use omb_lab here.
 sed -i "s|const pairHome = '';|const pairHome = '$lab/home';|" dist/linux.js
 grep -Fq "const pairHome = '$lab/home';" dist/linux.js
 (cd gateway && go build -trimpath -ldflags "-X main.pairHome=$lab/home" -o ../dist/gateway .)
 mkdir -p "$lab/node_modules/.bin"
-ln -s "$lab/src" "$lab/node_modules/openccmodels"
+ln -s "$lab/src" "$lab/node_modules/openmodelbridge"
 chmod 700 dist/cli.js
-ln -s "$lab/src/dist/cli.js" "$lab/node_modules/.bin/openccmodels"
+ln -s "$lab/src/dist/cli.js" "$lab/node_modules/.bin/openmodelbridge"
 BUILD
 # Reserve the profile before the original CLI signs in. Setup reuses this directory.
-profile="$HOME/.local/share/openccmodels-claude"
+profile="$HOME/.local/share/openmodelbridge-claude"
 mkdir -p "$profile"
-printf '1\n' > "$profile/.openccmodels-profile"
+printf '1\n' > "$profile/.openmodelbridge-profile"
 # After handoff, the private operator owns retirement and guest destruction.
 trap - EXIT
 cd "$lab/admin"
-echo 'After private handoff use claude auth login --claudeai first, then npx --offline openccmodels setup. Confirm spending before inference.'
+echo 'After private handoff use claude auth login --claudeai first, then npx --offline openmodelbridge setup. Confirm spending before inference.'
 env -i HOME="$HOME" CLAUDE_CONFIG_DIR="$profile" PATH="$HOME/.local/bin:$lab/original/node_modules/.bin:$exec_path" \
   LANG=C.UTF-8 TERM=xterm-256color HISTFILE=/dev/null CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
   DISABLE_AUTOUPDATER=1 bash --noprofile --norc +h -i

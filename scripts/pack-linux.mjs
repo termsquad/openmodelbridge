@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const manifest = JSON.parse(readFileSync('package.json', 'utf8'))
-const stage = mkdtempSync(join(tmpdir(), 'openccmodels-'))
+const stage = mkdtempSync(join(tmpdir(), 'openmodelbridge-'))
 const dist = join(stage, 'dist')
 try {
   execFileSync('node_modules/.bin/tsc', ['--outDir', dist], { stdio: 'inherit' })

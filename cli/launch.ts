@@ -13,7 +13,7 @@ try {
   checkVersion(meta.original)
   const models = (meta.installed.modelPicker?.options ?? [])
     .map((o: any) => o.model)
-    .filter((m: unknown) => typeof m === 'string' && m.startsWith('occ/'))
+    .filter((m: unknown) => typeof m === 'string' && m.startsWith('omb/'))
   const args = process.argv.slice(2)
   const plugin = dir + '/dist/plugin'
   for (const path of ['/.claude-plugin/plugin.json', '/hooks/hooks.json', '/hooks/register.js'])
@@ -28,7 +28,7 @@ try {
   console.error(
     error instanceof Error && error.message === versionError
       ? versionError
-      : 'OpenCCModels blocked launch. Check the original CLI, settings and routing options.',
+      : 'OpenModelBridge blocked launch. Check the original CLI, settings and routing options.',
   )
   process.exitCode = 1
 }

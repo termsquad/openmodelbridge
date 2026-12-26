@@ -1,5 +1,5 @@
 {
-  "name": "openccmodels",
+  "name": "openmodelbridge",
   "version": "0.1.0-experimental.6",
   "description": "Your favorite models, in Claude Code.",
   "repository": {
@@ -11,7 +11,7 @@
   "private": true,
   "type": "module",
   "bin": {
-    "openccmodels": "dist/cli.js"
+    "openmodelbridge": "dist/cli.js"
   },
   "files": [
     "dist",

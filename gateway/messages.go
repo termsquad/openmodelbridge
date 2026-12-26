@@ -60,7 +60,7 @@ func reject(w http.ResponseWriter, status int) {
 	if status >= 400 && status < 500 {
 		w.Header().Set("X-Should-Retry", "false")
 	}
-	http.Error(w, "OpenCCModels blocked this request", status)
+	http.Error(w, "OpenModelBridge blocked this request", status)
 }
 
 // Use only fixed descriptions. Upstream text and headers can echo private input.
@@ -114,7 +114,7 @@ func claudeHistory(raw json.RawMessage) (json.RawMessage, string) {
 	if len(raw) == 0 {
 		return raw, ""
 	}
-	const invalid = "OpenCCModels cannot safely adapt this conversation for Claude. Nothing was sent. Use the previous provider or start a new Claude session."
+	const invalid = "OpenModelBridge cannot safely adapt this conversation for Claude. Nothing was sent. Use the previous provider or start a new Claude session."
 	var turns []json.RawMessage
 	if json.Unmarshal(raw, &turns) != nil {
 		return nil, invalid

@@ -1,10 +1,10 @@
-# OpenCCModels
+# OpenModelBridge
 
 Your favorite models, in Claude Code.
 
 ## Product design
 
-An English-language MIT extension for the original Claude Code terminal on macOS and Linux. The intended installation is `npx openccmodels setup`, followed by normal `claude` launches. The user keeps the original Claude subscription, picker, permissions, tools, MCP and conversation. Claude Code alone manages Anthropic authentication.
+An English-language MIT extension for the original Claude Code terminal on macOS and Linux. The intended installation is `npx openmodelbridge setup`, followed by normal `claude` launches. The user keeps the original Claude subscription, picker, permissions, tools, MCP and conversation. Claude Code alone manages Anthropic authentication.
 
 The proposed TypeScript mod contributes provider-qualified, dynamically discovered models to native `/model` using session settings. Only exact selected mappings may dispatch to an approved provider endpoint. Rebuild external authentication headers from scratch. Pass native requests unchanged. Never silently change model or provider, drop history, forge reasoning signatures or weaken managed restrictions. Block ambiguous routing, including loss of the router. A failed hook alone cannot enforce this invariant. Avoid gateways, TLS interception, wrappers, binary edits and credential forwarding.
 

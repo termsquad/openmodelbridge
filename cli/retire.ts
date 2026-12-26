@@ -74,5 +74,5 @@ export async function retire() {
   }
   if (!same(ids, await inventory())) throw Error('Session inventory changed. Removal pending.')
   await finish(await control('freeze'))
-  console.log('OpenCCModels removed.')
+  console.log('OpenModelBridge removed.')
 }

@@ -11,7 +11,7 @@ if (
   !process.stdout.isTTY ||
   !process.stderr.isTTY
 ) {
-  console.error('Run occ without arguments in a private terminal.')
+  console.error('Run omb without arguments in a private terminal.')
   process.exit(1)
 }
 try {

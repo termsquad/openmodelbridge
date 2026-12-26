@@ -45,9 +45,9 @@ func TestCheaperInferenceContract(t *testing.T) {
 	if !g.refresh(1, true) || strings.Join(g.Providers[1].Models, ",") != "vendor/model,vendor/coder" {
 		t.Fatal("unexpected catalog")
 	}
-	const model = "occ/ci/vendor/model"
+	const model = "omb/ci/vendor/model"
 	register(t, g, "a", model)
-	r := httptest.NewRequest("POST", "/v1/messages?beta=true", strings.NewReader(`{"model":"occ/ci/vendor/model"}`))
+	r := httptest.NewRequest("POST", "/v1/messages?beta=true", strings.NewReader(`{"model":"omb/ci/vendor/model"}`))
 	r.Header.Set("X-Claude-Code-Session-Id", "a")
 	r.Header.Set("Authorization", "Bearer fixture-only")
 	r.Header.Set("Anthropic-Beta", "oauth-test")

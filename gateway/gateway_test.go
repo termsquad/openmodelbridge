@@ -17,7 +17,7 @@ func TestRoutes(t *testing.T) {
 		slot int
 		name string
 	}{
-		{"occ/ci/shared", 1, "shared"}, {"occ/cc/shared", 2, "shared"}, {"claude-sonnet-4-6", 0, "claude-sonnet-4-6"}, {"occ/x/shared", -1, ""}, {"occ/ci/other", -1, ""}, {"claude-unknown", -1, ""}} {
+		{"omb/ci/shared", 1, "shared"}, {"omb/cc/shared", 2, "shared"}, {"claude-sonnet-4-6", 0, "claude-sonnet-4-6"}, {"omb/x/shared", -1, ""}, {"omb/ci/other", -1, ""}, {"claude-unknown", -1, ""}} {
 		s := newGateway(t.TempDir())
 		s.Providers[1].Models = []string{"shared"}
 		s.Providers[2].Models = []string{"shared"}
@@ -72,7 +72,7 @@ func TestBoundary(t *testing.T) {
 			t.Error("credential boundary")
 		}
 		b, _ := io.ReadAll(r.Body)
-		if strings.Contains(string(b), "occ/") {
+		if strings.Contains(string(b), "omb/") {
 			t.Error("ID not translated")
 		}
 		http.Redirect(w, r, "/other", 307)
@@ -82,7 +82,7 @@ func TestBoundary(t *testing.T) {
 	s.Providers[2].Models = []string{"shared"}
 	register(t, s, "test-session", commandID)
 	call := func() {
-		r := httptest.NewRequest("POST", "/v1/messages", strings.NewReader(`{"model":"occ/cc/shared"}`))
+		r := httptest.NewRequest("POST", "/v1/messages", strings.NewReader(`{"model":"omb/cc/shared"}`))
 		r.Header.Set("X-Claude-Code-Session-Id", "test-session")
 		r.Header.Set("X-Api-Key", "mock-native")
 		w := httptest.NewRecorder()
@@ -110,7 +110,7 @@ func TestBoundary(t *testing.T) {
 func TestRemovalRequiresIndependentVerification(t *testing.T) {
 	g := newGateway(t.TempDir())
 	g.Frozen = true
-	g.Sessions["s"] = record{Model: "occ/ci/shared", NativeTurn: true}
+	g.Sessions["s"] = record{Model: "omb/ci/shared", NativeTurn: true}
 	call := func(op string) int {
 		req := httptest.NewRequest("POST", "/control", strings.NewReader(fmt.Sprintf(`{"Op":"%s","Session":"s"}`, op)))
 		w := httptest.NewRecorder()

@@ -9,7 +9,7 @@ import { accountBuild } from './target.js'
 // command handler without invoking the controller, the UI or inference.
 const smoke = `
 import { expect, test } from 'claude-code/testing'
-test('OpenCCModels commands', async ($) => {
+test('OpenModelBridge commands', async ($) => {
   for (const command of ['providers', 'status-line']) {
     const reply = await $.command.run({ command, args: 'not-a-valid-option' })
     expect(reply.isTextDisplayOnly).toBe(true)
@@ -24,7 +24,7 @@ export function preparePlugin(dist: string, original: string) {
   const config = readFileSync(join(hooks, 'hooks.json'))
   const info = JSON.parse(manifest.toString())
   const spec = JSON.parse(config.toString())
-  if (!isAbsolute(original) || info.name !== 'openccmodels' || !info.version ||
+  if (!isAbsolute(original) || info.name !== 'openmodelbridge' || !info.version ||
       Object.keys(spec).join() !== 'modules' || !Array.isArray(spec.modules) ||
       spec.modules.length !== 1 || spec.modules[0] !== './register.js') throw Error()
   const files = readdirSync(hooks).filter(name => name !== 'hooks.json').sort()

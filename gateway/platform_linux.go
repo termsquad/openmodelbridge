@@ -81,9 +81,9 @@ func keyring(action string, i int, key string) (string, bool) {
 	}
 	args := []string{action}
 	if action == "store" {
-		args = append(args, "--label=OpenCCModels "+codes[i])
+		args = append(args, "--label=OpenModelBridge "+codes[i])
 	}
-	args = append(args, "application", "openccmodels", "provider", codes[i])
+	args = append(args, "application", "openmodelbridge", "provider", codes[i])
 	cmd := exec.Command("/usr/bin/secret-tool", args...)
 	if action == "store" {
 		cmd.Stdin = strings.NewReader(key)

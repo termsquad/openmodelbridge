@@ -1,6 +1,6 @@
 # Technical feasibility spike
 
-See the [approved design](../specs/openccmodels-design.md). Only phases 0 and 1 are authorized. Do not publish, use real credentials or run Claude Code on the coordinating VM.
+See the [approved design](../specs/openmodelbridge-design.md). Only phases 0 and 1 are authorized. Do not publish, use real credentials or run Claude Code on the coordinating VM.
 
 ## Phase 0 — TermSquad Remote Sandbox
 

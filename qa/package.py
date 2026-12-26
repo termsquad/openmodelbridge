@@ -6,8 +6,8 @@ import subprocess as sp
 import terminal
 
 home = Path.home()
-app = home / '.local/share/openccmodels'
-profile = home / '.local/share/openccmodels-claude'
+app = home / '.local/share/openmodelbridge'
+profile = home / '.local/share/openmodelbridge-claude'
 launcher = home / '.local/bin/claude'
 original = Path.cwd().parent / 'claude'
 assert os.geteuid() and home.is_mount() and not any(home.iterdir())
@@ -38,23 +38,38 @@ def dialog(command, prompt, answer):
         terminal.stop(pid, fd)
 
 def setup():
-    screen = dialog(['npx','openccmodels','setup'], 'Provider number or name', '')
+    screen = dialog(['npx','openmodelbridge','setup'], 'Provider number or name', '')
     assert 'Ready.' in screen and 'CheaperInference' in screen and all(name in screen for name in ('Command Code', 'RouterPlus', 'Fireworks Nexus'))
 
-manifest = json.loads(Path('node_modules/openccmodels/package.json').read_text())
+manifest = json.loads(Path('node_modules/openmodelbridge/package.json').read_text())
 assert manifest['private'] and not manifest.get('scripts')
 assert manifest['os'] == ['linux'] and manifest['cpu'] == ['x64']
-assert run('npx','openccmodels','--version').stdout.strip() == manifest['version']
-assert 'setup' in run('npx','openccmodels','--help').stdout
-assert run('npx','openccmodels','setup').returncode != 0
+assert run('npx','openmodelbridge','--version').stdout.strip() == manifest['version']
+help_text = run('npx','openmodelbridge','--help').stdout
+assert all(line in help_text.splitlines() for line in [
+    'OpenModelBridge', '  npx openmodelbridge setup', '  omb', '  omb update',
+    '  npx openmodelbridge@latest update', '  npx openmodelbridge uninstall',
+])
+assert run('npx','openmodelbridge','setup').returncode != 0
 assert not app.exists() and not profile.exists()
+# A previous preview must never be treated as the original Claude launcher.
+previous = app.parent/'openccmodels'
+previous.mkdir(parents=True)
+(previous/'install.json').write_text('{}')
+assert 'Existing preview' in dialog(['npx','openmodelbridge','setup'], 'Existing preview', '')
+assert not app.exists() and not profile.exists()
+assert (previous/'install.json').read_text()=='{}'
+(previous/'install.json').unlink()
+previous.rmdir()
 setup()
 settings = profile / 'settings.json'
 snapshot = settings.read_bytes()
 config = json.loads(snapshot)
 assert config['sandbox']['failIfUnavailable'] and config['statusLine']
 assert config['env']['ANTHROPIC_BASE_URL'] == 'https://127.0.0.1:19003'
-assert launcher.is_symlink() and (home/'.local/bin/occ').is_symlink()
+assert launcher.is_symlink() and (home/'.local/bin/omb').is_symlink()
+assert (home/'.local/bin/omb').resolve() == app/'dist/omb.js'
+assert not (home/'.local/bin/occ').is_symlink()
 assert os.access(app/'dist/gateway',os.X_OK)
 plugin = app/'dist/plugin'
 assert (plugin/'.claude-plugin/plugin.json').is_file()
@@ -74,10 +89,10 @@ current = installed_manifest.read_bytes()
 installed_manifest.write_text('{"type":"module","protocol":"unsupported"}')
 try:
     for op in ('uninstall','setup','update'):
-        assert 'Existing installation' in dialog(['npx','openccmodels',op], 'Existing installation', '')
+        assert 'Existing installation' in dialog(['npx','openmodelbridge',op], 'Existing installation', '')
         assert settings.read_bytes()==snapshot and (app/'dist/gateway').exists()
     installed_manifest.write_text(json.dumps({**json.loads(current), 'version':'0.0.0'}))
-    assert 'Existing installation differs' in dialog(['npx','openccmodels','setup'],'Existing installation differs','')
+    assert 'Existing installation differs' in dialog(['npx','openmodelbridge','setup'],'Existing installation differs','')
 finally:
     installed_manifest.write_bytes(current)
 assert run('claude','--version').stdout.startswith('2.1.354 ')
@@ -104,22 +119,22 @@ fi
 finally:
     saved.replace(original)
 print('PASS: incompatible CLI blocked before startup, resume, continue, help and version')
-assert 'CheaperInference' in dialog(['occ'],'Provider number or name','')
-assert 'OpenCCModels removed.' in dialog(['npx','openccmodels','uninstall'],'Continue removal','yes')
-assert not launcher.is_symlink() and not (home/'.local/bin/occ').is_symlink()
+assert 'CheaperInference' in dialog(['omb'],'Provider number or name','')
+assert 'OpenModelBridge removed.' in dialog(['npx','openmodelbridge','uninstall'],'Continue removal','yes')
+assert not launcher.is_symlink() and not (home/'.local/bin/omb').is_symlink()
 assert not app.exists() and original.exists() and stock.read_bytes() == before
 assert json.loads(settings.read_text()) == {}
-print('PASS: offline npx, identity refusal, setup twice, launcher, occ, uninstall and restoration')
+print('PASS: offline npx, identity refusal, setup twice, launcher, omb, uninstall and restoration')
 
 # Run the unpublished archive by absolute path in a directory with no node_modules.
 os.chdir(original.parent / 'standalone')
-archive = next(original.parent.glob('openccmodels-*.tgz'))
-npx = ['npx','--yes','--package='+str(archive),'openccmodels']
+archive = next(original.parent.glob('openmodelbridge-*.tgz'))
+npx = ['npx','--yes','--package='+str(archive),'openmodelbridge']
 assert 'Ready.' in dialog([*npx,'setup'],'Provider number or name','')
 assert run('claude','--version').stdout.startswith('2.1.354 ')
 unrelated = {'enabledPlugins': {}, 'extraKnownMarketplaces': {}}
 settings.write_text(json.dumps({**json.loads(settings.read_text()), **unrelated}))
-assert 'OpenCCModels removed.' in dialog([*npx,'uninstall'],'Continue removal','yes')
+assert 'OpenModelBridge removed.' in dialog([*npx,'uninstall'],'Continue removal','yes')
 assert json.loads(settings.read_text()) == unrelated
 assert stock.read_bytes() == before and not app.exists() and not launcher.is_symlink()
 print('PASS: standalone tarball through npx --package')
@@ -137,10 +152,10 @@ assert not app.exists()
 for i in range(2):
     assert 'Ready.' in dialog([*npx,'setup'],'Provider number or name','')
     assert launcher.readlink() == original
-    assert rc.read_bytes().count(b'openccmodels/bin') == 1
-    shell = run('/bin/bash','-c','source ~/.bashrc; command -v claude; command -v occ; claude --version')
-    assert shell.stdout.splitlines() == [str(app/'bin/claude'), str(app/'bin/occ'), '2.1.354 (Claude Code)'], shell
-    assert 'CheaperInference' in dialog([str(app/'bin/occ')],'Provider number or name','')
+    assert rc.read_bytes().count(b'openmodelbridge/bin') == 1
+    shell = run('/bin/bash','-c','source ~/.bashrc; command -v claude; command -v omb; claude --version')
+    assert shell.stdout.splitlines() == [str(app/'bin/claude'), str(app/'bin/omb'), '2.1.354 (Claude Code)'], shell
+    assert 'CheaperInference' in dialog([str(app/'bin/omb')],'Provider number or name','')
     rules = json.loads(settings.read_text())['sandbox']['filesystem']
     assert os.environ['XDG_RUNTIME_DIR'] in rules['denyRead']
     assert str(rc) in rules['denyWrite']
@@ -156,12 +171,12 @@ echo '2.1.354 (Claude Code)'
 finally:
     saved.replace(original)
 managed = rc.read_bytes()
-rc.write_bytes(managed.replace(b'# OpenCCModels PATH', b'# Changed'))
+rc.write_bytes(managed.replace(b'# OpenModelBridge PATH', b'# Changed'))
 assert 'Configuration changed' in dialog([*npx,'uninstall'],'Configuration changed','')
 assert (app/'bin/claude').exists() and launcher.readlink()==original
 rc.write_bytes(managed)
 with rc.open('ab') as out: out.write(b'\n# Added later\n')
-assert 'OpenCCModels removed.' in dialog([*npx,'uninstall'],'Continue removal','yes')
+assert 'OpenModelBridge removed.' in dialog([*npx,'uninstall'],'Continue removal','yes')
 assert rc.read_bytes()==b'# Keep my settings\n# Added later\n' and rc.stat().st_mode & 0o777==0o640
 assert launcher.readlink()==original and stock.read_bytes()==before and not app.exists()
 print('PASS: native install path, desktop environment, fresh shell, repeated setup and reversible PATH')
@@ -172,7 +187,7 @@ assert 'Existing shell configuration' in dialog([*npx,'setup'],'Existing shell c
 assert not app.exists() and zsh.is_symlink()
 zsh.unlink()
 assert 'Ready.' in dialog([*npx,'setup'],'Provider number or name','')
-assert b'openccmodels/bin' in zsh.read_bytes()
-assert 'OpenCCModels removed.' in dialog([*npx,'uninstall'],'Continue removal','yes')
+assert b'openmodelbridge/bin' in zsh.read_bytes()
+assert 'OpenModelBridge removed.' in dialog([*npx,'uninstall'],'Continue removal','yes')
 assert not zsh.exists() and launcher.readlink()==original
 print('PASS: unsafe startup file refused and installer-created Zsh file removed')

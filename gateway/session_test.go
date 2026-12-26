@@ -12,8 +12,8 @@ import (
 )
 
 const nativeID = "claude-sonnet-4-6"
-const cheaperID = "occ/ci/shared"
-const commandID = "occ/cc/shared"
+const cheaperID = "omb/ci/shared"
+const commandID = "omb/cc/shared"
 
 func sessionFixture(t *testing.T) (*gateway, *int) {
 	g := newGateway(t.TempDir())

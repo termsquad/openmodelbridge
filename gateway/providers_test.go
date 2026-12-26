@@ -81,7 +81,7 @@ func TestProviderCatalogAndMessages(t *testing.T) {
 			if strings.Join(g.Providers[tc.slot].Models, ",") != tc.want {
 				t.Fatal(g.Providers[tc.slot].Models)
 			}
-			id := "occ/" + tc.code + "/" + g.Providers[tc.slot].Models[0]
+			id := "omb/" + tc.code + "/" + g.Providers[tc.slot].Models[0]
 			register(t, g, "s", id)
 			for range 2 {
 				if send(g, "s", id, "") != 200 {

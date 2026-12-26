@@ -37,13 +37,13 @@ jobs:
         run: |
           npm run pack:linux
           version=$(node -p "require('./package.json').version")
-          tar -tzf "openccmodels-$version.tgz" | grep -Fx package/npm-shrinkwrap.json
+          tar -tzf "openmodelbridge-$version.tgz" | grep -Fx package/npm-shrinkwrap.json
           consumer=$(mktemp -d)
-          npm install --prefix "$consumer" --omit=optional --ignore-scripts "$PWD/openccmodels-$version.tgz"
+          npm install --prefix "$consumer" --omit=optional --ignore-scripts "$PWD/openmodelbridge-$version.tgz"
           cd "$consumer"
-          test "$(npx --offline openccmodels --version)" = "$version"
-          test -x node_modules/openccmodels/dist/gateway
-          test -f node_modules/openccmodels/dist/plugin.js
-          test -f node_modules/openccmodels/plugin/hooks/hooks.json
-          test -f node_modules/openccmodels/plugin/hooks/register.js
-          npx --offline openccmodels --help
+          test "$(npx --offline openmodelbridge --version)" = "$version"
+          test -x node_modules/openmodelbridge/dist/gateway
+          test -f node_modules/openmodelbridge/dist/plugin.js
+          test -f node_modules/openmodelbridge/plugin/hooks/hooks.json
+          test -f node_modules/openmodelbridge/plugin/hooks/register.js
+          npx --offline openmodelbridge --help

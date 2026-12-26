@@ -6,7 +6,7 @@
 
 The [MVP acceptance review](validation/admission/README.md) records the launcher, independent profile and session checks before the private preview. The findings below describe the earlier experiments and the disabled default build. Only the explicit preview packaging step enables account-based installation.
 
-The [independent profile evaluation](validation/profiles/README.md) separated ordinary stock launches from OpenCCModels history. It also exposed a provider change on new child IDs. The gateway now blocks those children before dispatch. The remaining sections describe the earlier shared-profile baseline.
+The [independent profile evaluation](validation/profiles/README.md) separated ordinary stock launches from OpenModelBridge history. It also exposed a provider change on new child IDs. The gateway now blocks those children before dispatch. The remaining sections describe the earlier shared-profile baseline.
 
 The [endpoint precedence follow-up](validation/endpoint/README.md) tests both official settings flags, including model changes during resume. The later [launcher validation](validation/launcher/README.md) adds provider binding and evaluates the remaining direct-launch risk. The default installation remains blocked.
 
@@ -40,11 +40,11 @@ The lab build enforces detached launch and refuses keyring operations so it cann
 | [RouterPlus](https://app.routerplus.com/docs/api-messages) | Messages and count tokens at `api.routerplus.com` with X-Api-Key. [Anthropic catalog requests](https://app.routerplus.com/docs/api-models) return chat entries. Requests set [allow_fallbacks](https://app.routerplus.com/docs/routing-policies) to false. Count support depends on the selected deployment. |
 | [Fireworks Nexus](https://docs.fireworks.ai/nexus/apis-and-sdks) | Fireworks bearer key, [paginated coding catalog](https://docs.fireworks.ai/nexus/open-models) and `/inference/v1/messages`. No token counting. |
 
-External identities use `occ/<code>/<provider-id>`. The original `ci` and `cc` slots stay in place. RouterPlus and Fireworks Nexus append `rp` and `fw`. The same order applies to gateway updates and retirement. Each refresh uses a fixed origin and publishes the catalog only after all pages succeed. Refresh runs on demand after 24 hours or explicitly from `/providers`. The gateway builds fresh outbound headers, refuses unknown routes and redirects, bounds request size and streams successful responses with cancellation propagation.
+External identities use `omb/<code>/<provider-id>`. The original `ci` and `cc` slots stay in place. RouterPlus and Fireworks Nexus append `rp` and `fw`. The same order applies to gateway updates and retirement. Each refresh uses a fixed origin and publishes the catalog only after all pages succeed. Refresh runs on demand after 24 hours or explicitly from `/providers`. The gateway builds fresh outbound headers, refuses unknown routes and redirects, bounds request size and streams successful responses with cancellation propagation.
 
 Command Code advertises `/messages` in its public catalog. Accept that spelling and `/v1/messages`. A public catalog cannot validate the caller's plan. RouterPlus and Command Code do not consistently report tool support per model. The picker excludes explicit negative flags. A model may still refuse a request. [Nexus Auto](https://docs.fireworks.ai/nexus/auto) delegates model selection to Fireworks only when selected. The gateway never supplies another provider's credentials. Real plan entitlements, parameter compatibility and live inference for these three integrations remain unverified.
 
-[Anthropic's gateway documentation](https://code.claude.com/docs/en/llm-gateway#subscriptions-and-gateways) describes subscription authentication through a configured endpoint and excludes third-party model routing from support. A subscription gateway would receive the native authorization header and need to pass it to Anthropic. [The authentication terms](https://code.claude.com/docs/en/legal-and-compliance) restrict developer intermediation of session credentials. The intended user-operated OSS deployment has no hosted OpenCCModels backend. Its contractual status requires clarification independently of the technical blocker. No OAuth forwarding is enabled.
+[Anthropic's gateway documentation](https://code.claude.com/docs/en/llm-gateway#subscriptions-and-gateways) describes subscription authentication through a configured endpoint and excludes third-party model routing from support. A subscription gateway would receive the native authorization header and need to pass it to Anthropic. [The authentication terms](https://code.claude.com/docs/en/legal-and-compliance) restrict developer intermediation of session credentials. The intended user-operated OSS deployment has no hosted OpenModelBridge backend. Its contractual status requires clarification independently of the technical blocker. No OAuth forwarding is enabled.
 
 ### Session retirement
 
@@ -61,9 +61,9 @@ Reproduce the build checks in a disposable guest with Go 1.22 or later from the 
 ```sh
 go test -race ./...
 go vet ./...
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /tmp/occ-linux .
-CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /tmp/occ-mac .
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /tmp/occ.exe .
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /tmp/omb-linux .
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /tmp/omb-mac .
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /tmp/omb.exe .
 ```
 
 ## Results from the final package

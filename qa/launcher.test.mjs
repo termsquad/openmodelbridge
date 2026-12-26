@@ -7,7 +7,7 @@ import { checkVersion, detectVersion } from '../dist/compatibility.js'
 import { launchArgs } from '../dist/launcher.js'
 
 test('only the exact validated CLI banner is accepted', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'occ-version-'))
+  const dir = mkdtempSync(join(tmpdir(), 'omb-version-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const executable = join(dir, 'fixture')
   const banner = (value) => writeFileSync(
@@ -39,8 +39,8 @@ test('the command-line policy pins tool confinement without excluding project se
   assert.equal(sandbox.autoAllowBashIfSandboxed, false)
   assert.equal(sandbox.allowUnsandboxedCommands, false)
   assert.equal(sandbox.network.allowAllUnixSockets, false)
-  assert.ok(sandbox.filesystem.denyRead.some(path => path.endsWith('/openccmodels')))
-  assert.ok(permissions.deny.some(rule => rule.includes('openccmodels-claude')))
+  assert.ok(sandbox.filesystem.denyRead.some(path => path.endsWith('/openmodelbridge')))
+  assert.ok(permissions.deny.some(rule => rule.includes('openmodelbridge-claude')))
   for (const sandbox of [{ enabled: false }, { excludedCommands: ['bash'] }, null])
     assert.throws(() => launchArgs(['--settings', JSON.stringify({ sandbox })], [], {}))
   const extra = { permissions: { deny: ['Read(.env)'], defaultMode: 'plan' } }
@@ -51,7 +51,7 @@ test('the command-line policy pins tool confinement without excluding project se
 
 test('launcher preserves ordinary arguments and settings while pinning transport', () => {
   const ordinary = ['--resume', 'session-id', '-p', 'one two', '--', '--settings']
-  const result = launchArgs(ordinary, ['occ/ci/shared'], { NO_PROXY: 'internal' })
+  const result = launchArgs(ordinary, ['omb/ci/shared'], { NO_PROXY: 'internal' })
   assert.deepEqual(result.slice(2), ordinary)
   assert.equal(result[0], '--settings')
   const settings = JSON.parse(result[1])
@@ -59,7 +59,7 @@ test('launcher preserves ordinary arguments and settings while pinning transport
   assert.equal(settings.env.CLAUDE_CODE_USE_BEDROCK, '0')
   assert.equal(settings.env.CLAUDE_CODE_DISABLE_REPLAYED_THINKING_PROBE, '1')
   assert.ok(settings.env.NO_PROXY.includes('internal'))
-  assert.equal(settings.modelOverrides['occ/ci/shared'], 'occ/ci/shared')
+  assert.equal(settings.modelOverrides['omb/ci/shared'], 'omb/ci/shared')
   assert.equal(settings.env.ANTHROPIC_API_KEY, undefined)
   const custom = launchArgs(
     ['--settings', '{"theme":"dark","env":{"MY_OPTION":"1"}}', '--continue'],

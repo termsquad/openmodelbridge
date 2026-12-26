@@ -13,7 +13,7 @@ async function main() {
     return
   }
   if (!op || op === '--help' || op === '-h') {
-    console.log('OpenCCModels\n  npx openccmodels setup\n  occ\n  occ update\n  npx openccmodels@latest update\n  npx openccmodels uninstall')
+    console.log('OpenModelBridge\n  npx openmodelbridge setup\n  omb\n  omb update\n  npx openmodelbridge@latest update\n  npx openmodelbridge uninstall')
     return
   }
   guard()
@@ -52,7 +52,7 @@ async function main() {
         })
       } catch {
         if (pre) {
-          console.error('OpenCCModels could not verify this change. Use the model picker.')
+          console.error('OpenModelBridge could not verify this change. Use the model picker.')
           process.exitCode = 2
         }
       }
@@ -66,7 +66,7 @@ async function main() {
       if (row.source === 'startup') {
         await control('start', { Session: row.session_id, Source: row.source, Model: row.model })
       } else if (row.source === 'fork') {
-        console.error('OpenCCModels blocks forks and branches. Resume the original session.')
+        console.error('OpenModelBridge blocks forks and branches. Resume the original session.')
         process.exitCode = 2
         return
       } else if (!Object.hasOwn(state.Sessions, row.session_id)) {
@@ -82,7 +82,7 @@ async function main() {
       if (action === 'connect') {
         console.log(
           names[Slot] +
-            ' · Run occ in a private terminal.\n' +
+            ' · Run omb in a private terminal.\n' +
             'Choose ' +
             names[Slot] +
             ' and use the hidden prompt. Return here and run /providers.\n' +
@@ -128,7 +128,7 @@ async function main() {
       return
     }
     default:
-      throw Error('Use openccmodels setup, update or uninstall.')
+      throw Error('Use openmodelbridge setup, update or uninstall.')
   }
 }
 main().catch((e) => {
@@ -139,7 +139,7 @@ main().catch((e) => {
         e.message,
       )
       ? e.message.split('\n')[0]
-      : 'OpenCCModels could not finish. No automatic fallback.',
+      : 'OpenModelBridge could not finish. No automatic fallback.',
   )
   process.exitCode = 1
 })

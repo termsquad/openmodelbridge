@@ -101,7 +101,7 @@ func (s *gateway) route(id string) (int, string) {
 			continue
 		}
 		for _, m := range s.Providers[i].Models {
-			if "occ/"+codes[i]+"/"+m == id {
+			if "omb/"+codes[i]+"/"+m == id {
 				return i, m
 			}
 		}

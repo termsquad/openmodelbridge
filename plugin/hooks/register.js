@@ -60,7 +60,7 @@ export function register(on) {
     await $.command.register({ name: 'providers', description: 'Manage model providers' })
     await $.command.register({
       name: 'status-line',
-      description: 'Turn the OpenCCModels status line on or off',
+      description: 'Turn the OpenModelBridge status line on or off',
     })
     return next(event)
   })
@@ -88,7 +88,7 @@ export function register(on) {
         return { text, isTextDisplayOnly: true }
       } catch {}
       return {
-        text: 'OpenCCModels unavailable. Run setup in a separate terminal.',
+        text: 'OpenModelBridge unavailable. Run setup in a separate terminal.',
         isTextDisplayOnly: true,
       }
     })

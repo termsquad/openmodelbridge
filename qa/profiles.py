@@ -146,7 +146,7 @@ save(
 )
 assert RESULT["separation"]["default_unchanged"]
 
-# Exercise the stock binary with no OpenCCModels environment. Trust only
+# Exercise the stock binary with no OpenModelBridge environment. Trust only
 # the synthetic TLS receiver for this disposable default-profile control.
 client_binary = str(binary)
 native_id = str(uuid.uuid4())

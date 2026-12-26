@@ -17,11 +17,12 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import type { Settings } from './config.js'
 
 export const home = homedir()
-export const dir = home + '/.local/share/openccmodels'
+export const dir = home + '/.local/share/openmodelbridge'
+const previousPreview = home + '/.local/share/openccmodels'
 // Keep Claude-owned history outside the removable application directory.
-export const profileDir = home + '/.local/share/openccmodels-claude'
+export const profileDir = home + '/.local/share/openmodelbridge-claude'
 export const settings = profileDir + '/settings.json'
-export const service = home + '/.config/systemd/user/openccmodels.service'
+export const service = home + '/.config/systemd/user/openmodelbridge.service'
 export const cli = dir + '/dist/cli.js'
 export const systemctl = '/usr/bin/systemctl'
 export const node = process.execPath
@@ -36,7 +37,7 @@ function accountHome(path: string) {
 export function cleanPair(path: string, bound: string, env: NodeJS.ProcessEnv, swap: boolean) {
   return (
     !swap &&
-    (accountBuild ? accountHome(path) : /^\/tmp\/occ\.[a-zA-Z0-9]+\/home$/.test(path) && path === bound) &&
+    (accountBuild ? accountHome(path) : /^\/tmp\/omb\.[a-zA-Z0-9]+\/home$/.test(path) && path === bound) &&
     !Object.keys(env).some((k) => {
       // Setup checks the new launcher with the dedicated profile already selected.
       if (k === 'CLAUDE_CONFIG_DIR' && env[k] === profileDir) return false
@@ -80,7 +81,7 @@ export function guard() {
     process.env.DBUS_SESSION_BUS_ADDRESS ||
     process.env.XDG_RUNTIME_DIR ||
     process.getuid?.() === 0 ||
-    (!accountBuild && !/^\/tmp\/occ\.[a-zA-Z0-9]+\/home$/.test(home)) ||
+    (!accountBuild && !/^\/tmp\/omb\.[a-zA-Z0-9]+\/home$/.test(home)) ||
     (lab && Object.keys(networkInterfaces()).join() !== 'lo')
   ) {
     throw Error('Activation blocked. Use an isolated, unprivileged Linux account without a desktop session bus or runtime directory.')
@@ -89,7 +90,7 @@ export function guard() {
 
 // Run before invoking the CLI or loading the session SDK. Never export to the shell.
 export function selectProfile(create = false) {
-  const marker = profileDir + '/.openccmodels-profile'
+  const marker = profileDir + '/.openmodelbridge-profile'
   if (create && !lstatSync(profileDir, { throwIfNoEntry: false })) {
     mkdirSync(home + '/.local/share', { recursive: true, mode: 0o700 })
     if (realpathSync(home + '/.local/share') !== home + '/.local/share') throw Error()
@@ -151,12 +152,13 @@ export function profile(before: Settings) {
   const identity = [
     dir,
     profileDir,
+    previousPreview + '-claude',
     home + '/.claude',
     home + '/.local/share/keyrings',
     home + '/.config/systemd/user',
     runtime,
   ]
-  const protectedFiles = [bin + '/claude', bin + '/occ', home + '/.claude.json', home + '/.bashrc', home + '/.zshrc']
+  const protectedFiles = [bin + '/claude', bin + '/omb', home + '/.claude.json', home + '/.bashrc', home + '/.zshrc']
   const locked = [...identity, ...protectedFiles, '.claude', home + '/.local/share/claude']
   if (privatePair) {
     locked.push(home + '/.local/bin', home + '/.npm')
@@ -222,7 +224,7 @@ export function provisionService() {
   mkdirSync(home + '/.config/systemd/user', { recursive: true })
   const unit = [
     '[Unit]',
-    'Description=OpenCCModels',
+    'Description=OpenModelBridge',
     '[Service]',
     'ExecStart=' + dir + '/dist/gateway ' + dir,
     'Restart=on-failure',
@@ -233,12 +235,12 @@ export function provisionService() {
   ].join('\n')
   writeFileSync(service, unit, { flag: 'wx', mode: 0o600 })
   run(systemctl, '--user', 'daemon-reload')
-  run(systemctl, '--user', 'enable', '--now', 'openccmodels.service')
+  run(systemctl, '--user', 'enable', '--now', 'openmodelbridge.service')
   return true
 }
 
 export function startGateway(managed: boolean) {
-  if (managed) run(systemctl, '--user', 'start', 'openccmodels.service')
+  if (managed) run(systemctl, '--user', 'start', 'openmodelbridge.service')
   else {
     const child = spawn(dir + '/dist/gateway', [dir], {
       detached: true,
@@ -256,7 +258,7 @@ export function startGateway(managed: boolean) {
 }
 export function stopGateway(managed: boolean, pid: number) {
   if (managed) {
-    run(systemctl, '--user', 'disable', '--now', 'openccmodels.service')
+    run(systemctl, '--user', 'disable', '--now', 'openmodelbridge.service')
     rmSync(service)
     run(systemctl, '--user', 'daemon-reload')
   } else process.kill(pid, 'SIGTERM')
@@ -264,9 +266,9 @@ export function stopGateway(managed: boolean, pid: number) {
 
 const bin = home + '/.local/bin'
 const entry = dir + '/dist/launch.js'
-const menu = dir + '/dist/occ.js'
+const menu = dir + '/dist/omb.js'
 const shellFile = dir + '/shell.json'
-const block = '\n# OpenCCModels PATH\nexport PATH="$HOME/.local/share/openccmodels/bin:$PATH"\n'
+const block = '\n# OpenModelBridge PATH\nexport PATH="$HOME/.local/share/openmodelbridge/bin:$PATH"\n'
 
 function commandDir() {
   return existsSync(shellFile) ? dir + '/bin' : bin
@@ -290,15 +292,15 @@ function editPath(file: string, operation: 'add' | 'check' | 'remove', created =
   const current = stat ? readFileSync(file, 'utf8') : ''
   if (current.includes('\uFFFD') || current.includes('\0')) throw Error('Existing shell file is not UTF-8.')
   if (operation === 'add') {
-    if (current.includes('# OpenCCModels PATH')) throw Error('Existing OpenCCModels PATH entry.')
+    if (current.includes('# OpenModelBridge PATH')) throw Error('Existing OpenModelBridge PATH entry.')
     writeFileSync(shellFile, JSON.stringify({ file, created: !stat }), { flag: 'wx', mode: 0o600 })
   } else {
-    if (current.split(block).length !== 2) throw Error('Configuration changed. Check the OpenCCModels PATH entry.')
+    if (current.split(block).length !== 2) throw Error('Configuration changed. Check the OpenModelBridge PATH entry.')
     if (operation === 'check') return
   }
   const next = operation === 'add' ? current + block : current.replace(block, '')
   if (created && !next) return rmSync(file)
-  const tmp = file + '.openccmodels-' + process.pid
+  const tmp = file + '.openmodelbridge-' + process.pid
   writeFileSync(tmp, next, { flag: 'wx', mode: 0o600 })
   try {
     if (stat) chmodSync(tmp, stat.mode & 0o777)
@@ -318,8 +320,11 @@ export function originalCLI(installed?: string) {
     if (!isAbsolute(installed) || realpathSync(installed) === entry) throw Error()
     return { original: installed }
   }
-  if (lstatSync(bin + '/occ', { throwIfNoEntry: false }))
-    throw Error('Existing occ in ~/.local/bin. Setup stopped.')
+  // Never chain two launchers or share a listener with the earlier preview.
+  if (lstatSync(previousPreview + '/install.json', { throwIfNoEntry: false }))
+    throw Error('Existing preview detected. Uninstall it with its original package before setup.')
+  if (lstatSync(bin + '/omb', { throwIfNoEntry: false }))
+    throw Error('Existing omb in ~/.local/bin. Setup stopped.')
   let free = false
   for (const path of (process.env.PATH ?? '').split(':')) {
     const candidate = join(path, 'claude')
@@ -360,7 +365,7 @@ export function installLauncher(file?: string) {
   }
   symlinkSync(entry, target + '/claude')
   try {
-    symlinkSync(menu, target + '/occ')
+    symlinkSync(menu, target + '/omb')
     if (file) editPath(file, 'add')
   } catch (error) {
     rmSync(target + '/claude')
@@ -368,7 +373,7 @@ export function installLauncher(file?: string) {
   }
 }
 export function checkLauncher() {
-  if (readlinkSync(launcherPath()) !== entry || readlinkSync(commandDir() + '/occ') !== menu)
+  if (readlinkSync(launcherPath()) !== entry || readlinkSync(commandDir() + '/omb') !== menu)
     throw Error('Configuration changed. Launcher replacement detected.')
   if (existsSync(shellFile)) editPath(JSON.parse(readFileSync(shellFile, 'utf8')).file, 'check')
 }
@@ -378,7 +383,7 @@ export function removeLauncher() {
     const { file, created } = JSON.parse(readFileSync(shellFile, 'utf8'))
     editPath(file, 'remove', created)
   }
-  rmSync(commandDir() + '/occ')
+  rmSync(commandDir() + '/omb')
   rmSync(launcherPath())
 }
 export function execOriginal(original: string, args: string[]) {

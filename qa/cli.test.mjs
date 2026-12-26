@@ -10,7 +10,7 @@ test('picker includes every compatible entry and keeps provider identities disti
   const opts = rows(snapshot)
   assert.deepEqual(
     opts.map((x) => x.model),
-    ['occ/ci/shared', 'occ/ci/lab-coder', 'occ/ci/lab-reasoner', 'occ/cc/shared'],
+    ['omb/ci/shared', 'omb/ci/lab-coder', 'omb/ci/lab-reasoner', 'omb/cc/shared'],
   )
   assert.deepEqual(
     opts.map((x) => x.label),
@@ -24,7 +24,7 @@ test('picker includes every compatible entry and keeps provider identities disti
   snapshot.Available[1] = false
   assert.deepEqual(
     rows(snapshot).map((x) => x.model),
-    ['occ/cc/shared'],
+    ['omb/cc/shared'],
   )
 })
 test('installation is repeatable and restoration preserves unrelated edits', () => {
@@ -45,7 +45,7 @@ test('commands use a fixed vocabulary and never accept keys', () => {
 })
 test('status line keeps cache reads without displaying context or guessing throughput', () => {
   const text = render({
-    model: { id: 'occ/ci/shared' },
+    model: { id: 'omb/ci/shared' },
     context_window: {
       used_percentage: 40,
       current_usage: {
@@ -73,11 +73,11 @@ test('identify platform boundaries and reject activation outside the test guest'
 
 import { home, settings, profile, dir } from '../dist/linux.js'
 test('profile paths are outside uninstall scope and covered by tool deny rules', () => {
-  const dedicated = home + '/.local/share/openccmodels-claude'
+  const dedicated = home + '/.local/share/openmodelbridge-claude'
   assert.equal(settings, dedicated + '/settings.json')
   assert.ok(!settings.startsWith(dir + '/'))
   const rules = profile({})
-  for (const root of [dedicated, home + '/.claude']) {
+  for (const root of [dedicated, home + '/.claude', home + '/.local/share/openccmodels-claude']) {
     assert.ok(rules.sandbox.filesystem.denyRead.includes(root))
     assert.ok(rules.permissions.deny.includes('Read(/' + root + '/**)'))
   }
@@ -183,7 +183,7 @@ test('provider menu offers relevant actions and never sends typed input to the C
 
 test('speed bar keeps the last measurement across idle and cumulative usage changes', () => {
   const input = {
-    model: { id: 'occ/ci/shared' },
+    model: { id: 'omb/ci/shared' },
     context_window: { total_input_tokens: 20, total_output_tokens: 42, used_percentage: 50 },
   }
   const status = (TPS, Tokens = 42) => render(input, { TPS, Tokens })
@@ -212,7 +212,7 @@ test('speed bar keeps the last measurement across idle and cumulative usage chan
 
 test('private validation refuses inherited identities, shared homes and active swap', async () => {
   const linux = await import('../dist/linux.js')
-  const tmp = '/tmp/occ.abcdefgh/home'
+  const tmp = '/tmp/omb.abcdefgh/home'
   assert.equal(linux.cleanPair(tmp, tmp, {}, false), true)
   for (const name of [
     'ANTHROPIC_AUTH_TOKEN',
@@ -226,7 +226,7 @@ test('private validation refuses inherited identities, shared homes and active s
   }
   assert.equal(linux.cleanPair(tmp, tmp, {}, true), false)
   assert.equal(linux.cleanPair('/home/user', '/home/user', {}, false), false)
-  assert.equal(linux.cleanPair(tmp, '/tmp/occ.ijklmnop/home', {}, false), false)
+  assert.equal(linux.cleanPair(tmp, '/tmp/omb.ijklmnop/home', {}, false), false)
 })
 
 test('provider prompt accepts only a listed number, name or short code', async () => {
@@ -251,7 +251,7 @@ test('all provider IDs and Nexus auto stay distinct in the picker and footer', a
     Available: [true, true, true, true, true],
   })
   assert.deepEqual(choices.map((x) => x.model), [
-    'occ/ci/shared', 'occ/cc/shared', 'occ/rp/shared', 'occ/fw/auto',
+    'omb/ci/shared', 'omb/cc/shared', 'omb/rp/shared', 'omb/fw/auto',
   ])
   for (const [i, code] of ['ci', 'cc', 'rp', 'fw'].entries()) {
     assert.deepEqual(parseCommand('refresh ' + code), ['refresh', i + 1])

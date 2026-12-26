@@ -1,4 +1,4 @@
-//go:build !occ_lab
+//go:build !omb_lab
 
 package main
 

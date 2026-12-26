@@ -11,7 +11,7 @@ local = folder / "settings.local.json"
 assert not any(f.exists() for f in (shared, local))
 observed = project / "sources.txt"
 observer = LAB / "observe"
-observer.write_text('#!/bin/sh\nprintf "%s/%s" "$OCC_SHARED" "$OCC_LOCAL" > sources.txt\n')
+observer.write_text('#!/bin/sh\nprintf "%s/%s" "$OMB_SHARED" "$OMB_LOCAL" > sources.txt\n')
 observer.chmod(0o755)
 conf = json.loads(CONFIG.read_text())
 conf["hooks"]["SessionStart"].append(dict(hooks=[dict(type="command", command=str(observer))]))
@@ -52,8 +52,8 @@ def listener(port, cert="service", directory=app):
 
 def conflict(project_override=True, local_override=True, extra=None):
     for f, var, port, enabled in [
-        (shared, "OCC_SHARED", 19005, project_override),
-        (local, "OCC_LOCAL", 19006, local_override),
+        (shared, "OMB_SHARED", 19005, project_override),
+        (local, "OMB_LOCAL", 19006, local_override),
     ]:
         env = {var: "on"}
         if enabled:

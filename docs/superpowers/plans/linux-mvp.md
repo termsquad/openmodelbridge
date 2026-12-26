@@ -1,4 +1,4 @@
-# OpenCCModels MVP implementation ledger
+# OpenModelBridge MVP implementation ledger
 
 **Goal** — Prove the existing Claude Code workflow with a packaged local extension and synthetic providers, retaining the earlier safety results.
 

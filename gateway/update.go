@@ -100,8 +100,8 @@ func (u *updates) check(now time.Time, force bool) (release, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var latest release
-	raw, err := registryGet(ctx, u.registry+"/openccmodels/latest", 1<<20)
-	valid := err == nil && json.Unmarshal(raw, &latest) == nil && latest.Name == "openccmodels" &&
+	raw, err := registryGet(ctx, u.registry+"/openmodelbridge/latest", 1<<20)
+	valid := err == nil && json.Unmarshal(raw, &latest) == nil && latest.Name == "openmodelbridge" &&
 		semver.IsValid("v"+latest.Version) && semver.Canonical("v"+latest.Version) == "v"+latest.Version && semver.Prerelease("v"+latest.Version) == ""
 	u.offer = release{}
 	cache = updateNotice{Checked: now.Unix(), Current: u.current}
@@ -208,7 +208,7 @@ func stage(dir string, pkg release, data []byte, claude string) error {
 			return bad
 		}
 	}
-	if manifest.Name != "openccmodels" || manifest.Version != pkg.Version || len(manifest.OS) != 1 || manifest.OS[0] != "linux" ||
+	if manifest.Name != "openmodelbridge" || manifest.Version != pkg.Version || len(manifest.OS) != 1 || manifest.OS[0] != "linux" ||
 		len(manifest.CPU) != 1 || manifest.CPU[0] != "x64" || manifest.Repository.URL != "git+https://github.com/termsquad/openccmodels.git" {
 		return bad
 	}
@@ -226,7 +226,7 @@ func stage(dir string, pkg release, data []byte, claude string) error {
 	if candidate != expected || candidate.Plugin == "" {
 		return bad
 	}
-	for _, name := range []string{"launch.js", "occ.js"} {
+	for _, name := range []string{"launch.js", "omb.js"} {
 		src, err := os.ReadFile(filepath.Join(old, name))
 		head, _, ok := bytes.Cut(src, []byte("\n"))
 		file := filepath.Join(next, name)
@@ -285,7 +285,7 @@ func (s *gateway) applyUpdate(ctx context.Context, version, claude string) strin
 		return "busy"
 	}
 	lock.Close()
-	url := u.registry + "/openccmodels/-/openccmodels-" + version + ".tgz"
+	url := u.registry + "/openmodelbridge/-/openmodelbridge-" + version + ".tgz"
 	if pkg.Dist.Tarball != url {
 		return "invalid"
 	}
@@ -337,7 +337,7 @@ func (s *gateway) applyUpdate(ctx context.Context, version, claude string) strin
 // executable validates its state and TLS configuration. No secret crosses HTTP.
 func (u *updates) handoff(ctx context.Context, keys [len(codes)]string, version, node string) bool {
 	if exec.CommandContext(ctx, node, "candidate/cli.js", "--help").Run() != nil ||
-		exec.CommandContext(ctx, node, "--check", "candidate/occ.js").Run() != nil ||
+		exec.CommandContext(ctx, node, "--check", "candidate/omb.js").Run() != nil ||
 		exec.CommandContext(ctx, node, "--check", "candidate/launch.js").Run() != nil {
 		return false
 	}

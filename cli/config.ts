@@ -31,7 +31,7 @@ export function rows(data: Snapshot) {
   return externalSlots.flatMap((i) =>
     data.Available[i]
       ? (data.Providers[i].Models ?? []).map((id) => ({
-          model: 'occ/' + codes[i] + '/' + id,
+          model: 'omb/' + codes[i] + '/' + id,
           label: names[i] + ' · ' + id,
         }))
       : [],
@@ -71,7 +71,7 @@ export function parseCommand(args: string): [string, number] {
 export type Speed = { Tokens: number; TPS: number }
 export function render(input: Settings, speed?: Speed) {
   const id = String(input.model?.id ?? 'unknown').replace(/[^a-zA-Z0-9._:/-]/g, '')
-  const [, code, external] = /^occ\/(ci|cc|rp|fw)\/(.+)$/.exec(id) ?? []
+  const [, code, external] = /^omb\/(ci|cc|rp|fw)\/(.+)$/.exec(id) ?? []
   const provider = code
     ? names[codes.indexOf(code)]
     : id.startsWith('claude-')

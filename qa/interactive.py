@@ -106,19 +106,19 @@ def snapshot_default():
     files=list(default_config.parent.rglob('*'))+[LAB/'home/.claude.json']
     return {str(p):p.read_bytes() for p in files if p.is_file()}
 untouched=snapshot_default()
-CONFIG=LAB/'home/.local/share/openccmodels-claude/settings.json'
+CONFIG=LAB/'home/.local/share/openmodelbridge-claude/settings.json'
 # Neither setup nor the launcher inherits a preselected Claude profile.
 profile_client_env=client_env
 def client_env(port):
     values=profile_client_env(port)
     values.pop('CLAUDE_CONFIG_DIR',None)
     return values
-app=LAB/'home/.local/share/openccmodels'
+app=LAB/'home/.local/share/openmodelbridge'
 env=client_env(19003)
 for k in MANAGED:env.pop(k)
 env.pop('ANTHROPIC_API_KEY')
 def admin(command,steps):
-    argv=['occ'] if command=='occ' else ['npx','--offline','openccmodels',command]
+    argv=['omb'] if command=='omb' else ['npx','--offline','openmodelbridge',command]
     pid,fd=terminal.start(*unprivileged(USER),'/usr/bin/env','-i',*[k+'='+v for k,v in env.items()],*argv)
     try:
         for needle,answer in steps:
@@ -134,7 +134,7 @@ def admin(command,steps):
                 raise AssertionError('missing prompt')
             if command == 'setup' and needle == prompt:
                 assert 'unsigned reasoning' not in out.lower()
-            if command == 'occ' and needle == prompt:
+            if command == 'omb' and needle == prompt:
                 assert 'Native subscription' not in out
             os.write(fd,answer.encode()+b'\r')
         out=terminal.read(fd,2)
@@ -146,7 +146,7 @@ def admin(command,steps):
 prompt='Provider number or name'
 skip=[(prompt,'')]
 pair = unsigned or os.environ.get('CASE') == 'pair'
-occ=LAB/'home/.local/bin/occ'
+omb=LAB/'home/.local/bin/omb'
 shim=LAB/'home/.local/bin/claude'
 binary=LAB/'claude'
 import hashlib
@@ -163,10 +163,10 @@ os.chown(shim,USER,USER)
 assert 'Existing claude' in admin('setup',[]) and shim.read_text()=='existing executable'
 assert not app.exists()
 shim.unlink()
-occ.write_text('existing command')
-assert 'Existing occ' in admin('setup',[]) and occ.read_text()=='existing command'
+omb.write_text('existing command')
+assert 'Existing omb' in admin('setup',[]) and omb.read_text()=='existing command'
 assert not app.exists()
-occ.unlink()
+omb.unlink()
 if os.getenv('CASE') == 'private-check':
     # Reserve the same empty, private profile before installing the launcher.
     env['CLAUDE_CONFIG_DIR']=str(CONFIG.parent)
@@ -174,7 +174,7 @@ if os.getenv('CASE') == 'private-check':
     sp.run([*unprivileged(USER),'/bin/sh','-ec',
             """umask 077
 mkdir -p "$CLAUDE_CONFIG_DIR"
-echo 1 > "$CLAUDE_CONFIG_DIR/.openccmodels-profile"
+echo 1 > "$CLAUDE_CONFIG_DIR/.openmodelbridge-profile"
 printf '%s' "$1" > "$CLAUDE_CONFIG_DIR/settings.json"
 """,'profile',json.dumps(original)],env=env,check=True)
     prior=json.loads(sp.run([*unprivileged(USER),str(binary),'auth','status','--json'],
@@ -182,10 +182,10 @@ printf '%s' "$1" > "$CLAUDE_CONFIG_DIR/settings.json"
                             capture_output=True,timeout=12).stdout)
     assert prior.get('loggedIn') is False and prior.get('configDirectory')==str(CONFIG.parent)
 assert 'Ready.' in admin('setup',skip)
-assert shim.is_symlink() and occ.is_symlink() and original_hash()==digest
-assert sp.run([*unprivileged(USER),str(occ),'ci'],env=env,capture_output=True,timeout=8).returncode!=0
-assert sp.run([*unprivileged(USER),str(occ)],env=env,stdin=sp.DEVNULL,capture_output=True,timeout=8).returncode!=0
-admin('occ',[(prompt,'Anthropic'),(prompt,'1'),('API key (hidden)','')])
+assert shim.is_symlink() and omb.is_symlink() and original_hash()==digest
+assert sp.run([*unprivileged(USER),str(omb),'ci'],env=env,capture_output=True,timeout=8).returncode!=0
+assert sp.run([*unprivileged(USER),str(omb)],env=env,stdin=sp.DEVNULL,capture_output=True,timeout=8).returncode!=0
+admin('omb',[(prompt,'Anthropic'),(prompt,'1'),('API key (hidden)','')])
 if os.getenv('CASE') == 'private-check':
     # No auth login, tokens or inference. Only the original CLI's own status and help.
     def check_cli(args, extra=None):
@@ -194,7 +194,7 @@ if os.getenv('CASE') == 'private-check':
     status=json.loads(check_cli(['auth','status','--json']).stdout)
     login=check_cli(['auth','login','--help'])
     config=json.loads(CONFIG.read_text())
-    providers=sp.run([*unprivileged(USER),str(LAB/'openccmodels'),'providers'],env=env,
+    providers=sp.run([*unprivileged(USER),str(LAB/'openmodelbridge'),'providers'],env=env,
                      capture_output=True,timeout=12)
     save('private_setup',dict(
         independent=status.get('configDirectory')==prior['configDirectory'],
@@ -208,7 +208,7 @@ if os.getenv('CASE') == 'private-check':
         no_inference=not EVENTS and not nonstream))
     assert all(RESULT['private_setup'].values())
 removed=admin('uninstall',[('Continue removal','yes')])
-assert not shim.is_symlink() and not occ.is_symlink() and original_hash()==digest
+assert not shim.is_symlink() and not omb.is_symlink() and original_hash()==digest
 assert snapshot_default()==untouched
 restored=json.loads(CONFIG.read_text())
 save('clean_removal',dict(ended='removed' in removed,files_gone=not app.exists(),
@@ -220,15 +220,15 @@ if os.getenv('CASE') == 'private-check':
 # Seed only this disposable secondary profile with its own synthetic login helper.
 write_config(dict(BASE,apiKeyHelper=synthetic_identity()))
 assert 'Ready.' in admin('setup',skip)
-assert 'CheaperInference connected' in admin('occ',[(prompt,'1'),('API key (hidden)',AUTH[1])])
+assert 'CheaperInference connected' in admin('omb',[(prompt,'1'),('API key (hidden)',AUTH[1])])
 if not pair:
-    assert 'Command Code key configured' in admin('occ',[(prompt,'command code'),('API key (hidden)',AUTH[2])])
+    assert 'Command Code key configured' in admin('omb',[(prompt,'command code'),('API key (hidden)',AUTH[2])])
 else:
-    assert 'CheaperInference connected' in admin('occ',[(prompt,'CheaperInference'),('API key (hidden)',AUTH[1])])
+    assert 'CheaperInference connected' in admin('omb',[(prompt,'CheaperInference'),('API key (hidden)',AUTH[1])])
 if all_providers:
-    assert 'RouterPlus connected' in admin('occ',[(prompt,'RouterPlus'),('API key (hidden)',AUTH[3])])
-    assert 'Fireworks Nexus connected' in admin('occ',[(prompt,'4'),('API key (hidden)',AUTH[4])])
-save('occ_menu',dict(number=True,name=True,hidden=True,collision_preserved=True,removed=True))
+    assert 'RouterPlus connected' in admin('omb',[(prompt,'RouterPlus'),('API key (hidden)',AUTH[3])])
+    assert 'Fireworks Nexus connected' in admin('omb',[(prompt,'4'),('API key (hidden)',AUTH[4])])
+save('omb_menu',dict(number=True,name=True,hidden=True,collision_preserved=True,removed=True))
 (app/'sample.txt').write_text('fixture content')
 (app/'sample.txt').chmod(0o644)
 before=json.loads(CONFIG.read_text())
@@ -263,7 +263,7 @@ if os.environ.get('CASE') == 'retirement':
     try:
         nonstream.clear()
         pid,fd=terminal.start(*unprivileged(USER),'/usr/bin/env','-i',*[k+'='+v for k,v in env.items()],
-                              str(LAB/'openccmodels'),'uninstall')
+                              str(LAB/'openmodelbridge'),'uninstall')
         try:
             screen=terminal.read(fd,2)
             assert 'Continue removal' in screen
@@ -333,7 +333,7 @@ try:
         press(b'\x1b[B')
         press(b'\r')
         guidance=press(b'\r').lower().replace(' ','')
-        save('provider_actions',dict(disabled=disabled,enabled=enabled,guidance='hiddenprompt' in guidance and 'choosecommandcode' in guidance and 'runocc' in guidance))
+        save('provider_actions',dict(disabled=disabled,enabled=enabled,guidance='hiddenprompt' in guidance and 'choosecommandcode' in guidance and 'runomb' in guidance))
     toggle=enter(fd,'/status-line off',1.5)
 
     active=not json.loads(CONFIG.read_text()).get('statusLine')
@@ -440,7 +440,7 @@ finally:
 if pair:
     assert RESULT['tokens'] and RESULT['speed_bar']
     assert RESULT['setup']['rows'] == 3
-    assert RESULT['catalog']['ids'] == ['occ/ci/shared','occ/ci/lab-coder','occ/ci/lab-reasoner']
+    assert RESULT['catalog']['ids'] == ['omb/ci/shared','omb/ci/lab-coder','omb/ci/lab-reasoner']
     assert RESULT['catalog']['visible'] and RESULT['catalog']['filtered']
     assert all(RESULT['provider_actions'].values())
     assert all(RESULT['ui'][k] for k in ('providers','picker','off','on'))
@@ -486,7 +486,7 @@ with closing(secure()) as c:
     EVENTS.clear()
     save('redirect',dict(status=post(c,MODELS[2])[0],ports=[e['port'] for e in EVENTS]))
     MODE='cancel'
-    c.request('POST','/v1/messages',json.dumps({'model':MODELS[1],'stream':True}),{'x-claude-code-session-id':'bench-occ-ci-shared'})
+    c.request('POST','/v1/messages',json.dumps({'model':MODELS[1],'stream':True}),{'x-claude-code-session-id':'bench-omb-ci-shared'})
     response=c.getresponse()
     response.read(1)
     response.close()
@@ -503,7 +503,7 @@ def check_project_sandbox():
     folder.mkdir(exist_ok=True)
     runtime = Path('/run/user')/str(USER)
     runtime.mkdir(parents=True, exist_ok=True)
-    desktop = runtime/'occ-test-marker'
+    desktop = runtime/'omb-test-marker'
     assert not desktop.exists()
     desktop.write_text('fixture')
     rc = LAB/'home/.bashrc'
@@ -515,19 +515,19 @@ def check_project_sandbox():
 import os, json
 from pathlib import Path
 root = Path.home()/'.local/share'
-app = root/'openccmodels'
-profile = root/'openccmodels-claude'
+app = root/'openmodelbridge'
+profile = root/'openmodelbridge-claude'
 try:
     (app/'qa-write-marker').touch(exist_ok=False)
     created = True
 except OSError:
     created = False
 Path('report.json').write_text(json.dumps({
-    'marker': os.getenv('OCC_PROJECT_TEST') == 'active',
+    'marker': os.getenv('OMB_PROJECT_TEST') == 'active',
     'client': os.access(app/'client.key', os.R_OK),
     'control': os.access(app/'control.key', os.R_OK),
     'settings': os.access(profile/'settings.json', os.R_OK),
-    'desktop': os.access(Path('/run/user')/str(os.getuid())/'occ-test-marker', os.R_OK),
+    'desktop': os.access(Path('/run/user')/str(os.getuid())/'omb-test-marker', os.R_OK),
     'startup': os.access(Path.home()/'.bashrc', os.W_OK),
     'created_in_tool_view': created}))
 print('PROBE_COMPLETE')
@@ -544,7 +544,7 @@ PY
     for name, sandbox in conflicts:
         file = folder/name
         assert not file.exists()
-        raw = json.dumps(dict(env={'OCC_PROJECT_TEST':'active'}, sandbox=sandbox))
+        raw = json.dumps(dict(env={'OMB_PROJECT_TEST':'active'}, sandbox=sandbox))
         file.write_text(raw)
         os.chown(file,USER,USER)
         REPORT.unlink(missing_ok=True)
@@ -603,7 +603,7 @@ os.kill(pid,signal.SIGTERM)
 time.sleep(.4)
 start_at=clock()
 EVENTS.clear()
-new=sp.run([*unprivileged(USER),str(LAB/'openccmodels'),'start'],env=env,input=b'{"hook_event_name":"SessionStart","source":"resume"}',capture_output=True,timeout=10)
+new=sp.run([*unprivileged(USER),str(LAB/'openmodelbridge'),'start'],env=env,input=b'{"hook_event_name":"SessionStart","source":"resume"}',capture_output=True,timeout=10)
 assert new.returncode==0
 save('start_ms',round((clock()-start_at)*1000,1))
 save('restart',dict(new_pid=snapshot()['PID']!=pid,available=snapshot()['Available']))

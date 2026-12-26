@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 base = 'http://127.0.0.1:19009'
-source = next(original.parent.glob('openccmodels-*.tgz'))
+source = next(original.parent.glob('openmodelbridge-*.tgz'))
 cache = app/'updates.json'
 mode = 'ok'
 version = '0.2.0'
@@ -37,7 +37,7 @@ def package(version, failure):
             if failure == 'plugin-two-entries':
                 plugin[hooks] = b'{"modules":["./register.js","./extra.js"]}'
             if failure == 'plugin-wrong-name':
-                plugin[manifest_path] = plugin[manifest_path].replace(b'openccmodels',b'other')
+                plugin[manifest_path] = plugin[manifest_path].replace(b'openmodelbridge',b'other')
             if failure == 'plugin-path':
                 plugin[hooks] = b'{"modules":["../outside.js"]}'
             if failure == 'plugin-broken':
@@ -74,7 +74,7 @@ def package(version, failure):
             entry.size = len(data)
             out.addfile(entry,io.BytesIO(data))
     raw = stream.getvalue()
-    manifest['dist'] = dict(tarball=base+'/openccmodels/-/openccmodels-'+version+'.tgz',
+    manifest['dist'] = dict(tarball=base+'/openmodelbridge/-/openmodelbridge-'+version+'.tgz',
         integrity='sha512-'+base64.b64encode(hashlib.sha512(raw).digest()).decode())
     return manifest,raw
 
@@ -104,10 +104,10 @@ class Registry(BaseHTTPRequestHandler):
             if mode=='offline' or (mode=='download' and self.path.endswith('.tgz')):
                 self.send_error(503)
                 return
-            if self.path=='/openccmodels/latest':
+            if self.path=='/openmodelbridge/latest':
                 content=doc
-            elif self.path=='/openccmodels':
-                content={'name':'openccmodels','dist-tags':{'latest':version},'versions':{version:doc}}
+            elif self.path=='/openmodelbridge':
+                content={'name':'openmodelbridge','dist-tags':{'latest':version},'versions':{version:doc}}
             elif self.path.endswith('.tgz'):
                 if mode=='slow':
                     waiting.set()
@@ -136,7 +136,7 @@ def control(op, **extra):
 
 def render():
     return sp.check_output(['node',app/'dist/cli.js','render'],input=json.dumps({
-        'model':{'id':'occ/ci/coder'},'context_window':{'total_input_tokens':7,'total_output_tokens':8}}),text=True)
+        'model':{'id':'omb/ci/coder'},'context_window':{'total_input_tokens':7,'total_output_tokens':8}}),text=True)
 
 def version_now():
     return json.loads((app/'package.json').read_text())['version']
@@ -153,7 +153,7 @@ def automatic():
     raise AssertionError('no automatic check')
 
 def update(expected):
-    screen=dialog(['occ','update'],'Install this update?', 'y')
+    screen=dialog(['omb','update'],'Install this update?', 'y')
     assert expected in screen,screen[-220:]
 
 offer(version)
@@ -162,17 +162,17 @@ threading.Thread(target=server.serve_forever,daemon=True).start()
 expire()
 automatic()
 automatic()
-assert requests.count('/openccmodels/latest')==1,requests
+assert requests.count('/openmodelbridge/latest')==1,requests
 text = render()
-assert '7 tokens in / 8 tokens out' in text and 'Update available: v0.2.0 · occ update' in text,text
-assert requests.count('/openccmodels/latest')==1
+assert '7 tokens in / 8 tokens out' in text and 'Update available: v0.2.0 · omb update' in text,text
+assert requests.count('/openmodelbridge/latest')==1
 expire()
 automatic()
-assert requests.count('/openccmodels/latest')==2
-assert run('occ','update').returncode!=0
+assert requests.count('/openmodelbridge/latest')==2
+assert run('omb','update').returncode!=0
 assert 'independent interactive terminal' in dialog(
-    ['env','CLAUDECODE=1','occ','update'],'independent interactive terminal','')
-assert 'Install this update?' in dialog(['occ','update'],'Install this update?', 'n')
+    ['env','CLAUDECODE=1','omb','update'],'independent interactive terminal','')
+assert 'Install this update?' in dialog(['omb','update'],'Install this update?', 'n')
 assert not any(r.endswith('.tgz') for r in requests)
 # A model-facing mTLS identity cannot trigger a check or an installation.
 client=ssl.create_default_context(cafile=str(app/'service.crt'))
@@ -211,7 +211,7 @@ for slot, code in enumerate(['cc','rp','fw'], 2):
 assert initial['Available']==[True]*5
 control('start',Session='fixture',Source='startup',Model='claude-sonnet-5-6')
 for op in ('prepare','selection'):
-    control(op,Session='fixture',From='claude-sonnet-5-6',Model='occ/ci/coder',Requested='occ/ci/coder',Source='picker')
+    control(op,Session='fixture',From='claude-sonnet-5-6',Model='omb/ci/coder',Requested='omb/ci/coder',Source='picker')
 history=profile/'projects/fixture/test.jsonl'
 history.parent.mkdir(parents=True,exist_ok=True)
 history.write_text('synthetic history')
@@ -221,7 +221,7 @@ tracked=[settings,stock,app/'state.json',app/'install.json',history,auth]
 preserved=[p.read_bytes() for p in tracked]
 def intact():
     assert preserved==[p.read_bytes() for p in tracked]
-    assert launcher.is_symlink() and (home/'.local/bin/occ').is_symlink()
+    assert launcher.is_symlink() and (home/'.local/bin/omb').is_symlink()
     assert 'synthetic-' not in (app/'state.json').read_text()
     assert control('status')['Available']==[True]*5
     assert run('claude','--version').returncode==0
@@ -234,7 +234,7 @@ for failure,reason in [('download','Download failed'),('corrupt','integrity'),('
     intact()
 print('PASS: download failure, corruption, compatibility refusal, failed gateway and post-swap rollback')
 offer(version,'slow')
-pid,fd=terminal.start('occ','update')
+pid,fd=terminal.start('omb','update')
 try:
     screen=''
     for _ in range(40):
@@ -253,33 +253,33 @@ offer(version,'offline')
 expire()
 automatic()
 assert 'Update available' not in render()
-assert 'Cannot reach npm' in dialog(['occ','update'],'Cannot reach npm','')
+assert 'Cannot reach npm' in dialog(['omb','update'],'Cannot reach npm','')
 intact()
 print('PASS: interrupted download and offline use')
 
 offer(version)
-update('Updated OpenCCModels to v0.2.0')
+update('Updated OpenModelBridge to v0.2.0')
 assert version_now()==version and control('status')['PID']!=initial['PID']
 assert 'Update available' not in render()
 intact()
 for slot in range(1,5):control('refresh',Slot=slot)
 preserved=[p.read_bytes() for p in tracked]
-assert 'up to date' in dialog(['occ','update'],'up to date','')
+assert 'up to date' in dialog(['omb','update'],'up to date','')
 print('PASS: credentials, preferences, routing, profile, history and no-op update')
 offer('0.2.1')
 prev=os.getcwd()
 os.chdir(original.parent/'standalone')
 try:
     recovery=['env','npm_config_offline=false','npm_config_registry='+base,
-              'npm_config_audit=false','npx','--yes','openccmodels@latest','update']
-    assert 'Updated OpenCCModels to v0.2.1' in dialog(recovery,'Install this update?', 'y')
+              'npm_config_audit=false','npx','--yes','openmodelbridge@latest','update']
+    assert 'Updated OpenModelBridge to v0.2.1' in dialog(recovery,'Install this update?', 'y')
 finally:
     os.chdir(prev)
 assert version_now()==version
 intact()
 control('refresh',Slot=1)
-print('PASS: npx openccmodels@latest update via local registry')
-assert 'Continue removal' in dialog(['npx','openccmodels','uninstall'],'Continue removal','cancel')
+print('PASS: npx openmodelbridge@latest update via local registry')
+assert 'Continue removal' in dialog(['npx','openmodelbridge','uninstall'],'Continue removal','cancel')
 assert not control('status')['Frozen']
 assert history.read_bytes()==preserved[-2] and settings.read_bytes()==preserved[0]
 print('PASS: inference identity refused and interactive retirement still available')
@@ -294,14 +294,14 @@ echo '2.1.355 (Claude Code)'
 """)
     original.chmod(0o755)
     assert run('claude','--version').returncode != 0
-    assert 'Launch remains blocked' in dialog(['occ','update'],'Launch remains blocked','')
+    assert 'Launch remains blocked' in dialog(['omb','update'],'Launch remains blocked','')
     for reason in ('ok','pin-only'):
         offer('0.2.2',reason)
         update('compatibility')
         assert version_now()=='0.2.1' and run('claude','--continue').returncode != 0
     preserved=[p.read_bytes() for p in tracked]
     offer('0.2.2','compatible-claude')
-    update('Updated OpenCCModels to v0.2.2')
+    update('Updated OpenModelBridge to v0.2.2')
     intact()
     assert run('claude','--version').stdout.startswith('2.1.355 ')
     control('refresh',Slot=1)
@@ -309,11 +309,11 @@ echo '2.1.355 (Claude Code)'
     assert run('claude','--version').returncode != 0
     offer('0.2.3')
     os.chdir(original.parent/'standalone')
-    assert 'Updated OpenCCModels to v0.2.3' in dialog(recovery,'Install this update?', 'y')
+    assert 'Updated OpenModelBridge to v0.2.3' in dialog(recovery,'Install this update?', 'y')
 finally:
     saved.replace(original)
 assert run('claude','--version').stdout.startswith('2.1.354 ')
-print('PASS: Claude version drift, mismatched manifest/runtime rejection and occ/npx recovery')
+print('PASS: Claude version drift, mismatched manifest/runtime rejection and omb/npx recovery')
 
 def menu(expected):
     pid,fd=terminal.start('env','IS_DEMO=1','claude')
@@ -350,7 +350,7 @@ assert previous_plugin and plugin_snapshot()==previous_plugin
 menu('Manage a provider.')
 preserved=[p.read_bytes() for p in tracked]
 offer('0.2.4','plugin-valid')
-update('Updated OpenCCModels to v0.2.4')
+update('Updated OpenModelBridge to v0.2.4')
 intact()
 assert (app/'dist/plugin/hooks/extra.js').is_file()
 assert json.loads((app/'dist/plugin/.claude-plugin/plugin.json').read_text())['version']=='0.2.0'

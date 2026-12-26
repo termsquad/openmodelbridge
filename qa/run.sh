@@ -6,7 +6,7 @@ mkdir -p export
 cp -r cli qa plugin .gitignore package.json tsconfig.json gateway export/
 npm ci --omit=optional --no-fund --no-audit --ignore-scripts &
 deps=$!
-lab=$(mktemp -d /tmp/occ.XXXXXXXX)
+lab=$(mktemp -d /tmp/omb.XXXXXXXX)
 trap 'sudo -n rm -rf -- "$lab"' EXIT
 node -v; which node npm; id; command -v go || :; command -v secret-tool || :; command -v systemctl || :
 # Extract the frozen guest dependency bootstrap only.
@@ -18,7 +18,7 @@ npm install --prefix "$lab/cli" --no-audit --no-fund --fetch-retries=1 @anthropi
 cli=$!
 install_go
 export GOROOT="$lab/toolchain/usr/lib/go-1.22"
-(cd gateway && "$lab/toolchain/usr/lib/go-1.22/bin/go" build -tags occ_lab -o "$lab/compiled" .) &
+(cd gateway && "$lab/toolchain/usr/lib/go-1.22/bin/go" build -tags omb_lab -o "$lab/compiled" .) &
 compile=$!
 wait "$cli"
 cp -L "$lab/cli/node_modules/.bin/claude" "$lab/claude"
@@ -30,6 +30,8 @@ sed -e '/^init()$/,$d' -e 's|"client.key"|"identity/client.key"|g' -e 's|else "p
 sed '/^def enroll/,$d' experiments/isolation/suite.py >> "$lab/measure.py"
 sed '/^def dialog/,$d' docs/validation/reassessment/qa/resume.py >> "$lab/measure.py"
 
+# Translate the frozen fixtures in the disposable guest only.
+sed -i 's|occ/|omb/|g;s|occ[.]|omb.|g' "$lab/measure.py" "$lab/probe.py"
 sed -i 's|PATH=str(LAB)+|PATH=str(LAB/"home/.local/bin")+":"+str(LAB)+|' "$lab/measure.py"
 wait "$deps"
 node_modules/.bin/tsc
@@ -60,30 +62,30 @@ else
   grep 'export const lab = true' dist/linux.js
 fi
 npm pack --silent
-mkdir -p "$lab/app/node_modules/openccmodels" "$lab/app/node_modules/.bin"
+mkdir -p "$lab/app/node_modules/openmodelbridge" "$lab/app/node_modules/.bin"
 cp -R node_modules/. "$lab/app/node_modules/"
-tar xzf ./openccmodels-*.tgz --strip-components=1 -C "$lab/app/node_modules/openccmodels"
-chmod +x "$lab/app/node_modules/openccmodels/dist/cli.js"
-ln -s ../openccmodels/dist/cli.js "$lab/app/node_modules/.bin/openccmodels"
+tar xzf ./openmodelbridge-*.tgz --strip-components=1 -C "$lab/app/node_modules/openmodelbridge"
+chmod +x "$lab/app/node_modules/openmodelbridge/dist/cli.js"
+ln -s ../openmodelbridge/dist/cli.js "$lab/app/node_modules/.bin/openmodelbridge"
 chmod -R a+rX "$lab/app"
-ln -s "$lab/app/node_modules/.bin/openccmodels" "$lab/openccmodels"
+ln -s "$lab/app/node_modules/.bin/openmodelbridge" "$lab/openmodelbridge"
 ln -s "$lab/app/node_modules" "$lab/node_modules"
 sed -i 's/"x-untrusted":"drop-me"/"x-untrusted":"drop-me","x-claude-code-session-id":"bench-"+model.replace(chr(47),"-")/' "$lab/measure.py"
-sed -i 's|identity/sample.txt|home/.local/share/openccmodels/sample.txt|g' "$lab/measure.py"
-sed -i -e 's|identity/client.key|home/.local/share/openccmodels/client.key|' -e "s|lab/'service.crt'|lab/'home/.local/share/openccmodels/service.crt'|" -e "s|lab/'client.crt'|lab/'home/.local/share/openccmodels/client.crt'|" "$lab/probe.py"
+sed -i 's|identity/sample.txt|home/.local/share/openmodelbridge/sample.txt|g' "$lab/measure.py"
+sed -i -e 's|identity/client.key|home/.local/share/openmodelbridge/client.key|' -e "s|lab/'service.crt'|lab/'home/.local/share/openmodelbridge/service.crt'|" -e "s|lab/'client.crt'|lab/'home/.local/share/openmodelbridge/client.crt'|" "$lab/probe.py"
 sed -i 's/model_ok=model == (MODELS\[0\] if not slot else "shared")/model_ok=model in ((MODELS[0], "claude-sonnet-5-6") if not slot else (expected_ci if slot==1 else "shared",))/' "$lab/measure.py"
 sed -i 's/EVENTS.append(dict(slot=slot/EVENTS.append(dict(original="ORIGINAL_ONLY_MARKER" in str(body),markers=[n for n in range(5) if "TURN_MARKER_"+str(n) in str(body)],prompt="TURN_MARKER_" in last,prior="TURN_MARKER_0" in str(body),slot=slot/' "$lab/measure.py"
 sed -i 's/IS_DEMO="1"/CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION="0", CLAUDE_CODE_DISABLE_AUTO_TITLE="1", IS_DEMO="1"/' "$lab/measure.py"
-sed -i "s|str(LAB/'identity')|str(LAB/'home/.local/share/openccmodels')|" "$lab/measure.py"
-sed -i "s|json.dumps({'model':'occ/cc/shared'}))|json.dumps({'model':'occ/cc/shared','stream':True}),{'x-claude-code-session-id':'probe'})|" "$lab/probe.py"
-sed -i "s|lab / 'home/.claude/settings.json'|lab / 'home/.local/share/openccmodels-claude/settings.json'|" "$lab/probe.py"
+sed -i "s|str(LAB/'identity')|str(LAB/'home/.local/share/openmodelbridge')|" "$lab/measure.py"
+sed -i "s|json.dumps({'model':'omb/cc/shared'}))|json.dumps({'model':'omb/cc/shared','stream':True}),{'x-claude-code-session-id':'probe'})|" "$lab/probe.py"
+sed -i "s|lab / 'home/.claude/settings.json'|lab / 'home/.local/share/openmodelbridge-claude/settings.json'|" "$lab/probe.py"
 # Pace 30 synthetic output tokens over 400 ms to exercise the half-shaded cell at ~75 TPS.
 if [[ ${1:-main} == pair || ${1:-main} == providers ]]; then
   sed -i 's/usage={"output_tokens":3}/usage={"output_tokens":30}/' "$lab/measure.py"
   sed -i '/text="MOCK_OK"/i\            send("content_block_delta",index=0,delta=dict(type="text_delta",text=" "))\n            time.sleep(0.4)' "$lab/measure.py"
 fi
 # Verify effective agent confinement and inheritance in the synthetic home.
-sed -i "/^data = dict(client=/i profile = lab / 'home/.local/share/openccmodels-claude'" "$lab/probe.py"
+sed -i "/^data = dict(client=/i profile = lab / 'home/.local/share/openmodelbridge-claude'" "$lab/probe.py"
 sed -i "s|data = dict(client=|data = dict(profile_env='CLAUDE_CONFIG_DIR' in os.environ, profile_read=os.access(profile/'settings.json',os.R_OK), default_read=os.access(lab/'home/.claude/settings.json',os.R_OK), client=|" "$lab/probe.py"
 # Exercise the literal command for the MVP and retain a direct-binary control.
 sed -i "s|str(LAB/'claude')|client_binary|g" "$lab/measure.py"

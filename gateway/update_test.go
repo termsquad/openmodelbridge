@@ -14,10 +14,10 @@ func TestLatestCache(t *testing.T) {
 	var count atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		count.Add(1)
-		if r.URL.Path != "/openccmodels/latest" || r.Header.Get("Authorization") != "" || r.Header.Get("X-Api-Key") != "" {
+		if r.URL.Path != "/openmodelbridge/latest" || r.Header.Get("Authorization") != "" || r.Header.Get("X-Api-Key") != "" {
 			t.Error("wrong request")
 		}
-		fmt.Fprint(w, `{"name":"openccmodels","version":"0.10.0","dist":{"integrity":"sha512-fixture"}}`)
+		fmt.Fprint(w, `{"name":"openmodelbridge","version":"0.10.0","dist":{"integrity":"sha512-fixture"}}`)
 	}))
 	defer server.Close()
 	dir := t.TempDir()
