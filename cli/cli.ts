@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import { privatePair, selectProfile } from './platform.js'
 import { existsSync, readFileSync } from 'node:fs'
-import { type Speed, codes, names, parseCommand, render } from './config.js'
+import { type Speed, codes, names, parseCommand, readyLabel, render } from './config.js'
 import { control, dir, ensure, guard, json } from './runtime.js'
-import { line, setup, syncPicker } from './install.js'
+import { line, setup, slots, syncPicker } from './install.js'
 import { notice, update } from './update.js'
 async function main() {
   process.umask(0o077)
@@ -31,7 +31,7 @@ async function main() {
       const Session = input.session_id,
         Model = input.model?.id
       let speed: Speed | undefined
-      if (Session && Model && input.context_window?.total_output_tokens > 0) {
+      if (Session && Model) {
         speed = await control<Speed>('speed', { Session, Model }).catch(() => undefined)
       }
       console.log(render(input, speed) + notice())
@@ -77,8 +77,8 @@ async function main() {
     }
     case 'providers': {
       const [action, Slot] = parseCommand(args)
-      if (privatePair && Slot === 2)
-        throw Error('Request refused. Command Code is outside this validation.')
+      if (Slot && !slots.includes(Slot))
+        throw Error('Request refused. Provider is outside this validation.')
       if (action === 'connect') {
         console.log(
           names[Slot] +
@@ -95,12 +95,12 @@ async function main() {
       const data = await control(action === 'status' ? 'catalog' : action, { Slot })
       if (!data.Frozen) syncPicker(data)
       // Only public menu fields may cross into the mod.
-      const providers = (privatePair ? [1] : [1, 2]).map((i) => {
+      const providers = slots.map((i) => {
         const p = data.Providers[i]
         return {
           name: names[i],
           code: codes[i],
-          status: p.Disabled ? 'Disabled' : data.Available[i] ? 'Connected' : 'Not connected',
+          status: p.Disabled ? 'Disabled' : data.Available[i] ? readyLabel(i) : 'Not connected',
           count: data.Available[i] ? (p.Models?.length ?? 0) : 0,
           stale: p.Stale,
         }

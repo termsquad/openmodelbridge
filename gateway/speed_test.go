@@ -74,7 +74,7 @@ func TestSpeedScope(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: http.NoBody}, nil
 	})
-	if send(g, "s", cheaperID, "") != 200 || read("s", cheaperID) != 0 {
-		t.Fatal("old sample after non-stream response")
+	if send(g, "s", cheaperID, "") != 200 || read("s", cheaperID) != 50 {
+		t.Fatal("non-stream response erased the last measurement")
 	}
 }

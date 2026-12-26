@@ -137,6 +137,8 @@ function providers(answers, disabled = false) {
                   count: 3,
                 },
                 { name: 'Command Code', code: 'cc', status: 'Not connected', count: 0 },
+                { name: 'RouterPlus', code: 'rp', status: 'Not connected', count: 0 },
+                { name: 'Fireworks Nexus', code: 'fw', status: 'Not connected', count: 0 },
               ]),
         }
       },
@@ -151,6 +153,8 @@ test('provider menu offers relevant actions and never sends typed input to the C
     [['CheaperInference', 'Refresh'], false, 'refresh ci'],
     [['CheaperInference', 'Update'], false, 'connect ci'],
     [['Command Code', 'Connect'], false, 'connect cc'],
+    [['RouterPlus', 'Connect'], false, 'connect rp'],
+    [['Fireworks Nexus', 'Connect'], false, 'connect fw'],
     [['CheaperInference', 'Disconnect', 'Forget'], false, 'disconnect ci'],
     [['CheaperInference', 'Disconnect'], false],
     [['CheaperInference', 'Disconnect', 'Cancel'], false],
@@ -177,12 +181,14 @@ test('provider menu offers relevant actions and never sends typed input to the C
   assert.deepEqual(quick.menus, [])
 })
 
-test('speed bar uses 50 TPS per cell and requires matching usage', () => {
+test('speed bar keeps the last measurement across idle and cumulative usage changes', () => {
   const input = {
     model: { id: 'occ/ci/shared' },
     context_window: { total_input_tokens: 20, total_output_tokens: 42, used_percentage: 50 },
   }
   const status = (TPS, Tokens = 42) => render(input, { TPS, Tokens })
+  assert.match(status(75, 41), /~75 TPS/)
+  assert.match(render({ model: input.model }, { TPS: 75, Tokens: 41 }), /~75 TPS/)
   assert.match(status(25), /▒░░░░░░░░░ ~25 TPS/)
   assert.match(status(42.4), /▓░░░░░░░░░ ~42 TPS · 20 tokens in \/ 42 tokens out/)
   assert.match(status(50), /█░░░░░░░░░ ~50 TPS/)
@@ -192,7 +198,7 @@ test('speed bar uses 50 TPS per cell and requires matching usage', () => {
   assert.match(status(500), /██████████ ~500 TPS/)
   assert.match(status(1234), /██████████ ~1234 TPS/)
   for (const line of [
-    status(42, 41),
+
     status(0),
     status(-1),
     status(Infinity),
@@ -235,4 +241,24 @@ test('provider prompt accepts only a listed number, name or short code', async (
   for (const choice of ['0', 'Anthropic', 'native', '', '1abc', '1.0', 'ci key', '3']) {
     assert.equal(providerSlot(choice, [1, 2]), undefined)
   }
+})
+
+test('all provider IDs and Nexus auto stay distinct in the picker and footer', async () => {
+  const { providerSlot } = await import('../dist/config.js')
+  const ids = ['shared', 'shared', 'shared', 'auto']
+  const choices = rows({
+    Providers: [{}, ...ids.map((id) => ({ Models: [id] }))],
+    Available: [true, true, true, true, true],
+  })
+  assert.deepEqual(choices.map((x) => x.model), [
+    'occ/ci/shared', 'occ/cc/shared', 'occ/rp/shared', 'occ/fw/auto',
+  ])
+  for (const [i, code] of ['ci', 'cc', 'rp', 'fw'].entries()) {
+    assert.deepEqual(parseCommand('refresh ' + code), ['refresh', i + 1])
+    assert.equal(render({ model: { id: choices[i].model } }), choices[i].label)
+    assert.throws(() => parseCommand('connect ' + code + ' secret'))
+  }
+  assert.equal(providerSlot('routerplus', [1, 2, 3, 4]), 3)
+  for (const name of ['4', 'fw', 'Nexus', 'Fireworks', 'Fireworks Nexus'])
+    assert.equal(providerSlot(name, [1, 2, 3, 4]), 4)
 })

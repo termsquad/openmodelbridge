@@ -11,17 +11,24 @@ export type Snapshot = {
   Available: boolean[]
   PID: number
 }
-export const names = ['Anthropic', 'CheaperInference', 'Command Code']
-export const codes = ['native', 'ci', 'cc']
+export const names = ['Anthropic', 'CheaperInference', 'Command Code', 'RouterPlus', 'Fireworks Nexus']
+export const codes = ['native', 'ci', 'cc', 'rp', 'fw']
+export const externalSlots = codes.map((_, i) => i).slice(1)
+
+export function readyLabel(slot: number) {
+  return codes[slot] === 'cc' ? 'Key configured' : 'Connected'
+}
+
 export function providerSlot(input: string, slots: number[]) {
   const value = input.trim().toLowerCase()
+  if (value === 'fireworks' || value === 'nexus') return slots.find((i) => codes[i] === 'fw')
   return slots.find(
     (i) => value === String(i) || value === names[i].toLowerCase() || value === codes[i],
   )
 }
 
 export function rows(data: Snapshot) {
-  return [1, 2].flatMap((i) =>
+  return externalSlots.flatMap((i) =>
     data.Available[i]
       ? (data.Providers[i].Models ?? []).map((id) => ({
           model: 'occ/' + codes[i] + '/' + id,
@@ -56,7 +63,7 @@ export function restore(current: Settings, before: Settings, installed: Settings
 
 export function parseCommand(args: string): [string, number] {
   if (!args) return ['status', 0]
-  const match = /^(refresh|connect|disconnect|disable|enable) (ci|cc)$/.exec(args)
+  const match = /^(refresh|connect|disconnect|disable|enable) (ci|cc|rp|fw)$/.exec(args)
   if (!match) throw Error('Use /providers for help.')
   return [match[1], codes.indexOf(match[2])]
 }
@@ -64,7 +71,7 @@ export function parseCommand(args: string): [string, number] {
 export type Speed = { Tokens: number; TPS: number }
 export function render(input: Settings, speed?: Speed) {
   const id = String(input.model?.id ?? 'unknown').replace(/[^a-zA-Z0-9._:/-]/g, '')
-  const [, code, external] = /^occ\/(ci|cc)\/(.+)$/.exec(id) ?? []
+  const [, code, external] = /^occ\/(ci|cc|rp|fw)\/(.+)$/.exec(id) ?? []
   const provider = code
     ? names[codes.indexOf(code)]
     : id.startsWith('claude-')
@@ -74,7 +81,7 @@ export function render(input: Settings, speed?: Speed) {
   const ctx = input.context_window ?? {}
   if (
     speed &&
-    speed.Tokens === ctx.total_output_tokens &&
+    speed.Tokens > 0 &&
     Number.isFinite(speed.TPS) &&
     speed.TPS > 0
   ) {

@@ -43,7 +43,10 @@ if [[ ${1:-main} == package || ${1:-main} == update ]]; then
   if [[ $1 == update ]]; then
     # This disposable test build must never leave the guest.
     sed -i 's|https://registry.npmjs.org|http://127.0.0.1:19009|' gateway/update.go
-    sed -i 's|https://api.cheaperinference.com|http://127.0.0.1:19009|' gateway/state.go
+    sed -i -e 's|https://api.cheaperinference.com|http://127.0.0.1:19009|' \
+      -e 's|https://api.commandcode.ai|http://127.0.0.1:19009|' \
+      -e 's|https://api.routerplus.com|http://127.0.0.1:19009/routerplus|' \
+      -e 's|https://api.fireworks.ai|http://127.0.0.1:19009|' gateway/state.go
   fi
   bash qa/package.sh "$lab" "$1"
   exit
@@ -75,7 +78,7 @@ sed -i "s|str(LAB/'identity')|str(LAB/'home/.local/share/openccmodels')|" "$lab/
 sed -i "s|json.dumps({'model':'occ/cc/shared'}))|json.dumps({'model':'occ/cc/shared','stream':True}),{'x-claude-code-session-id':'probe'})|" "$lab/probe.py"
 sed -i "s|lab / 'home/.claude/settings.json'|lab / 'home/.local/share/openccmodels-claude/settings.json'|" "$lab/probe.py"
 # Pace 30 synthetic output tokens over 400 ms to exercise the half-shaded cell at ~75 TPS.
-if [[ ${1:-main} == pair ]]; then
+if [[ ${1:-main} == pair || ${1:-main} == providers ]]; then
   sed -i 's/usage={"output_tokens":3}/usage={"output_tokens":30}/' "$lab/measure.py"
   sed -i '/text="MOCK_OK"/i\            send("content_block_delta",index=0,delta=dict(type="text_delta",text=" "))\n            time.sleep(0.4)' "$lab/measure.py"
 fi
@@ -107,6 +110,13 @@ sed -n '/^sudo -n unshare/,$p' experiments/isolation/run.sh | sed '/mkdir -m755 
 case "${1:-main}" in
   main|routing|launcher|profiles) ;;
   private-check) sed -i 's|exec env -i PATH=|exec env -i CASE=private-check PATH=|' "$lab/isolate" ;;
+  providers)
+    sed -i 's|exec env -i PATH=|exec env -i CASE=providers PATH=|' "$lab/isolate"
+    sed -i -e 's/slot != 2 else self.headers/slot not in (2,4) else self.headers/' \
+      -e 's/if slot == 2 else ""/if slot in (2,4) else ""/' \
+      -e 's/expected_ci if slot==1 else "shared"/expected_ci if slot==1 else "auto" if slot==4 else "shared"/' \
+      -e 's/range(5) if "TURN_MARKER_/range(6) if "TURN_MARKER_/' "$lab/measure.py"
+    ;;
   unsigned) sed -i 's|exec env -i PATH=|exec env -i CASE=unsigned PATH=|' "$lab/isolate" ;;
   pair) sed -i 's|exec env -i PATH=|exec env -i CASE=pair PATH=|' "$lab/isolate" ;;
   retirement) sed -i 's|exec env -i PATH=|exec env -i CASE=retirement PATH=|' "$lab/isolate" ;;

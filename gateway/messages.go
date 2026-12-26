@@ -65,7 +65,7 @@ func reject(w http.ResponseWriter, status int) {
 
 // Use only fixed descriptions. Upstream text and headers can echo private input.
 func providerError(w http.ResponseWriter, slot, status int, headers http.Header) {
-	name := [...]string{"Anthropic", "CheaperInference", "Command Code"}[slot]
+	name := [...]string{"Anthropic", "CheaperInference", "Command Code", "RouterPlus", "Fireworks Nexus"}[slot]
 	kind, detail := "api_error", "Provider unavailable."
 	retry := false
 	switch status {
@@ -221,7 +221,7 @@ func (s *gateway) messages(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	slot, model := s.route(id)
 	_, known := s.binding(session)
-	allowed := known && slot >= 0 && !(slot == 2 && count) && (!s.Frozen || (slot == 0 && s.grant == session && id == "claude-sonnet-4-6"))
+	allowed := known && slot >= 0 && !(count && (slot == commandCode || slot == fireworks)) && (!s.Frozen || (slot == 0 && s.grant == session && id == "claude-sonnet-4-6"))
 	key := ""
 	if allowed && slot > 0 {
 		key = s.credential(slot)
@@ -251,7 +251,7 @@ func (s *gateway) messages(w http.ResponseWriter, r *http.Request) {
 		// Background requests can overlap a turn. Publish on completion only,
 		// and never carry a late result across a model change.
 		rec, ok := s.Sessions[session]
-		if ok && !count && !migrating && rec.Revision == revision && rec.Model == id {
+		if ok && sample.TPS > 0 && rec.Revision == revision && rec.Model == id {
 			rec.last = sample
 			s.Sessions[session] = rec
 		}
@@ -266,6 +266,14 @@ func (s *gateway) messages(w http.ResponseWriter, r *http.Request) {
 		if history != nil {
 			body["messages"] = history
 		}
+	}
+	if slot == routerPlus && !count {
+		// Limit RouterPlus to its first eligible route for the selected ID.
+		if _, override := body["provider"]; override {
+			reject(w, 400)
+			return
+		}
+		body["provider"] = json.RawMessage(`{"allow_fallbacks":false}`)
 	}
 	body["model"], _ = json.Marshal(model)
 	payload, err := json.Marshal(body)
@@ -287,10 +295,10 @@ func (s *gateway) messages(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		auth(req, slot, key)
-		if slot == 1 && !count {
+		if slot == cheaper && !count {
 			req.Header.Set("X-CI-Model-Lock", "1")
 		}
-		if slot == 2 {
+		if slot == commandCode {
 			req.Header.Set("CommandCode-Session-Id", session)
 		}
 	}

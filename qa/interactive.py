@@ -1,18 +1,29 @@
 # Appended to the reviewed synthetic fixture inside a clean guest only.
 import re
 expected_ci = 'shared'
+all_providers = os.getenv('CASE') == 'providers'
 unsigned = os.getenv('CASE') == 'unsigned'
 return_hits = []
 def catalog(self):
     slot=self.server.slot
-    key=self.headers.get('x-api-key') if slot==1 else self.headers.get('authorization')
-    assert key==('Bearer ' if slot==2 else '')+AUTH[slot]
-    assert self.path==('/v1/models?type=text&streaming=true' if slot==1 else '/provider/v1/models')
-    capabilities = dict(type='text', features=['tool-use']) if slot == 1 else dict(tools=True)
+    if slot in (1,3):
+        assert self.headers.get('x-api-key')==AUTH[slot] and 'authorization' not in self.headers
+    else:
+        assert self.headers.get('authorization')=='Bearer '+AUTH[slot] and 'x-api-key' not in self.headers
+    assert self.path=={1:'/v1/models?type=text&streaming=true',2:'/provider/v1/models',
+                       3:'/v1/models',4:'/v1/serverless/models?use_cases=coding'}[slot]
+    capabilities = dict(type='text', features=['tool-use']) if slot == 1 else {}
     ids = ['shared']
     if slot == 1 and os.environ.get('CASE') == 'pair':
         ids += ['lab-coder', 'lab-reasoner', 'shared']
     models = [dict(id=m,supported_endpoints=['/v1/messages'],**capabilities) for m in ids]
+    if slot == 2:
+        models = [dict(id='shared',supported_endpoints=['/messages'])]
+    if slot == 3:
+        assert self.headers['anthropic-version']=='2023-06-01'
+        models = [dict(id='shared',type='model')]
+    if slot == 4:
+        models = [dict(name='accounts/fireworks/models/shared',supports_tools=True)]
     if slot == 1:
         models.append(dict(id='incompatible',type='text',supported_endpoints=['/v1/messages'],features=[]))
     data=json.dumps(dict(data=models)).encode()
@@ -27,10 +38,15 @@ def messages(self):
     if self.server.slot == 1 and self.path == '/v1/messages':
         assert self.headers.get('x-ci-model-lock') == '1'
         assert not self.headers.get('authorization') and not self.headers.get('anthropic-beta')
+    if self.server.slot in (3,4):
+        assert self.path==('/v1/messages' if self.server.slot==3 else '/inference/v1/messages')
+        assert 'CommandCode-Session-Id' not in self.headers
     # The native model validator also makes non-streaming requests.
     size=int(self.headers.get('content-length',0))
     data=self.rfile.read(size)
     body=json.loads(data)
+    if self.server.slot == 3:
+        assert body.get('provider')==dict(allow_fallbacks=False)
     if unsigned and 'TURN_MARKER_2' in str(body):
         return_hits.append(dict(slot=self.server.slot,prior=all(k in str(body) for k in ('TURN_MARKER_0','TURN_MARKER_1','MOCK_OK')),
                                 clean='Synthetic fixture' not in str(body),stream=body.get('stream',False)))
@@ -74,6 +90,10 @@ def messages(self):
     self.wfile.write(payload)
 Mock.do_POST=messages
 init()
+if all_providers:
+    AUTH.extend([secrets.token_hex(18),secrets.token_hex(18)])
+    serve(19006,3)
+    serve(19007,4)
 CONFIG.parent.mkdir(exist_ok=True)
 os.chown(CONFIG.parent,USER,USER)
 # A separate synthetic default profile. The installer must never update it.
@@ -202,9 +222,12 @@ write_config(dict(BASE,apiKeyHelper=synthetic_identity()))
 assert 'Ready.' in admin('setup',skip)
 assert 'CheaperInference connected' in admin('occ',[(prompt,'1'),('API key (hidden)',AUTH[1])])
 if not pair:
-    assert 'Command Code connected' in admin('occ',[(prompt,'command code'),('API key (hidden)',AUTH[2])])
+    assert 'Command Code key configured' in admin('occ',[(prompt,'command code'),('API key (hidden)',AUTH[2])])
 else:
     assert 'CheaperInference connected' in admin('occ',[(prompt,'CheaperInference'),('API key (hidden)',AUTH[1])])
+if all_providers:
+    assert 'RouterPlus connected' in admin('occ',[(prompt,'RouterPlus'),('API key (hidden)',AUTH[3])])
+    assert 'Fireworks Nexus connected' in admin('occ',[(prompt,'4'),('API key (hidden)',AUTH[4])])
 save('occ_menu',dict(number=True,name=True,hidden=True,collision_preserved=True,removed=True))
 (app/'sample.txt').write_text('fixture content')
 (app/'sample.txt').chmod(0o644)
@@ -292,7 +315,8 @@ try:
         return terminal.read(fd,1.3)
     assert 'Manage' in screen and 'CheaperInference' in screen
     actions=press(b'\r')
-    assert all(label in actions for label in ('Refresh','Disable','Update','Disconnect')), 'missing provider menu'
+    # Both prompts have four rows, so the terminal may repaint only changed cells.
+    assert all(label in actions.replace(' ','') for label in ('Refresh','Disable','Update','forgetkey')), 'missing provider menu'
     feedback=press(b'\r')
     refreshed='catalogrefreshed' in feedback.lower().replace(' ','')
     save('menu',dict(refresh=refreshed,connected='Connected' in screen))
@@ -324,6 +348,9 @@ try:
     terminal.read(fd,.6)
     turns=[]
     choices = ['', '6', '7', '8', 'native'] if pair else ['', '6', '7', 'native']
+    if all_providers:
+        assert 'routerplus·shared' in menu and 'fireworksnexus·auto' in menu
+        choices = ['', '6', '7', '8', '9', 'native']
     if unsigned:
         choices = ['', '6', 'native']
     for number,pick in enumerate(choices):
@@ -357,6 +384,9 @@ try:
                 no_retry='retrying' not in response.lower()))
             assert all(RESULT['unsigned_return'].values())
             raise SystemExit(0)
+        if all_providers:
+            idle=press(b'\x0c').replace(' ','')
+            assert re.search(r'█▒░{8}~[0-9.]+TPS',idle), ('idle speed',number,idle[-260:])
         if pair and not unsigned and number in (0,1,4):
             # The terminal updates only changed cells. Force a full redraw for the status line.
             compact=(response+press(b'\x0c')).replace(' ','')
@@ -368,6 +398,12 @@ try:
     save('switch',turns)
     trace('conversation')
     print('native picker events',RESULT['trace_conversation'][-2:])
+    if all_providers:
+        assert all(t['completed'] and t['auth'] and t['prior'] and set(t['markers']) == {dest}
+                   for t,dest in zip(turns, [19000,19001,19002,19006,19007,19000], strict=True))
+        assert not any(key in (app/'state.json').read_text() for key in AUTH[1:])
+        save('providers_and_idle_speed',True)
+        raise SystemExit(0)
     if pair:
         EVENTS.clear()
         nonstream.clear()
@@ -581,7 +617,7 @@ checks={
  'stream':r['stream']['status']==200 and r['stream']['end_ms']-r['stream']['first_ms']>30 and r['cancel'],
  'parallel':r['parallel']['ok'] and r['parallel']['auth'] and r['parallel']['ports']==[19000,19001,19001,19002],
  'no_redirect':r['redirect']==dict(status=502,ports=[19002]),
- 'restart':r['restart']==dict(new_pid=True,available=[True,False,False]) and r['after_restart']==dict(status=403,dispatches=0),
+ 'restart':r['restart']==dict(new_pid=True,available=[True,False,False,False,False]) and r['after_restart']==dict(status=403,dispatches=0),
  'pending':all(r['pending'].values()),
 }
 save('checks',checks)

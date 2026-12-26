@@ -23,7 +23,7 @@ async function manage($, providers, run) {
   try {
     const choice = await $.ui.ask(native + '\nManage a provider. Never enter keys here.', [
       ...labels,
-      'Close',
+      ...(labels.length < 4 ? ['Close'] : []),
     ])
     selected = providers[labels.indexOf(choice)]
     if (selected) {
@@ -69,7 +69,7 @@ export function register(on) {
       const args = event.args.trim()
       const valid =
         command === 'providers'
-          ? /^(?:(?:connect|enable|disable|disconnect|refresh) (ci|cc))?$/
+          ? /^(?:(?:connect|enable|disable|disconnect|refresh) (ci|cc|rp|fw))?$/
           : /^(?:on|off)?$/
       if (!valid.test(args))
         return {

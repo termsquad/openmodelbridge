@@ -2,19 +2,24 @@ package main
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 	"os"
-
 	"path/filepath"
 	"regexp"
-	"slices"
-
 	"sync"
 	"time"
 )
 
-var codes = [3]string{"native", "ci", "cc"}
+// These indices are also the on-disk provider order and the update handoff order.
+const (
+	native = iota
+	cheaper
+	commandCode
+	routerPlus
+	fireworks
+)
+
+var codes = [...]string{"native", "ci", "cc", "rp", "fw"}
 var validID = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,180}$")
 var validSession = regexp.MustCompile("^[A-Za-z0-9-]{1,128}$")
 
@@ -35,7 +40,7 @@ type record struct {
 	Verified   bool
 }
 type state struct {
-	Providers [3]provider
+	Providers [len(codes)]provider
 	Sessions  map[string]record
 	Frozen    bool
 }
@@ -44,8 +49,8 @@ type gateway struct {
 	updates *updates
 	mu      sync.Mutex
 	dir     string
-	origins [3]string
-	keys    [3]string
+	origins [len(codes)]string
+	keys    [len(codes)]string
 	client  http.Client
 	pending map[string]proposal
 	fresh   map[string]startup
@@ -55,14 +60,14 @@ type gateway struct {
 
 func newGateway(dir string) *gateway {
 	return &gateway{dir: dir, pending: make(map[string]proposal), fresh: make(map[string]startup), state: state{Sessions: map[string]record{}},
-		origins: [3]string{"https://api.anthropic.com", "https://api.cheaperinference.com", "https://api.commandcode.ai/provider"},
+		origins: [len(codes)]string{"https://api.anthropic.com", "https://api.cheaperinference.com", "https://api.commandcode.ai/provider", "https://api.routerplus.com", "https://api.fireworks.ai/inference"},
 		client: http.Client{Timeout: 10 * time.Minute, Transport: &http.Transport{MaxIdleConnsPerHost: 12, IdleConnTimeout: 60 * time.Second},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
 // No third destination is available during two-provider validation.
 func (s *gateway) restrictPair() {
-	s.origins[2] = ""
+	clear(s.origins[commandCode:])
 }
 func (s *gateway) save() bool {
 	b, err := json.Marshal(s.state)
@@ -91,7 +96,7 @@ func (s *gateway) route(id string) (int, string) {
 	if id == "claude-sonnet-5-6" || id == "claude-sonnet-4-6" || id == "claude-opus-4-6" || id == "claude-haiku-4-5-20251001" {
 		return 0, id
 	}
-	for i := 1; i <= 2; i++ {
+	for i := 1; i < len(codes); i++ {
 		if s.origins[i] == "" {
 			continue
 		}
@@ -119,20 +124,10 @@ func (s *gateway) credential(i int) string {
 	return s.keys[i]
 }
 func auth(req *http.Request, i int, key string) {
-	if i == 1 {
+	if i == cheaper || i == routerPlus {
 		req.Header.Set("X-Api-Key", key)
 	} else {
 		req.Header.Set("Authorization", "Bearer "+key)
-	}
-}
-
-type catalog struct {
-	Data []struct {
-		ID        string
-		Endpoints []string `json:"supported_endpoints"`
-		Tools     bool
-		Type      string
-		Features  []string
 	}
 }
 
@@ -153,46 +148,9 @@ func (s *gateway) fetch(i int, manual bool) bool {
 	if key == "" {
 		return false
 	}
-	path := "/v1/models"
-	if i == 1 {
-		path += "?type=text&streaming=true"
-	}
-	req, err := http.NewRequest("GET", s.origins[i]+path, nil)
-	if err != nil {
-		return false
-	}
-	auth(req, i, key)
 	p.Stale = true
 	p.Attempt = time.Now()
-	client := s.client
-	client.Timeout = 8 * time.Second
-	res, err := client.Do(req)
-	if err != nil {
-		return false
-	}
-	defer res.Body.Close()
-	var c catalog
-	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&c) != nil {
-		return false
-	}
-	rows := []string{}
-	seen := map[string]bool{}
-	for _, m := range c.Data {
-		coding := m.Tools
-		if i == 1 {
-			coding = m.Type == "text" && slices.Contains(m.Features, "tool-use")
-		}
-		if !coding || !validID.MatchString(m.ID) || seen[m.ID] {
-			continue
-		}
-		for _, endpoint := range m.Endpoints {
-			if endpoint == "/v1/messages" {
-				rows = append(rows, m.ID)
-				seen[m.ID] = true
-				break
-			}
-		}
-	}
+	rows := s.catalog(i, key)
 	if len(rows) == 0 {
 		return false
 	}

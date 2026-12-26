@@ -335,7 +335,7 @@ func (s *gateway) applyUpdate(ctx context.Context, version, claude string) strin
 
 // The existing process owns the listener, lock and RAM keys until the new
 // executable validates its state and TLS configuration. No secret crosses HTTP.
-func (u *updates) handoff(ctx context.Context, keys [3]string, version, node string) bool {
+func (u *updates) handoff(ctx context.Context, keys [len(codes)]string, version, node string) bool {
 	if exec.CommandContext(ctx, node, "candidate/cli.js", "--help").Run() != nil ||
 		exec.CommandContext(ctx, node, "--check", "candidate/occ.js").Run() != nil ||
 		exec.CommandContext(ctx, node, "--check", "candidate/launch.js").Run() != nil {

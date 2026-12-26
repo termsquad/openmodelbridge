@@ -87,7 +87,16 @@ class Registry(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
     def do_GET(self):
         requests.append(self.path)
-        if self.path.startswith('/v1/models'):
+        if self.path=='/provider/v1/models':
+            assert self.headers.get('authorization')=='Bearer synthetic-cc'
+            content={'data':[dict(id='coder',supported_endpoints=['/messages'])]}
+        elif self.path=='/routerplus/v1/models':
+            assert self.headers.get('x-api-key')=='synthetic-rp'
+            content={'data':[dict(id='coder',type='model')]}
+        elif self.path=='/v1/serverless/models?use_cases=coding':
+            assert self.headers.get('authorization')=='Bearer synthetic-fw'
+            content={'data':[dict(kind='router',usage_identifier='auto')]}
+        elif self.path.startswith('/v1/models'):
             assert self.headers.get('x-api-key') == 'synthetic-only'
             content = {'data':[dict(id='coder',type='text',features=['tool-use'],supported_endpoints=['/v1/messages'])]}
         else:
@@ -197,7 +206,9 @@ print('PASS: two active sessions retained')
 assert run('node',app/'dist/cli.js','status-line','off').returncode==0
 assert 'statusLine' not in json.loads(settings.read_text())
 initial = control('connect',Slot=1,Key='synthetic-only')
-assert initial['Available'][1]
+for slot, code in enumerate(['cc','rp','fw'], 2):
+    initial=control('connect',Slot=slot,Key='synthetic-'+code)
+assert initial['Available']==[True]*5
 control('start',Session='fixture',Source='startup',Model='claude-sonnet-5-6')
 for op in ('prepare','selection'):
     control(op,Session='fixture',From='claude-sonnet-5-6',Model='occ/ci/coder',Requested='occ/ci/coder',Source='picker')
@@ -211,8 +222,8 @@ preserved=[p.read_bytes() for p in tracked]
 def intact():
     assert preserved==[p.read_bytes() for p in tracked]
     assert launcher.is_symlink() and (home/'.local/bin/occ').is_symlink()
-    assert 'synthetic-only' not in (app/'state.json').read_text()
-    assert control('status')['Available'][1]
+    assert 'synthetic-' not in (app/'state.json').read_text()
+    assert control('status')['Available']==[True]*5
     assert run('claude','--version').returncode==0
 
 for failure,reason in [('download','Download failed'),('corrupt','integrity'),('incompatible','compatibility'),
@@ -251,7 +262,7 @@ update('Updated OpenCCModels to v0.2.0')
 assert version_now()==version and control('status')['PID']!=initial['PID']
 assert 'Update available' not in render()
 intact()
-control('refresh',Slot=1)
+for slot in range(1,5):control('refresh',Slot=slot)
 preserved=[p.read_bytes() for p in tracked]
 assert 'up to date' in dialog(['occ','update'],'up to date','')
 print('PASS: credentials, preferences, routing, profile, history and no-op update')

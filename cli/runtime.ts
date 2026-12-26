@@ -28,7 +28,8 @@ export function control<T = Snapshot>(Op: string, extra: Settings = {}): Promise
         cert: readFileSync(dir + '/control.crt'),
         key: readFileSync(dir + '/control.key'),
         agent: false,
-        timeout: Op === 'speed' ? 250 : Op === 'upgrade' ? 60000 : 18000,
+        // A cold catalog can refresh four providers with an eight-second budget each.
+        timeout: Op === 'speed' ? 250 : Op === 'upgrade' ? 60000 : Op === 'catalog' ? 35000 : 18000,
       },
       (res) => {
         let text = ''

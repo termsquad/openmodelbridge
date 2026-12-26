@@ -4,11 +4,11 @@
 
 [OpenCCModels](https://github.com/termsquad/openccmodels) is an experimental local extension for the original Claude Code CLI. One Go process routes Messages requests. A TypeScript installer configures the native model picker, a local mod and a compact status line.
 
-**Private Linux x64 preview.** The npm package is unpublished. The preview can reach Anthropic and CheaperInference. Use an isolated test account and a trusted local archive. Command Code is available only in the mock suite. The [live test report](https://github.com/termsquad/openccmodels/blob/feat/linux-mvp/docs/validation/readiness/README.md) covers a separate validation build. Subscription support through a local gateway and contractual authorization remain unconfirmed.
+**Private Linux x64 preview.** The npm package is unpublished. Use an isolated test account and a trusted local archive. The preview supports native Claude plus four external providers. Inference with Command Code, RouterPlus and Fireworks Nexus has been tested with mocks only. The [live test report](https://github.com/termsquad/openccmodels/blob/feat/linux-mvp/docs/validation/readiness/README.md) covers a separate validation build. Subscription support through a local gateway and contractual authorization remain unconfirmed.
 
 ## Install the preview
 
-Use **0.1.0-experimental.5** on a fresh isolated account. Use the matching installer to remove an incompatible installation before setting up this preview. Repeating setup does not upgrade the launcher.
+Use **0.1.0-experimental.6** on a fresh isolated account. Use the matching installer to remove an incompatible installation before setting up this preview. Repeating setup does not upgrade the launcher.
 
 The preview targets native Linux x64 and Claude Code 2.1.354. It requires Node.js 22.15+ on the 22.x line or Node.js 24+, npm, OpenSSL, socat, util-linux flock and Bubblewrap with working unprivileged user and network namespaces. The archive includes the Go gateway and compiled CLI. Installation needs no compiler, administrator privileges or TermSquad account.
 
@@ -19,7 +19,7 @@ Setup uses `~/.local/bin` if that directory comes before Claude Code on PATH and
 Until publication, use the local archive in an empty directory outside your projects. Keep the archive for removal. Replace the sample path with its absolute path.
 
 ```sh
-npm_config_omit=optional npm_config_ignore_scripts=true npx --yes --package=/path/to/openccmodels-0.1.0-experimental.5.tgz openccmodels setup
+npm_config_omit=optional npm_config_ignore_scripts=true npx --yes --package=/path/to/openccmodels-0.1.0-experimental.6.tgz openccmodels setup
 ```
 
 Alternatively, install the preview locally to use the shorter commands. Keep this directory for removal.
@@ -27,7 +27,7 @@ Alternatively, install the preview locally to use the shorter commands. Keep thi
 ```sh
 mkdir -p ~/openccmodels-preview
 cd ~/openccmodels-preview
-npm install --omit=optional --ignore-scripts /path/to/openccmodels-0.1.0-experimental.5.tgz
+npm install --omit=optional --ignore-scripts /path/to/openccmodels-0.1.0-experimental.6.tgz
 npx openccmodels setup
 ```
 
@@ -55,6 +55,17 @@ Setup opens the provider menu. You can press Enter to skip it. To add another pr
 2. At `API key (hidden)`, enter the provider key and press Enter. In the offline fixture, use synthetic keys only. An empty entry leaves the current key unchanged.
 3. After the catalog loads, use `/model` in Claude Code. The menu closes after one connection.
 
+| Number | Provider | Code | Catalog |
+| --- | --- | --- | --- |
+| 1 | CheaperInference | `ci` | Streaming text models with tools and Messages |
+| 2 | [Command Code](https://commandcode.ai/docs/provider) | `cc` | Models advertising Messages. Provider API access required |
+| 3 | [RouterPlus](https://app.routerplus.com/docs/api-models) | `rp` | Chat models returned for the key in Anthropic format |
+| 4 | [Fireworks Nexus](https://docs.fireworks.ai/nexus/open-models) | `fw` | Coding models, aliases and the `auto` route |
+
+Use any code above in place of `ci` in the shortcuts below. Command Code exposes a public catalog, so **Key configured** means the key is loaded. Account access is checked by Command Code on a real request. No test prompt is sent. A catalog entry does not guarantee every tool or parameter works on your plan.
+
+Select **Fireworks Nexus · auto** in `/model` to let [Nexus Auto](https://docs.fireworks.ai/nexus/auto) choose a model per turn. Like the [Nexus CLI](https://github.com/fw-ai-external/nexus-cli/blob/main/packages/setup-cli/lib/fireworks/model-list.mjs#L200-L218), the picker includes Auto even if a successful catalog only lists individual models. The status line names the selected route. Fireworks can use Provider Keys configured on its account. OpenCCModels sends only the Fireworks key to Fireworks. It never uses Auto as a recovery route.
+
 Never pass keys on the command line or paste them into Claude Code. Memory-only credentials disappear when the gateway exits. Run `occ` to reconnect.
 
 For inference requests, HTTP 401 indicates a credential problem, 403 indicates denied access and 429 indicates a rate or usage limit. The gateway returns a sanitized provider name and message. It never switches providers or replays requests. It signals that transient failures may be retried by the client. A 429 needs a valid retry delay or explicit retry hint. An upstream refusal to retry takes precedence.
@@ -79,13 +90,13 @@ In `/providers`, use the arrow keys and Enter. **Connect** and **Update API key*
 
 Each eligible catalog ID gets its own row in `/model`. For example, the offline pair fixture lists `CheaperInference · shared`, `CheaperInference · lab-coder` and `CheaperInference · lab-reasoner`. Duplicate IDs within a provider are collapsed. The same ID at two providers stays separate. Catalogs refresh on demand after 24 hours or immediately with **Refresh models**. Switching providers can share previous instructions, files, tool results and messages with the provider.
 
-The speed bar shows approximate output tokens per second for the last completed stream. Each full block (`█`) represents 50 TPS. The next cell uses the terminal's text color at different densities. At 75 TPS, one block is full and the next is half shaded (`▒`). A darker shade (`▓`) marks a nearly full block. The bar fills at 500 TPS and the number continues above it.
+The speed bar shows approximate output tokens per second for the last reliably measured stream. Each full block (`█`) represents 50 TPS. The next cell uses the terminal's text color at different densities. At 75 TPS, one block is full and the next is half shaded (`▒`). A darker shade (`▓`) marks a nearly full block. The bar fills at 500 TPS and the number continues above it.
 
 ```text
 CheaperInference · lab-coder · █▒░░░░░░░░ ~75 TPS · 80% cache · 1250 tokens in / 320 tokens out
 ```
 
-The gateway divides the provider's [cumulative output count](https://platform.claude.com/docs/en/build-with-claude/streaming) by the time from `message_start` to the final usage delta. This measures delivery at the gateway and can include network delays. It excludes time before the stream and tool execution between requests. A read-only local lookup retrieves the latest in-memory sample for the session and model. The bar stays hidden for incomplete streams, content deltas spanning less than 250 ms, or a token count that differs from Claude Code's.
+The gateway divides the provider's [cumulative output count](https://platform.claude.com/docs/en/build-with-claude/streaming) by the time from `message_start` to the final usage delta. This measures delivery at the gateway and can include network delays. It excludes time before the stream and tool execution between requests. A read-only local lookup retrieves the latest in-memory sample for the session and model. The last valid rate stays visible while idle, including when Claude updates or clears its token counters. Errors, non-stream responses and content deltas spanning less than 250 ms leave that rate unchanged. Switching models or restarting the gateway clears the sample. Until a reliable stream completes, the bar is hidden.
 
 Cache and input/output counts come from [Claude Code's local status fields](https://code.claude.com/docs/en/statusline#context-window-fields) for the latest response. Input includes cache reads and writes. Missing or invalid counts hide the pair.
 
@@ -124,6 +135,7 @@ The product has no TermSquad runtime dependency. The test harness is for isolate
 termsquad sandbox run --artifact export -- bash qa/run.sh package
 termsquad sandbox run --artifact export -- bash qa/run.sh update
 termsquad sandbox run --artifact export -- bash qa/run.sh
+termsquad sandbox run --artifact export -- bash qa/run.sh providers
 termsquad sandbox run --artifact export -- bash qa/run.sh pair
 termsquad sandbox run --artifact export -- bash qa/run.sh launcher
 termsquad sandbox run --artifact export -- bash qa/run.sh profiles

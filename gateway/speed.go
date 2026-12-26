@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// Latest completed stream only. No sample is serialized in the session registry.
+// Last reliable completed stream for the current model. No sample is serialized in the session registry.
 type speed struct {
 	Tokens int
 	TPS    float64

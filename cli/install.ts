@@ -18,6 +18,8 @@ import { isDeepStrictEqual as same } from 'node:util'
 import {
   names,
   providerSlot,
+  externalSlots,
+  readyLabel,
   merge,
   restore,
   rows,
@@ -226,16 +228,18 @@ export async function setup() {
   if (privatePair) console.log('Use the official Claude sign-in in this separate profile if prompted.')
 }
 
+// The dedicated two-provider validation build keeps its original scope.
+export const slots = privatePair && !accountBuild ? [1] : externalSlots
+
 export async function providerMenu(state: Snapshot) {
   if (state.Frozen) throw Error('Removal pending. Run uninstall to continue or cancel.')
   if (!privatePair) console.log('Offline laboratory only. Use synthetic credentials.')
-  const slots = privatePair ? [1] : [1, 2]
   console.log('\nOpenCCModels · Providers')
   for (const i of slots) {
     const status = state.Providers[i].Disabled
       ? 'Disabled'
       : state.Available[i]
-        ? 'Connected'
+        ? readyLabel(i)
         : 'Not connected'
     console.log(i + '. ' + names[i] + ' · ' + status)
   }
@@ -249,7 +253,9 @@ export async function providerMenu(state: Snapshot) {
       continue
     }
     if (Slot === 1) console.log('CheaperInference may route internally for the same model.')
-    else console.log('An eligible Command Code Provider API plan is required.')
+    if (Slot === 2) console.log('Provider API access required. The public catalog cannot verify your key.')
+    if (Slot === 3) console.log('RouterPlus may route your request through its upstream providers.')
+    if (Slot === 4) console.log('Nexus Auto lets Fireworks choose a model each turn, including via account-level Provider Keys.')
     const Keyring = useKeyring()
     if (state.Available[Slot])
       console.log('Enter a replacement key or press Enter to keep the current key.')
@@ -259,7 +265,7 @@ export async function providerMenu(state: Snapshot) {
     syncPicker(connected)
     const count = connected.Providers[Slot].Models?.length ?? 0
     console.log(
-      names[Slot] + ' connected · ' + count + (count === 1 ? ' model' : ' models') + ' in /model.',
+      names[Slot] + ' ' + readyLabel(Slot).toLowerCase() + ' · ' + count + (count === 1 ? ' model' : ' models') + ' in /model.',
     )
     return
   }

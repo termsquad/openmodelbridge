@@ -39,7 +39,7 @@ func main() {
 		if err != nil || len(interfaces) != 1 || interfaces[0].Name != "lo" {
 			os.Exit(1)
 		}
-		g.origins = [3]string{"http://127.0.0.1:19000", "http://127.0.0.1:19001", "http://127.0.0.1:19002/provider"}
+		g.origins = [len(codes)]string{"http://127.0.0.1:19000", "http://127.0.0.1:19001", "http://127.0.0.1:19002/provider", "http://127.0.0.1:19006", "http://127.0.0.1:19007/inference"}
 	case !labBuild && pairHome != "":
 		cwd, err := os.Getwd()
 		home := pairHome
@@ -56,15 +56,22 @@ func main() {
 			os.Getenv("HOME") != home || cwd != home+"/.local/share/openccmodels" {
 			os.Exit(1)
 		}
-		g.restrictPair()
+		if pairHome != "@account" {
+			g.restrictPair()
+		}
 	default:
 		os.Exit(1)
 	}
 	lock := protectProcess(inherited)
 	defer lock.Close()
 	raw, err := os.ReadFile("state.json")
-	if err != nil || json.Unmarshal(raw, &g.state) != nil || g.Sessions == nil || (pairHome != "" && (g.Providers[1].Keyring || g.Providers[2].Keyring || len(g.Providers[2].Models) > 0)) {
+	if err != nil || json.Unmarshal(raw, &g.state) != nil || g.Sessions == nil {
 		os.Exit(1)
+	}
+	for i, p := range g.Providers {
+		if (pairHome != "" && p.Keyring) || (g.origins[i] == "" && len(p.Models) > 0) {
+			os.Exit(1)
+		}
 	}
 	pool := x509.NewCertPool()
 	var pinned [2][]byte
@@ -158,7 +165,7 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	i := a.Slot
-	if i < 0 || i > 2 || ((labBuild || s.origins[2] == "") && a.Keyring) || s.origins[i] == "" {
+	if i < 0 || i >= len(codes) || ((labBuild || pairHome != "" || s.origins[commandCode] == "") && a.Keyring) || s.origins[i] == "" {
 		reject(w, 400)
 		return
 	}
@@ -221,7 +228,7 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 			reject(w, 409)
 			return
 		}
-		for n := 1; n <= 2; n++ {
+		for n := 1; n < len(codes); n++ {
 			if s.Providers[n].Keyring {
 				if _, ok := keyring("clear", n, ""); !ok {
 					reject(w, 503)
@@ -302,7 +309,7 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case "catalog":
-		for n := 1; n <= 2; n++ {
+		for n := 1; n < len(codes); n++ {
 			if s.credential(n) != "" {
 				s.fetch(n, false)
 			}
@@ -316,10 +323,13 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 		reject(w, 500)
 		return
 	}
-	available := [3]bool{true, s.credential(1) != "", s.credential(2) != ""}
+	available := [len(codes)]bool{true}
+	for i := 1; i < len(codes); i++ {
+		available[i] = s.credential(i) != ""
+	}
 	json.NewEncoder(w).Encode(struct {
 		state
-		Available [3]bool
+		Available [len(codes)]bool
 		PID       int
 	}{s.state, available, os.Getpid()})
 }

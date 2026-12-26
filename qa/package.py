@@ -39,7 +39,7 @@ def dialog(command, prompt, answer):
 
 def setup():
     screen = dialog(['npx','openccmodels','setup'], 'Provider number or name', '')
-    assert 'Ready.' in screen and 'CheaperInference' in screen and 'Command Code' not in screen
+    assert 'Ready.' in screen and 'CheaperInference' in screen and all(name in screen for name in ('Command Code', 'RouterPlus', 'Fireworks Nexus'))
 
 manifest = json.loads(Path('node_modules/openccmodels/package.json').read_text())
 assert manifest['private'] and not manifest.get('scripts')
