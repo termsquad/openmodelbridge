@@ -1,8 +1,10 @@
 // Build in a clean staging directory so lab binaries and local files cannot leak into npm.
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const manifest = JSON.parse(readFileSync('package.json', 'utf8'))
 const stage = mkdtempSync(join(tmpdir(), 'openccmodels-'))
@@ -18,15 +20,23 @@ try {
     cwd: 'gateway', stdio: 'inherit',
     env: { ...process.env, GOOS: 'linux', GOARCH: 'amd64', CGO_ENABLED: '0', GOFLAGS: '' },
   })
+  const plugin = createHash('sha256')
   for (const file of ['LICENSE', 'README.md', 'plugin/.claude-plugin/plugin.json',
                       'plugin/hooks/hooks.json', 'plugin/hooks/register.js']) {
+    if (file.startsWith('plugin/')) plugin.update(readFileSync(file))
     mkdirSync(dirname(join(stage, file)), { recursive: true })
     copyFileSync(file, join(stage, file))
   }
   delete manifest.devDependencies
   delete manifest.scripts
-  Object.assign(manifest, { private: true, os: ['linux'], cpu: ['x64'] })
+  if (process.argv[2] === '--release') delete manifest.private
+  Object.assign(manifest, { os: ['linux'], cpu: ['x64'] })
   writeFileSync(join(stage, 'package.json'), JSON.stringify(manifest, null, 2) + '\n')
+  const { supported } = await import(pathToFileURL(join(dist, 'compatibility.js')).href)
+  writeFileSync(join(dist, 'package.json'), JSON.stringify({
+    type: 'module', version: manifest.version, protocol: '1', plugin: plugin.digest('hex'),
+    claude: supported, node: manifest.engines.node, platform: 'linux-x64',
+  }))
   execFileSync('npm', ['pack', '--ignore-scripts', '--pack-destination', process.cwd()], {
     cwd: stage, stdio: 'inherit',
   })

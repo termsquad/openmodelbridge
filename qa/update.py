@@ -1,0 +1,239 @@
+"""Appended to package.py inside its disposable, loopback-only consumer."""
+import base64
+import hashlib
+import http.client
+import io
+import ssl
+import tarfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+base = 'http://127.0.0.1:19009'
+source = next(original.parent.glob('openccmodels-*.tgz'))
+cache = app/'updates.json'
+mode = 'ok'
+version = '0.2.0'
+requests = []
+waiting = threading.Event()
+resume = threading.Event()
+
+def package(version, failure):
+    stream = io.BytesIO()
+    with tarfile.open(source) as src, tarfile.open(fileobj=stream,mode='w:gz',compresslevel=1) as out:
+        for entry in src:
+            data = src.extractfile(entry).read()
+            if entry.name.endswith('/package.json'):
+                doc = json.loads(data)
+                doc['version'] = version
+                if failure == 'incompatible':
+                    doc['protocol'] = '2'
+                if entry.name == 'package/package.json':
+                    doc.pop('dependencies',None)  # No remote SDK resolution for the recovery fixture.
+                    manifest = doc
+                data = json.dumps(doc).encode()
+            if failure == 'rollback' and entry.name == 'package/dist/gateway':
+                data = b'broken gateway'
+            if failure == 'post-swap' and entry.name == 'package/dist/cli.js':
+                data += b'\nif (process.argv[2] === "--version") process.exitCode = 1\n'
+            entry.size = len(data)
+            out.addfile(entry,io.BytesIO(data))
+    raw = stream.getvalue()
+    manifest['dist'] = dict(tarball=base+'/openccmodels/-/openccmodels-'+version+'.tgz',
+        integrity='sha512-'+base64.b64encode(hashlib.sha512(raw).digest()).decode())
+    return manifest,raw
+
+def offer(new, failure='ok'):
+    global version,mode,doc,archive
+    version,mode = new,failure
+    doc,archive = package(version,failure)
+
+class Registry(BaseHTTPRequestHandler):
+    def log_message(self,*args): pass
+    def do_GET(self):
+        requests.append(self.path)
+        if self.path.startswith('/v1/models'):
+            assert self.headers.get('x-api-key') == 'synthetic-only'
+            content = {'data':[dict(id='coder',type='text',features=['tool-use'],supported_endpoints=['/v1/messages'])]}
+        else:
+            assert 'authorization' not in self.headers and 'x-api-key' not in self.headers
+            if mode=='offline' or (mode=='download' and self.path.endswith('.tgz')):
+                self.send_error(503)
+                return
+            if self.path=='/openccmodels/latest':
+                content=doc
+            elif self.path=='/openccmodels':
+                content={'name':'openccmodels','dist-tags':{'latest':version},'versions':{version:doc}}
+            elif self.path.endswith('.tgz'):
+                if mode=='slow':
+                    waiting.set()
+                    resume.wait(8)
+                content=archive if mode!='corrupt' else b'corrupt'
+            else:
+                self.send_error(404)
+                return
+        data = content if isinstance(content,bytes) else json.dumps(content).encode()
+        self.send_response(200)
+        self.send_header('Content-Length',str(len(data)))
+        self.end_headers()
+        try: self.wfile.write(data)
+        except OSError: pass
+
+def control(op, **extra):
+    ctx=ssl.create_default_context(cafile=str(app/'service.crt'))
+    ctx.load_cert_chain(app/'control.crt',app/'control.key')
+    conn=http.client.HTTPSConnection('127.0.0.1',19003,context=ctx,timeout=8)
+    conn.request('POST','/control',json.dumps(dict(Op=op,**extra)))
+    res=conn.getresponse()
+    assert res.status==200, (op,res.status)
+    result=json.load(res)
+    conn.close()
+    return result
+
+def render():
+    return sp.check_output(['node',app/'dist/cli.js','render'],input=json.dumps({
+        'model':{'id':'occ/ci/coder'},'context_window':{'total_input_tokens':7,'total_output_tokens':8}}),text=True)
+
+def version_now():
+    return json.loads((app/'package.json').read_text())['version']
+
+def expire():
+    cache.write_text(json.dumps({'Checked':int(time.time())-21601}))
+
+def automatic():
+    with ThreadPoolExecutor(5) as pool:
+        list(pool.map(lambda _:control('catalog'),range(10)))
+    for _ in range(60):
+        if json.loads(cache.read_text())['Checked']>time.time()-30:return
+        time.sleep(.05)
+    raise AssertionError('no automatic check')
+
+def update(expected):
+    screen=dialog(['occ','update'],'Install this update?', 'y')
+    assert expected in screen,screen[-220:]
+
+offer(version)
+server = ThreadingHTTPServer(('127.0.0.1',19009), Registry)
+threading.Thread(target=server.serve_forever,daemon=True).start()
+expire()
+automatic()
+automatic()
+assert requests.count('/openccmodels/latest')==1,requests
+text = render()
+assert '7 tokens in / 8 tokens out' in text and 'Update available: v0.2.0 · occ update' in text,text
+assert requests.count('/openccmodels/latest')==1
+expire()
+automatic()
+assert requests.count('/openccmodels/latest')==2
+assert run('occ','update').returncode!=0
+assert 'independent interactive terminal' in dialog(
+    ['env','CLAUDECODE=1','occ','update'],'independent interactive terminal','')
+assert 'Install this update?' in dialog(['occ','update'],'Install this update?', 'n')
+assert not any(r.endswith('.tgz') for r in requests)
+# A model-facing mTLS identity cannot trigger a check or an installation.
+client=ssl.create_default_context(cafile=str(app/'service.crt'))
+client.load_cert_chain(app/'client.crt',app/'client.key')
+seen=len(requests)
+for op in ('latest','upgrade'):
+    conn=http.client.HTTPSConnection('127.0.0.1',19003,context=client,timeout=5)
+    conn.request('POST','/control',json.dumps(dict(Op=op,Model=version)))
+    assert conn.getresponse().status in (403,404)
+    conn.close()
+assert len(requests)==seen
+print('PASS: shared cache, six-hour expiry, status, non-interactive refusal and cancellation')
+
+old = version_now()
+# Two idle launchers must block replacement, even without any inference.
+children=[sp.Popen(['claude','-p'],stdin=sp.PIPE,stdout=sp.DEVNULL,stderr=sp.DEVNULL) for _ in range(2)]
+try:
+    time.sleep(1)
+    assert all(c.poll() is None for c in children)
+    update('Close all Claude sessions')
+    assert all(c.poll() is None for c in children)
+finally:
+    for c in children:
+        if c.poll() is None:c.terminate()
+        c.wait(timeout=10)
+print('PASS: two active sessions retained')
+
+assert run('node',app/'dist/cli.js','status-line','off').returncode==0
+assert 'statusLine' not in json.loads(settings.read_text())
+initial = control('connect',Slot=1,Key='synthetic-only')
+assert initial['Available'][1]
+control('start',Session='fixture',Source='startup',Model='claude-sonnet-5-6')
+for op in ('prepare','selection'):
+    control(op,Session='fixture',From='claude-sonnet-5-6',Model='occ/ci/coder',Requested='occ/ci/coder',Source='picker')
+history=profile/'projects/fixture/test.jsonl'
+history.parent.mkdir(parents=True,exist_ok=True)
+history.write_text('synthetic history')
+auth=profile/'fixture-auth'
+auth.write_text('synthetic identity')
+tracked=[settings,stock,app/'state.json',app/'install.json',history,auth]
+preserved=[p.read_bytes() for p in tracked]
+def intact():
+    assert preserved==[p.read_bytes() for p in tracked]
+    assert launcher.is_symlink() and (home/'.local/bin/occ').is_symlink()
+    assert 'synthetic-only' not in (app/'state.json').read_text()
+    assert control('status')['Available'][1]
+    assert run('claude','--version').returncode==0
+
+for failure,reason in [('download','Download failed'),('corrupt','integrity'),('incompatible','compatibility'),
+                       ('rollback','previous version was retained'),('post-swap','previous version was retained')]:
+    offer(version,failure)
+    update(reason)
+    assert version_now()==old and control('status')['PID']==initial['PID']
+    intact()
+print('PASS: download failure, corruption, compatibility refusal, failed gateway and post-swap rollback')
+offer(version,'slow')
+pid,fd=terminal.start('occ','update')
+try:
+    screen=''
+    for _ in range(40):
+        screen+=terminal.read(fd,.1)
+        if 'Install this update?' in screen:break
+    os.write(fd,b'y\r')
+    assert waiting.wait(4)
+finally:
+    terminal.stop(pid,fd)
+time.sleep(.4)
+resume.set()
+time.sleep(.6)
+assert version_now()==old
+intact()
+offer(version,'offline')
+expire()
+automatic()
+assert 'Update available' not in render()
+assert 'Cannot reach npm' in dialog(['occ','update'],'Cannot reach npm','')
+intact()
+print('PASS: interrupted download and offline use')
+
+offer(version)
+update('Updated OpenCCModels to v0.2.0')
+assert version_now()==version and control('status')['PID']!=initial['PID']
+assert 'Update available' not in render()
+intact()
+control('refresh',Slot=1)
+preserved=[p.read_bytes() for p in tracked]
+assert 'up to date' in dialog(['occ','update'],'up to date','')
+print('PASS: credentials, preferences, routing, profile, history and no-op update')
+offer('0.2.1')
+prev=os.getcwd()
+os.chdir(original.parent/'standalone')
+try:
+    recovery=['env','npm_config_offline=false','npm_config_registry='+base,
+              'npm_config_audit=false','npx','--yes','openccmodels@latest','update']
+    assert 'Updated OpenCCModels to v0.2.1' in dialog(recovery,'Install this update?', 'y')
+finally:
+    os.chdir(prev)
+assert version_now()==version
+intact()
+control('refresh',Slot=1)
+print('PASS: npx openccmodels@latest update via local registry')
+assert 'Continue removal' in dialog(['npx','openccmodels','uninstall'],'Continue removal','cancel')
+assert not control('status')['Frozen']
+assert history.read_bytes()==preserved[-2] and settings.read_bytes()==preserved[0]
+print('PASS: inference identity refused and interactive retirement still available')
+server.shutdown()
+raise SystemExit(0)

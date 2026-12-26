@@ -1,5 +1,6 @@
 import {
   readSync,
+  symlinkSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -9,6 +10,7 @@ import {
 } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { checkVersion } from './compatibility.js'
+import { accountBuild } from './target.js'
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
 import { isDeepStrictEqual as same } from 'node:util'
@@ -188,7 +190,8 @@ export async function setup() {
       serviceCreated = false
     try {
       cpSync(root + 'dist', dir + '/dist', { recursive: true })
-      write(dir + '/package.json', { type: 'module', version })
+      if (accountBuild) symlinkSync('dist/package.json', dir + '/package.json')
+      else write(dir + '/package.json', { type: 'module', version })
       for (const name of ['client', 'service', 'control'])
         run(
           'openssl',

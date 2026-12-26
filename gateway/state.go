@@ -41,6 +41,7 @@ type state struct {
 }
 type gateway struct {
 	state
+	updates *updates
 	mu      sync.Mutex
 	dir     string
 	origins [3]string

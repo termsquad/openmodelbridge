@@ -5,14 +5,19 @@ lab=$1
 [[ ! -e .git && "$lab" =~ ^/tmp/occ\.[a-zA-Z0-9]+$ && -x "$lab/claude" ]] || exit 2
 npm run pack:linux
 tarball="openccmodels-$(node -p "require('./package.json').version").tgz"
-cp "$tarball" export/
-sha256sum "$tarball" > export/SHA256SUMS
+if [[ ${2:-package} == package ]]; then
+  cp "$tarball" export/
+  sha256sum "$tarball" > export/SHA256SUMS
+fi
 cp "$tarball" "$lab/"
 mkdir "$lab/consumer"
 npm install --prefix "$lab/consumer" --omit=optional --ignore-scripts --no-audit --no-fund --cache "$lab/cache" "$PWD/$tarball"
 du -sh "$lab/consumer/node_modules"
 mkdir "$lab/standalone"
-cp qa/package.py "$lab/"
+cp qa/package.py qa/update.py "$lab/"
+if [[ ${2:-package} == update ]]; then
+  sed -i '/^assert .CheaperInference. in dialog/i exec(open("../update.py").read())' "$lab/package.py"
+fi
 chmod 755 "$lab" "$lab/claude"
 # Mount an empty account home and isolate all network traffic before setup.
 sudo -n unshare -n -m bash -eu -c '

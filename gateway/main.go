@@ -22,7 +22,8 @@ import (
 var pairHome string
 
 func main() {
-	if !platformReady() || len(os.Args) != 2 || os.Chdir(os.Args[1]) != nil {
+	inherited := len(os.Args) == 3 && os.Args[2] == "--handoff" && pairHome == "@account"
+	if !platformReady() || (!inherited && len(os.Args) != 2) || os.Chdir(os.Args[1]) != nil {
 		os.Exit(1)
 	}
 	g := newGateway(".")
@@ -54,7 +55,7 @@ func main() {
 	default:
 		os.Exit(1)
 	}
-	lock := protectProcess()
+	lock := protectProcess(inherited)
 	defer lock.Close()
 	raw, err := os.ReadFile("state.json")
 	if err != nil || json.Unmarshal(raw, &g.state) != nil || g.Sessions == nil || (pairHome != "" && (g.Providers[1].Keyring || g.Providers[2].Keyring || len(g.Providers[2].Models) > 0)) {
@@ -84,11 +85,44 @@ func main() {
 			reject(w, 403)
 			return
 		}
+		g.updates.touch()
 		g.messages(w, r)
 	}
 	server := http.Server{Addr: "127.0.0.1:19003", Handler: http.HandlerFunc(handler), ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second,
 		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool}, ErrorLog: log.New(io.Discard, "", 0)}
-	if server.ListenAndServeTLS("service.crt", "service.key") != nil {
+	cert, err := tls.LoadX509KeyPair("service.crt", "service.key")
+	if err != nil {
+		os.Exit(1)
+	}
+	server.TLSConfig.Certificates = []tls.Certificate{cert}
+	var listener net.Listener
+	if inherited {
+		file := os.NewFile(3, "listener")
+		listener, err = net.FileListener(file)
+		file.Close()
+	} else {
+		listener, err = net.Listen("tcp", server.Addr)
+	}
+	if err != nil {
+		os.Exit(1)
+	}
+	if pairHome == "@account" {
+		g.updates = &updates{dir: ".", current: readInstall("dist").Version, registry: npmRegistry, listener: listener.(*net.TCPListener), lock: lock}
+		if inherited {
+			if json.NewDecoder(os.Stdin).Decode(&g.keys) != nil {
+				os.Exit(1)
+			}
+			os.Stdout.Write([]byte{1})
+			var commit [1]byte
+			if n, _ := os.Stdin.Read(commit[:]); n != 1 || commit[0] != 1 {
+				os.Exit(1)
+			}
+			os.Stdin.Close()
+			os.Stdout.Close()
+			g.updates.current = readInstall("dist").Version
+		}
+	}
+	if server.ServeTLS(listener, "", "") != nil {
 		os.Exit(1)
 	}
 }
@@ -105,6 +139,15 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&a) != nil {
 		reject(w, 400)
 		return
+	}
+	if s.updates != nil {
+		switch a.Op {
+		case "catalog":
+			s.updates.touch()
+		case "latest", "upgrade":
+			s.updateControl(w, r, a)
+			return
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

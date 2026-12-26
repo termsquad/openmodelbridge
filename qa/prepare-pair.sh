@@ -15,7 +15,7 @@ done
 lab=$(mktemp -d /tmp/occ.XXXXXXXX)
 trap 'rm -rf -- "$lab"' EXIT
 mkdir -p "$lab/home/.local/bin" "$lab/admin" "$lab/project" "$lab/src"
-cp -R cli gateway plugin package.json package-lock.json tsconfig.json qa "$lab/src/"
+cp -R cli gateway plugin package.json package-lock.json tsconfig.json qa scripts "$lab/src/"
 cd "$lab/src"
 export HOME="$lab/home"
 # Start with a clean environment before invoking any package manager or CLI.

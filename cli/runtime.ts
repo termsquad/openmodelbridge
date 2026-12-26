@@ -28,7 +28,7 @@ export function control<T = Snapshot>(Op: string, extra: Settings = {}): Promise
         cert: readFileSync(dir + '/control.crt'),
         key: readFileSync(dir + '/control.key'),
         agent: false,
-        timeout: Op === 'speed' ? 250 : 18000,
+        timeout: Op === 'speed' ? 250 : Op === 'upgrade' ? 60000 : 18000,
       },
       (res) => {
         let text = ''

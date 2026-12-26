@@ -8,9 +8,9 @@
 
 ## Install the preview
 
-Use **0.1.0-experimental.1** on a fresh isolated account. Stop using experimental.0. Project settings could weaken its tool sandbox. An older installation must be retired safely before installing this preview. Repeating setup does not upgrade the launcher. Keep the matching archive for removal.
+Use **0.1.0-experimental.2** on a fresh isolated account. Stop using experimental.0. Project settings could weaken its tool sandbox. The first two previews predate the update protocol. Retire them safely using their matching archives. Repeating setup does not upgrade the launcher.
 
-The preview targets native Linux x64 and Claude Code 2.1.354. It requires Node.js 22.15+ on the 22.x line or Node.js 24+, npm, OpenSSL, socat and Bubblewrap with working unprivileged user and network namespaces. The archive includes the Go gateway and compiled CLI. Installation needs no compiler, administrator privileges or TermSquad account.
+The preview targets native Linux x64 and Claude Code 2.1.354. It requires Node.js 22.15+ on the 22.x line or Node.js 24+, npm, OpenSSL, socat, util-linux flock and Bubblewrap with working unprivileged user and network namespaces. The archive includes the Go gateway and compiled CLI. Installation needs no compiler, administrator privileges or TermSquad account.
 
 Use an unprivileged account with its real home at `/home/<user>`, swap disabled, no session bus or runtime directory variables, and no inherited provider credentials or overrides. The tested profile uses memory-only keys. Setup refuses incompatible environments. Do not disable host security controls to make a workstation eligible.
 
@@ -19,7 +19,7 @@ Use an unprivileged account with its real home at `/home/<user>`, swap disabled,
 Until publication, use the local archive in an empty directory outside your projects. Keep the archive for removal. Replace the sample path with its absolute path.
 
 ```sh
-npm_config_omit=optional npm_config_ignore_scripts=true npx --yes --package=/path/to/openccmodels-0.1.0-experimental.1.tgz openccmodels setup
+npm_config_omit=optional npm_config_ignore_scripts=true npx --yes --package=/path/to/openccmodels-0.1.0-experimental.2.tgz openccmodels setup
 ```
 
 Alternatively, install the preview locally to use the shorter commands. Keep this directory for removal.
@@ -27,7 +27,7 @@ Alternatively, install the preview locally to use the shorter commands. Keep thi
 ```sh
 mkdir -p ~/openccmodels-preview
 cd ~/openccmodels-preview
-npm install --omit=optional --ignore-scripts /path/to/openccmodels-0.1.0-experimental.1.tgz
+npm install --omit=optional --ignore-scripts /path/to/openccmodels-0.1.0-experimental.2.tgz
 npx openccmodels setup
 ```
 
@@ -89,6 +89,14 @@ The gateway divides the provider's [cumulative output count](https://platform.cl
 
 Cache and input/output counts come from [Claude Code's local status fields](https://code.claude.com/docs/en/statusline#context-window-fields) for the latest response. Input includes cache reads and writes. Missing or invalid counts hide the pair.
 
+## Updates
+
+After official npm publication, install with `npx openccmodels setup`. The gateway checks npm's stable `latest` version in the background every six hours during use. The status line adds `Update available: v0.2.0 · occ update` only for a newer stable release.
+
+Close Claude sessions with `/exit`. Run `occ update` in a separate terminal, review both versions and answer `y` to install. If the command is missing, use `npx openccmodels@latest update` from a clean directory. Both commands require an existing installation with the update protocol. Never run registry commands for an unpublished package name.
+
+The update replaces the runtime and preserves settings, history and connected providers. Normal system or gateway restarts still clear RAM-only credentials. See [updates and publishing](docs/updates.md) for compatibility limits, rollback and the disabled release workflow.
+
 ## Safe removal
 
 Close other sessions first. If you used the archive directly, repeat its setup command with `uninstall` in place of `setup`. For a local installation, run `npx openccmodels uninstall` from the preview installation directory.
@@ -114,6 +122,7 @@ The product has no TermSquad runtime dependency. The test harness is for isolate
 
 ```sh
 termsquad sandbox run --artifact export -- bash qa/run.sh package
+termsquad sandbox run --artifact export -- bash qa/run.sh update
 termsquad sandbox run --artifact export -- bash qa/run.sh
 termsquad sandbox run --artifact export -- bash qa/run.sh pair
 termsquad sandbox run --artifact export -- bash qa/run.sh launcher

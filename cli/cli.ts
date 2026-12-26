@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { type Speed, codes, names, parseCommand, render } from './config.js'
 import { control, dir, ensure, guard, json } from './runtime.js'
 import { line, setup, syncPicker } from './install.js'
+import { notice, update } from './update.js'
 async function main() {
   process.umask(0o077)
   const [, , op, args = ''] = process.argv
@@ -12,7 +13,7 @@ async function main() {
     return
   }
   if (!op || op === '--help' || op === '-h') {
-    console.log('OpenCCModels\n  npx openccmodels setup\n  occ\n  npx openccmodels uninstall')
+    console.log('OpenCCModels\n  npx openccmodels setup\n  occ\n  occ update\n  npx openccmodels@latest update\n  npx openccmodels uninstall')
     return
   }
   guard()
@@ -20,6 +21,8 @@ async function main() {
   switch (op) {
     case 'setup':
       return setup()
+    case 'update':
+      return update()
     case 'uninstall':
       if (existsSync(dir + '/install.json')) await (await import('./retire.js')).retire()
       return
@@ -31,7 +34,7 @@ async function main() {
       if (Session && Model && input.context_window?.total_output_tokens > 0) {
         speed = await control<Speed>('speed', { Session, Model }).catch(() => undefined)
       }
-      console.log(render(input, speed))
+      console.log(render(input, speed) + notice())
       return
     }
     case 'prepare':
@@ -125,7 +128,7 @@ async function main() {
       return
     }
     default:
-      throw Error('Use openccmodels setup or openccmodels uninstall.')
+      throw Error('Use openccmodels setup, update or uninstall.')
   }
 }
 main().catch((e) => {

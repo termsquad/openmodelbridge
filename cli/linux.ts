@@ -105,11 +105,12 @@ export function run(bin: string, ...args: string[]) {
 
 export function checkPlatform() {
   try {
+    if (accountBuild) run('/usr/bin/flock', '--version')
     run('bwrap', '--unshare-user', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--', '/usr/bin/true')
     run('socat', '-V')
     run('openssl', 'version')
   } catch {
-    throw Error('Activation blocked. Check Bubblewrap, unprivileged namespaces, socat and OpenSSL.')
+    throw Error('Activation blocked. Check flock, Bubblewrap, unprivileged namespaces, socat and OpenSSL.')
   }
   if (
     existsSync('/etc/claude-code') ||
@@ -324,5 +325,8 @@ export function removeLauncher() {
 export function execOriginal(original: string, args: string[]) {
   accessSync(original, constants.X_OK)
   if (!isAbsolute(original) || realpathSync(original) === entry) throw Error()
-  process.execve!(original, [original, ...args], process.env as Record<string, string>)
+  const argv = accountBuild
+    ? ['/usr/bin/flock', '-s', '-n', '-F', dir + '/sessions.lock', original, ...args]
+    : [original, ...args]
+  process.execve!(argv[0], argv, process.env as Record<string, string>)
 }

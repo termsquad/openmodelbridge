@@ -2,9 +2,10 @@
 import { checkPairShell, guard, selectProfile } from './platform.js'
 import { ensure } from './runtime.js'
 import { providerMenu } from './install.js'
+import { update } from './update.js'
 
 if (
-  process.argv.length !== 2 ||
+  (process.argv.length !== 2 && process.argv[2] !== 'update') ||
   !process.stdin.isTTY ||
   !process.stdout.isTTY ||
   !process.stderr.isTTY
@@ -16,7 +17,8 @@ try {
   guard()
   checkPairShell()
   selectProfile()
-  await providerMenu(await ensure())
+  if (process.argv[2] === 'update') await update()
+  else await providerMenu(await ensure())
 } catch {
   // Never print control responses, terminal input or arbitrary exception details.
   console.error('Could not finish provider setup. Check the gateway and provider access.')
