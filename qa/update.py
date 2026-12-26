@@ -27,12 +27,16 @@ def package(version, failure):
             if entry.name.endswith('/package.json'):
                 doc = json.loads(data)
                 doc['version'] = version
+                if entry.name == 'package/dist/package.json' and failure in ('pin-only','compatible-claude'):
+                    doc['claude'] = '2.1.355'
                 if failure == 'incompatible':
                     doc['protocol'] = '2'
                 if entry.name == 'package/package.json':
                     doc.pop('dependencies',None)  # No remote SDK resolution for the recovery fixture.
                     manifest = doc
                 data = json.dumps(doc).encode()
+            if failure == 'compatible-claude' and entry.name == 'package/dist/compatibility.js':
+                data = data.replace(b'2.1.354',b'2.1.355')
             if failure == 'rollback' and entry.name == 'package/dist/gateway':
                 data = b'broken gateway'
             if failure == 'post-swap' and entry.name == 'package/dist/cli.js':
@@ -235,5 +239,35 @@ assert 'Continue removal' in dialog(['npx','openccmodels','uninstall'],'Continue
 assert not control('status')['Frozen']
 assert history.read_bytes()==preserved[-2] and settings.read_bytes()==preserved[0]
 print('PASS: inference identity refused and interactive retirement still available')
+
+# Simulate a changed native banner without installing or supporting another real CLI.
+original.rename(saved)
+try:
+    original.write_text("""#!/bin/sh
+[ "$1" = --version ] || exit 1
+echo '2.1.355 (Claude Code)'
+""")
+    original.chmod(0o755)
+    assert run('claude','--version').returncode != 0
+    assert 'Launch remains blocked' in dialog(['occ','update'],'Launch remains blocked','')
+    for reason in ('ok','pin-only'):
+        offer('0.2.2',reason)
+        update('compatibility')
+        assert version_now()=='0.2.1' and run('claude','--continue').returncode != 0
+    preserved=[p.read_bytes() for p in tracked]
+    offer('0.2.2','compatible-claude')
+    update('Updated OpenCCModels to v0.2.2')
+    intact()
+    assert run('claude','--version').stdout.startswith('2.1.355 ')
+    control('refresh',Slot=1)
+    original.write_text("#!/bin/sh\necho '2.1.354 (Claude Code)'\n")
+    assert run('claude','--version').returncode != 0
+    offer('0.2.3')
+    os.chdir(original.parent/'standalone')
+    assert 'Updated OpenCCModels to v0.2.3' in dialog(recovery,'Install this update?', 'y')
+finally:
+    saved.replace(original)
+assert run('claude','--version').stdout.startswith('2.1.354 ')
+print('PASS: Claude version drift, mismatched manifest/runtime rejection and occ/npx recovery')
 server.shutdown()
 raise SystemExit(0)

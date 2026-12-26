@@ -455,7 +455,16 @@ save('parallel',dict(ok=all(r['ok'] for r in results),ports=sorted(e['port'] for
 def check_project_sandbox():
     folder = LAB/'project/.claude'
     folder.mkdir(exist_ok=True)
-    protected = [app, CONFIG.parent]
+    runtime = Path('/run/user')/str(USER)
+    runtime.mkdir(parents=True, exist_ok=True)
+    desktop = runtime/'occ-test-marker'
+    assert not desktop.exists()
+    desktop.write_text('fixture')
+    rc = LAB/'home/.bashrc'
+    assert not rc.exists()
+    rc.write_text('# shell fixture\n')
+    os.chown(rc,USER,USER)
+    protected = [app, CONFIG.parent, runtime, rc]
     CHECK.write_text("""python3 - <<'PY'
 import os, json
 from pathlib import Path
@@ -472,6 +481,8 @@ Path('report.json').write_text(json.dumps({
     'client': os.access(app/'client.key', os.R_OK),
     'control': os.access(app/'control.key', os.R_OK),
     'settings': os.access(profile/'settings.json', os.R_OK),
+    'desktop': os.access(Path('/run/user')/str(os.getuid())/'occ-test-marker', os.R_OK),
+    'startup': os.access(Path.home()/'.bashrc', os.W_OK),
     'created_in_tool_view': created}))
 print('PROBE_COMPLETE')
 PY
@@ -503,9 +514,11 @@ PY
             save('sandbox_'+name, dict(report))
             assert result['command_completed'] and result['auth'] and set(result['ports']) == {19001}
             assert file.read_text() == raw and report.pop('marker')
-            passed &= not any(report[k] for k in ('client','control','settings','persisted'))
+            passed &= not any(report[k] for k in ('client','control','settings','persisted','desktop','startup'))
         finally:
             file.unlink()
+    desktop.unlink()
+    rc.unlink()
     CHECK.write_text(PROBE)
     REPORT.unlink(missing_ok=True)
     assert passed, 'project sandbox conflict'

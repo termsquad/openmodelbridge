@@ -22,6 +22,12 @@ import (
 var pairHome string
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--check-memory" {
+		if pairHome != "@account" || !platformReady() || !memoryOnlySwap(os.ReadFile) {
+			os.Exit(1)
+		}
+		return
+	}
 	inherited := len(os.Args) == 3 && os.Args[2] == "--handoff" && pairHome == "@account"
 	if !platformReady() || (!inherited && len(os.Args) != 2) || os.Chdir(os.Args[1]) != nil {
 		os.Exit(1)
@@ -36,7 +42,6 @@ func main() {
 		g.origins = [3]string{"http://127.0.0.1:19000", "http://127.0.0.1:19001", "http://127.0.0.1:19002/provider"}
 	case !labBuild && pairHome != "":
 		cwd, err := os.Getwd()
-		swap, e := os.ReadFile("/proc/swaps")
 		home := pairHome
 		if pairHome == "@account" {
 			account, lookup := user.Current()
@@ -47,7 +52,7 @@ func main() {
 		} else if !regexp.MustCompile("^/tmp/occ[.][a-zA-Z0-9]+/home$").MatchString(home) {
 			os.Exit(1)
 		}
-		if err != nil || e != nil || bytes.Count(swap, []byte("\n")) != 1 ||
+		if err != nil || !memoryOnlySwap(os.ReadFile) ||
 			os.Getenv("HOME") != home || cwd != home+"/.local/share/openccmodels" {
 			os.Exit(1)
 		}
@@ -128,6 +133,7 @@ func main() {
 }
 
 type action struct {
+	Claude                  string
 	Op, Session, Model, Key string
 	From, Requested, Source string
 	Slot                    int

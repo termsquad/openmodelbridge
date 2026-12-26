@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { checkVersion } from '../dist/compatibility.js'
+import { checkVersion, detectVersion } from '../dist/compatibility.js'
 import { launchArgs } from '../dist/launcher.js'
 
 test('only the exact validated CLI banner is accepted', (t) => {
@@ -22,6 +22,12 @@ test('only the exact validated CLI banner is accepted', (t) => {
   }
   banner('2.1.354 (Claude Code)')
   checkVersion(executable)
+  banner('2.1.355 (Claude Code)')
+  assert.equal(detectVersion(executable), '2.1.355')
+  for (const bad of ['02.1.354', '2.1.0354', '2.1.355-beta', '2.1', '2.1.354\nother']) {
+    banner(bad + ' (Claude Code)')
+    assert.throws(() => detectVersion(executable), /Unsupported Claude Code/)
+  }
 })
 
 test('the command-line policy pins tool confinement without excluding project settings', () => {

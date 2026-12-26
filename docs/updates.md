@@ -13,6 +13,14 @@ Both commands check stable `latest` immediately. An equal or newer installed ver
 
 The first update-capable package is 0.1.0-experimental.2. The two older lab previews have no session locks or live credential handoff. They cannot be upgraded in place with these guarantees. Use their documented retirement procedure. Never delete an unresolved profile to force an upgrade.
 
+## Recovering after a Claude Code change
+
+Starting with experimental.3, both update commands can check for a release even when a recognized Claude Code version differs from the installed pin. The updater runs the recorded original executable with `--version` before the lookup and again after confirmation. It accepts only the expected three-number Claude Code banner. It sends this version to the local control endpoint. The registry never receives it.
+
+The gateway requires both the candidate metadata and the compiled launcher policy to match the detected version. Other compatibility checks still apply. The updater never edits Claude Code. Every subsequent launch, including a resume, independently requires the pinned version. If no compatible release exists, keep the profile intact and wait. A synthetic banner in the [recovery test](validation/compatibility/README.md) exercises the transition without certifying a second real Claude version.
+
+The experimental.2 gateway can only accept an update retaining its original Claude pin. Install a same-pin bridge before changing Claude if using that private preview. A newer npx client cannot bypass an older gateway's validation. There is no public bridge package yet.
+
 ## Detection and privacy
 
 The existing Go gateway checks the public npm dist-tag at `https://registry.npmjs.org/openccmodels/latest` on use. A six-hour timer continues while a launcher session holds a shared lock. After the last session closes, the timer stops at its next check. A later catalog or inference request checks the cache again. No additional service runs. The shared cache in `~/.local/share/openccmodels/updates.json` stores the check time, installed version and any newer stable version. Automatic failures also consume a six-hour interval. An explicit update request bypasses this interval.

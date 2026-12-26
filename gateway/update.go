@@ -149,7 +149,7 @@ func readInstall(dir string) installation {
 }
 
 // Stage only regular runtime files. Never unpack paths or run package scripts.
-func stage(dir string, pkg release, data []byte) error {
+func stage(dir string, pkg release, data []byte, claude string) error {
 	bad := errors.New("invalid or incompatible package")
 	hash := sha512.Sum512(data)
 	if pkg.Dist.Integrity != "sha512-"+base64.StdEncoding.EncodeToString(hash[:]) {
@@ -207,6 +207,13 @@ func stage(dir string, pkg release, data []byte) error {
 		return bad
 	}
 	expected.Version = pkg.Version
+	// Older control clients cannot authorize a change of the Claude pin.
+	if claude != "" {
+		if !regexp.MustCompile(`^(0|[1-9][0-9]*)([.](0|[1-9][0-9]*)){2}$`).MatchString(claude) {
+			return bad
+		}
+		expected.Claude = claude
+	}
 	if readInstall(next) != expected {
 		return bad
 	}
@@ -241,7 +248,7 @@ func (s *gateway) updateControl(w http.ResponseWriter, r *http.Request, a action
 		answer.Problem = "busy"
 	} else {
 		defer u.applying.Store(false)
-		answer.Problem = s.applyUpdate(r.Context(), a.Model)
+		answer.Problem = s.applyUpdate(r.Context(), a.Model, a.Claude)
 		if answer.Problem == "" {
 			// Flush the authenticated response before retiring the old server.
 			w.Header().Set("Content-Length", "2")
@@ -253,7 +260,7 @@ func (s *gateway) updateControl(w http.ResponseWriter, r *http.Request, a action
 	json.NewEncoder(w).Encode(answer)
 }
 
-func (s *gateway) applyUpdate(ctx context.Context, version string) string {
+func (s *gateway) applyUpdate(ctx context.Context, version, claude string) string {
 	u := s.updates
 	u.mu.Lock()
 	pkg := u.offer
@@ -277,7 +284,19 @@ func (s *gateway) applyUpdate(ctx context.Context, version string) string {
 		return "download"
 	}
 	defer os.RemoveAll("candidate")
-	if stage(u.dir, pkg, data) != nil {
+	if stage(u.dir, pkg, data, claude) != nil {
+		return "invalid"
+	}
+	// Check the launcher policy itself before transferring any RAM keys.
+	js, err := os.ReadFile("candidate/launch.js")
+	if err != nil {
+		return "invalid"
+	}
+	head, _, _ := strings.Cut(string(js), "\n")
+	node := strings.TrimPrefix(head, "#!")
+	const probe = `import { supported } from './candidate/compatibility.js'; process.stdout.write(supported)`
+	pin, err := exec.CommandContext(ctx, node, "--input-type=module", "--eval", probe).Output()
+	if err != nil || string(pin) != readInstall("candidate").Claude {
 		return "invalid"
 	}
 	lock, err = exclusive(u.dir)
@@ -290,7 +309,7 @@ func (s *gateway) applyUpdate(ctx context.Context, version string) string {
 	if s.active != 0 || s.Frozen {
 		return "busy"
 	}
-	if !u.handoff(ctx, s.keys, version) {
+	if !u.handoff(ctx, s.keys, version, node) {
 		return "rollback"
 	}
 	return ""
@@ -298,13 +317,7 @@ func (s *gateway) applyUpdate(ctx context.Context, version string) string {
 
 // The existing process owns the listener, lock and RAM keys until the new
 // executable validates its state and TLS configuration. No secret crosses HTTP.
-func (u *updates) handoff(ctx context.Context, keys [3]string, version string) bool {
-	js, err := os.ReadFile("candidate/launch.js")
-	if err != nil {
-		return false
-	}
-	node, _, _ := strings.Cut(string(js), "\n")
-	node = strings.TrimPrefix(node, "#!")
+func (u *updates) handoff(ctx context.Context, keys [3]string, version, node string) bool {
 	if exec.CommandContext(ctx, node, "candidate/cli.js", "--help").Run() != nil ||
 		exec.CommandContext(ctx, node, "--check", "candidate/occ.js").Run() != nil ||
 		exec.CommandContext(ctx, node, "--check", "candidate/launch.js").Run() != nil {

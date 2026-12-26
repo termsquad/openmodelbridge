@@ -39,7 +39,7 @@ export async function retire() {
     }
     if (answer !== 'yes') throw Error('No consent. Removal pending.')
     await control('grant', { Session: id })
-    const result = spawnSync(launcherPath, ['--resume', id, '--model', exact], { stdio: 'inherit' })
+    const result = spawnSync(launcherPath(), ['--resume', id, '--model', exact], { stdio: 'inherit' })
     const check = await control('revoke')
     const after = await getSessionMessages(id, { includeSystemMessages: true })
     const appended = after

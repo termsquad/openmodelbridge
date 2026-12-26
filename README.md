@@ -8,18 +8,18 @@
 
 ## Install the preview
 
-Use **0.1.0-experimental.2** on a fresh isolated account. Stop using experimental.0. Project settings could weaken its tool sandbox. The first two previews predate the update protocol. Retire them safely using their matching archives. Repeating setup does not upgrade the launcher.
+Use **0.1.0-experimental.3** on a fresh isolated account. Stop using experimental.0. Project settings could weaken its tool sandbox. The first two previews predate the update protocol. Retire them safely using their matching archives. Repeating setup does not upgrade the launcher.
 
 The preview targets native Linux x64 and Claude Code 2.1.354. It requires Node.js 22.15+ on the 22.x line or Node.js 24+, npm, OpenSSL, socat, util-linux flock and Bubblewrap with working unprivileged user and network namespaces. The archive includes the Go gateway and compiled CLI. Installation needs no compiler, administrator privileges or TermSquad account.
 
-Use an unprivileged account with its real home at `/home/<user>`, swap disabled, no session bus or runtime directory variables, and no inherited provider credentials or overrides. The tested profile uses memory-only keys. Setup refuses incompatible environments. Do not disable host security controls to make a workstation eligible.
+Use an unprivileged account with its real home at `/home/<user>` and no inherited provider credentials or overrides. External keys are memory-only. Swap must be disabled or limited to zram devices that explicitly report no backing device. Disk swap, mixed swap and unknown backing storage block activation. Standard desktop variables pointing to `/run/user/<uid>` and its `bus` socket are removed from OpenCCModels child processes. Custom addresses remain unsupported. Do not disable host security controls to make a workstation eligible.
 
-`~/.local/bin` must precede the original Claude Code directory on PATH. The names `claude` and `occ` there must be free. Setup stops if either is occupied, including when the original Claude Code installer uses that location. Do not move or replace a working binary for this test.
+Setup uses `~/.local/bin` if that directory comes before Claude Code on PATH and both command names are free. If Claude Code already occupies that location or another directory takes precedence, setup leaves the original in place and installs both links in `~/.local/share/openccmodels/bin`. It adds a marked PATH entry to the default Bash or Zsh startup file in your home directory. A conflicting `~/.local/bin/occ`, unsafe startup file or unsupported shell in this second mode stops setup. Uninstall removes only the managed block. A modified block requires review before removal.
 
 Until publication, use the local archive in an empty directory outside your projects. Keep the archive for removal. Replace the sample path with its absolute path.
 
 ```sh
-npm_config_omit=optional npm_config_ignore_scripts=true npx --yes --package=/path/to/openccmodels-0.1.0-experimental.2.tgz openccmodels setup
+npm_config_omit=optional npm_config_ignore_scripts=true npx --yes --package=/path/to/openccmodels-0.1.0-experimental.3.tgz openccmodels setup
 ```
 
 Alternatively, install the preview locally to use the shorter commands. Keep this directory for removal.
@@ -27,11 +27,11 @@ Alternatively, install the preview locally to use the shorter commands. Keep thi
 ```sh
 mkdir -p ~/openccmodels-preview
 cd ~/openccmodels-preview
-npm install --omit=optional --ignore-scripts /path/to/openccmodels-0.1.0-experimental.2.tgz
+npm install --omit=optional --ignore-scripts /path/to/openccmodels-0.1.0-experimental.3.tgz
 npx openccmodels setup
 ```
 
-Use the short commands only from the directory with the local installation while unpublished. Both paths need npm dependencies or a populated npm cache. Open a new terminal in your test project, verify that `command -v claude` resolves to `~/.local/bin/claude`, then run `claude`. The launcher replaces itself with the original executable. Setup installs removable links and a local marketplace plugin.
+Use the short commands only from the directory with the local installation while unpublished. Both paths need npm dependencies or a populated npm cache. Open a new terminal in your test project, verify that `command -v claude` resolves to the installed launcher in the directory chosen above, then run `claude`. Aliases, shell command caches and custom startup scripts can override PATH. The launcher replaces itself with the original executable. Setup installs removable links and a local marketplace plugin.
 
 OpenCCModels selects a dedicated Claude Code profile for its own processes. The default profile has its own history and login. Use Claude Code's official subscription sign-in in the new profile. No Anthropic API key is required. Never export the dedicated profile globally. In a synthetic test the original executable created an empty `~/.claude/daemon.json` object. Settings and history stayed intact.
 
@@ -43,7 +43,7 @@ If omitting a block would empty a message or change an unfinished tool turn, the
 
 ### Compatibility and isolation
 
-Setup and every launcher invocation check the original executable for Claude Code 2.1.354. A different version, a failed check or an unrecognized response blocks launch, including resume. Updates are left under Claude Code's control. After an update, wait for a compatible preview. Do not launch the separate profile directly. To support another version, revalidate the sandbox, routing, picker hooks, session lifecycle and package before changing the version in `cli/compatibility.ts`.
+Setup and every launcher invocation check the original executable for Claude Code 2.1.354. A different version, a failed check or an unrecognized response blocks launch, including resume. Updates are left under Claude Code's control. If Claude updates first, `occ update` can still look for a [compatible release](docs/updates.md). Launch remains blocked until the installed pin matches. The registry is simulated during preview testing. Do not launch the separate profile directly. To support another version, revalidate the sandbox, routing, picker hooks, session lifecycle and package before changing the version in `cli/compatibility.ts`.
 
 The launcher supplies the sandbox policy and tool deny rules through [command-line settings](https://code.claude.com/docs/en/sandbox-admin-config#limit-how-a-repository-can-loosen-bash-sandboxing). It preserves ordinary project and local settings and rejects caller-supplied inline sandbox overrides. Use trusted projects with no arbitrary hooks, host-capable plugins, MCP servers or bypass modes. This protects the tested tool paths only. A program running freely as the account owner can exercise that account's authority.
 
@@ -130,4 +130,4 @@ termsquad sandbox run --artifact export -- bash qa/run.sh profiles
 termsquad sandbox run --artifact export -- bash qa/run.sh retirement
 ```
 
-Read [the implementation report](docs/mvp.md) for reproduction details, scope, limitations and the evidence files. Original [feasibility reports](docs/validation/) and [experiment sources](experiments/) are preserved. [MIT license](LICENSE).
+See [Linux installation and recovery checks](docs/validation/compatibility/README.md). Read [the implementation report](docs/mvp.md) for reproduction details, scope, limitations and the evidence files. Original [feasibility reports](docs/validation/) and [experiment sources](experiments/) are preserved. [MIT license](LICENSE).

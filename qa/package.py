@@ -107,3 +107,56 @@ assert run('claude','--version').stdout.startswith('2.1.354 ')
 assert 'OpenCCModels removed.' in dialog([*npx,'uninstall'],'Continue removal','yes')
 assert stock.read_bytes() == before and not app.exists() and not launcher.is_symlink()
 print('PASS: standalone tarball through npx --package')
+
+# The native installer already owns ~/.local/bin/claude. Keep that link intact.
+os.environ.update(SHELL='/bin/bash', XDG_RUNTIME_DIR=f'/run/user/{os.getuid()}',
+                  DBUS_SESSION_BUS_ADDRESS=f'unix:path=/run/user/{os.getuid()}/bus')
+launcher.symlink_to(original)
+rc = home/'.bashrc'
+rc.write_bytes(b'# Keep my settings')
+rc.chmod(0o640)
+assert 'Unsupported desktop' in dialog(
+    ['env','DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/fixture',*npx,'setup'],'Unsupported desktop','')
+assert not app.exists()
+for i in range(2):
+    assert 'Ready.' in dialog([*npx,'setup'],'Provider number or name','')
+    assert launcher.readlink() == original
+    assert rc.read_bytes().count(b'openccmodels/bin') == 1
+    shell = run('/bin/bash','-c','source ~/.bashrc; command -v claude; command -v occ; claude --version')
+    assert shell.stdout.splitlines() == [str(app/'bin/claude'), str(app/'bin/occ'), '2.1.354 (Claude Code)'], shell
+    assert 'CheaperInference' in dialog([str(app/'bin/occ')],'Provider number or name','')
+    rules = json.loads(settings.read_text())['sandbox']['filesystem']
+    assert os.environ['XDG_RUNTIME_DIR'] in rules['denyRead']
+    assert str(rc) in rules['denyWrite']
+assert run(app/'dist/gateway','--check-memory').returncode == 0
+original.rename(saved)
+try:
+    original.write_text("""#!/bin/sh
+[ -z "${DBUS_SESSION_BUS_ADDRESS+x}${XDG_RUNTIME_DIR+x}" ] || exit 1
+echo '2.1.354 (Claude Code)'
+""")
+    original.chmod(0o755)
+    assert run(app/'bin/claude','--version').stdout.startswith('2.1.354 ')
+finally:
+    saved.replace(original)
+managed = rc.read_bytes()
+rc.write_bytes(managed.replace(b'# OpenCCModels PATH', b'# Changed'))
+assert 'Configuration changed' in dialog([*npx,'uninstall'],'Configuration changed','')
+assert (app/'bin/claude').exists() and launcher.readlink()==original
+rc.write_bytes(managed)
+with rc.open('ab') as out: out.write(b'\n# Added later\n')
+assert 'OpenCCModels removed.' in dialog([*npx,'uninstall'],'Continue removal','yes')
+assert rc.read_bytes()==b'# Keep my settings\n# Added later\n' and rc.stat().st_mode & 0o777==0o640
+assert launcher.readlink()==original and stock.read_bytes()==before and not app.exists()
+print('PASS: native install path, desktop environment, fresh shell, repeated setup and reversible PATH')
+os.environ['SHELL']='/bin/zsh'
+zsh = home/'.zshrc'
+zsh.symlink_to(rc)
+assert 'Existing shell configuration' in dialog([*npx,'setup'],'Existing shell configuration','')
+assert not app.exists() and zsh.is_symlink()
+zsh.unlink()
+assert 'Ready.' in dialog([*npx,'setup'],'Provider number or name','')
+assert b'openccmodels/bin' in zsh.read_bytes()
+assert 'OpenCCModels removed.' in dialog([*npx,'uninstall'],'Continue removal','yes')
+assert not zsh.exists() and launcher.readlink()==original
+print('PASS: unsafe startup file refused and installer-created Zsh file removed')

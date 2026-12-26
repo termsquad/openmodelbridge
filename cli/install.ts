@@ -31,6 +31,7 @@ import {
   selectProfile,
   profile,
   originalCLI,
+  launcherPath,
   installLauncher,
   removeLauncher,
   checkLauncher,
@@ -113,7 +114,7 @@ export function line(enabled: boolean) {
   write(meta, { ...m, installed: { ...m.installed, statusLine }, line: enabled })
 }
 
-function installPlugin() {
+function installPlugin(original: string) {
   const base = dir + '/market'
   mkdirSync(base + '/.claude-plugin', { recursive: true })
   cpSync(root + 'plugin', base + '/plugin', { recursive: true })
@@ -133,11 +134,11 @@ function installPlugin() {
     owner: { name: 'TermSquad' },
     plugins: [{ name: 'openccmodels', source: './plugin', description: 'Local providers' }],
   })
-  run('claude', 'plugin', 'marketplace', 'add', base)
+  run(original, 'plugin', 'marketplace', 'add', base)
   try {
-    run('claude', 'plugin', 'install', 'openccmodels@' + market, '--scope', 'user')
+    run(original, 'plugin', 'install', 'openccmodels@' + market, '--scope', 'user')
   } catch (e) {
-    run('claude', 'plugin', 'marketplace', 'remove', market)
+    run(original, 'plugin', 'marketplace', 'remove', market)
     throw e
   }
 }
@@ -161,7 +162,7 @@ export async function setup() {
   const version = json(root + 'package.json').version
   if (!firstInstall && json(dir + '/package.json').version !== version)
     throw Error('Existing preview differs. Use its matching uninstall command before reinstalling.')
-  const original = originalCLI(firstInstall ? undefined : json(meta).original)
+  const { original, file } = originalCLI(firstInstall ? undefined : json(meta).original)
   checkPlatform()
   selectProfile(firstInstall)
   checkVersion(original)
@@ -214,7 +215,7 @@ export async function setup() {
           dir + '/' + name + '.crt',
         )
       write(dir + '/state.json', { Sessions: {} })
-      installPlugin()
+      installPlugin(original)
       plugin = true
       const base = json(settings)
       const installed = merge(base, own)
@@ -236,9 +237,10 @@ export async function setup() {
       pid = (await ensure()).PID
       write(settings, installed)
       if (statusConsent) line(true)
-      installLauncher()
+      installLauncher(file)
       launched = true
-      checkVersion('claude')
+      checkVersion(launcherPath())
+      if (file) console.log('Added OpenCCModels to PATH in ' + file + '. Open a new terminal before using claude.')
     } catch (e) {
       if (launched) removeLauncher()
       if (pid || serviceCreated) stopGateway(serviceCreated, pid)

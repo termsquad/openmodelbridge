@@ -3,11 +3,13 @@ import {
   constants,
   chmodSync,
   readlinkSync,
+  renameSync,
   symlinkSync,
   realpathSync,
   lstatSync,
 } from 'node:fs'
 import { join, isAbsolute } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { existsSync, readFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { accountBuild } from './target.js'
 import { homedir, networkInterfaces, userInfo } from 'node:os'
@@ -45,20 +47,32 @@ export function cleanPair(path: string, bound: string, env: NodeJS.ProcessEnv, s
   )
 }
 
-export function checkPairShell() {
-  if (
-    privatePair &&
-    !cleanPair(
-      home,
-      pairHome,
-      process.env,
-      readFileSync('/proc/swaps', 'utf8').trim().split('\n').length > 1,
-    )
-  )
-    throw Error('Activation blocked. Use the dedicated profile with no inherited provider settings or active swap.')
+function unsafeSwap() {
+  const rows = readFileSync('/proc/swaps', 'utf8').trim().split('\n')
+  if (rows.length === 1 && rows[0].trim().split(/\s+/).join(' ') === 'Filename Type Size Used Priority')
+    return false
+  if (!accountBuild) return true
+  const gateway = fileURLToPath(new URL('./gateway', import.meta.url))
+  return spawnSync(gateway, ['--check-memory'], { stdio: 'ignore', timeout: 3000 }).status !== 0
 }
 
+export function checkPairShell() {
+  if (privatePair && !cleanPair(home, pairHome, process.env, unsafeSwap()))
+    throw Error('Activation blocked. Use the dedicated profile, no inherited provider settings and no disk-backed or unverified swap.')
+}
+
+const runtime = '/run/user/' + process.getuid?.()
 export function guard() {
+  // Standard desktop sessions may start setup. Neither the gateway nor Claude
+  // needs the desktop bus. Leave the invoking shell's environment untouched.
+  if (accountBuild) {
+    const { XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS } = process.env
+    if ((XDG_RUNTIME_DIR && XDG_RUNTIME_DIR !== runtime) ||
+        (DBUS_SESSION_BUS_ADDRESS && DBUS_SESSION_BUS_ADDRESS !== 'unix:path=' + runtime + '/bus'))
+      throw Error('Activation blocked. Unsupported desktop session address.')
+    delete process.env.DBUS_SESSION_BUS_ADDRESS
+    delete process.env.XDG_RUNTIME_DIR
+  }
   if (
     (!lab && !privatePair) ||
     (privatePair && (lab || realpathSync(home) !== home)) ||
@@ -127,8 +141,7 @@ export function useKeyring() {
     existsSync('/usr/bin/secret-tool') &&
     !!process.env.DBUS_SESSION_BUS_ADDRESS
   if (!Keyring) {
-    if (readFileSync('/proc/swaps', 'utf8').trim().split('\n').length > 1)
-      throw Error('Memory-only mode requires swap disabled in this build.')
+    if (unsafeSwap()) throw Error('Memory-only mode requires no swap or verified RAM-only zram.')
     console.log('Memory only. Enter credentials again after every gateway restart.')
   }
 
@@ -141,8 +154,10 @@ export function profile(before: Settings) {
     home + '/.claude',
     home + '/.local/share/keyrings',
     home + '/.config/systemd/user',
+    runtime,
   ]
-  const locked = [...identity, launcherPath, occ, home + '/.claude.json', '.claude']
+  const protectedFiles = [bin + '/claude', bin + '/occ', home + '/.claude.json', home + '/.bashrc', home + '/.zshrc']
+  const locked = [...identity, ...protectedFiles, '.claude', home + '/.local/share/claude']
   if (privatePair) {
     locked.push(home + '/.local/bin', home + '/.npm')
     if (!accountBuild) {
@@ -169,8 +184,7 @@ export function profile(before: Settings) {
         'Read(/' + home + '/.claude.json)',
         ...locked.map((p) => 'Edit(/' + p + '/**)'),
         'Edit(**/.claude/**)',
-        'Edit(/' + launcherPath + ')',
-        'Edit(/' + occ + ')',
+        ...protectedFiles.map((p) => 'Edit(/' + p + ')'),
       ],
     },
     sandbox: {
@@ -249,27 +263,72 @@ export function stopGateway(managed: boolean, pid: number) {
 }
 
 const bin = home + '/.local/bin'
-export const launcherPath = bin + '/claude'
 const entry = dir + '/dist/launch.js'
-const occ = bin + '/occ'
 const menu = dir + '/dist/occ.js'
+const shellFile = dir + '/shell.json'
+const block = '\n# OpenCCModels PATH\nexport PATH="$HOME/.local/share/openccmodels/bin:$PATH"\n'
+
+function commandDir() {
+  return existsSync(shellFile) ? dir + '/bin' : bin
+}
+export function launcherPath() {
+  return commandDir() + '/claude'
+}
+
+function shellPath(file: string) {
+  if (file !== home + '/.bashrc' && file !== home + '/.zshrc')
+    throw Error('Unsupported platform. Use Bash or Zsh with the default startup file.')
+  const stat = lstatSync(file, { throwIfNoEntry: false })
+  if (stat && (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid!() || stat.mode & 0o022))
+    throw Error('Existing shell configuration cannot be edited safely.')
+  return stat
+}
+
+// Replace only the exact block we own. Preserve other edits and file mode.
+function editPath(file: string, operation: 'add' | 'check' | 'remove', created = false) {
+  const stat = shellPath(file)
+  const current = stat ? readFileSync(file, 'utf8') : ''
+  if (current.includes('\uFFFD') || current.includes('\0')) throw Error('Existing shell file is not UTF-8.')
+  if (operation === 'add') {
+    if (current.includes('# OpenCCModels PATH')) throw Error('Existing OpenCCModels PATH entry.')
+    writeFileSync(shellFile, JSON.stringify({ file, created: !stat }), { flag: 'wx', mode: 0o600 })
+  } else {
+    if (current.split(block).length !== 2) throw Error('Configuration changed. Check the OpenCCModels PATH entry.')
+    if (operation === 'check') return
+  }
+  const next = operation === 'add' ? current + block : current.replace(block, '')
+  if (created && !next) return rmSync(file)
+  const tmp = file + '.openccmodels-' + process.pid
+  writeFileSync(tmp, next, { flag: 'wx', mode: 0o600 })
+  try {
+    if (stat) chmodSync(tmp, stat.mode & 0o777)
+    renameSync(tmp, file)
+  } finally {
+    rmSync(tmp, { force: true })
+  }
+}
 
 export function originalCLI(installed?: string) {
   if (typeof process.execve !== 'function')
     throw Error('Unsupported platform. Node with execve is required.')
   if (accountBuild && !/^[a-zA-Z0-9_./+-]+$/.test(node))
     throw Error('Unsupported platform. Node needs a simple absolute path for Claude hooks.')
-  if (!installed && lstatSync(occ, { throwIfNoEntry: false }))
+  if (installed) {
+    checkLauncher()
+    if (!isAbsolute(installed) || realpathSync(installed) === entry) throw Error()
+    return { original: installed }
+  }
+  if (lstatSync(bin + '/occ', { throwIfNoEntry: false }))
     throw Error('Existing occ in ~/.local/bin. Setup stopped.')
-  let found = false
+  let free = false
   for (const path of (process.env.PATH ?? '').split(':')) {
     const candidate = join(path, 'claude')
-    if (candidate === launcherPath) {
-      if (installed) checkLauncher()
-      else if (lstatSync(launcherPath, { throwIfNoEntry: false }))
-        throw Error('Existing claude in ~/.local/bin. Setup stopped.')
-      found = true
-      continue
+    if (candidate === bin + '/claude') {
+      if (!lstatSync(candidate, { throwIfNoEntry: false })) {
+        free = true
+        continue
+      }
+      if (!accountBuild) throw Error('Existing claude in ~/.local/bin. Setup stopped.')
     }
     if (!existsSync(candidate)) continue
     try {
@@ -277,50 +336,50 @@ export function originalCLI(installed?: string) {
     } catch {
       continue
     }
-    if (
-      !isAbsolute(path) ||
-      !found ||
-      (installed && installed !== candidate) ||
-      realpathSync(candidate) === entry
-    )
-      break
-    return candidate
+    if (!isAbsolute(path) || realpathSync(candidate) === entry) break
+    if (free) return { original: candidate }
+    if (!accountBuild) break
+    const shell = process.env.SHELL || userInfo().shell
+    const file = shell?.endsWith('/bash') ? home + '/.bashrc'
+      : shell?.endsWith('/zsh') && !process.env.ZDOTDIR ? home + '/.zshrc' : ''
+    shellPath(file)
+    return { original: candidate, file }
   }
-  throw Error(
-    'Unsupported platform. Put an unused ~/.local/bin before the original Claude Code on PATH.',
-  )
+  throw Error('Unsupported platform. Install Claude Code and put its executable on PATH.')
 }
 
-export function installLauncher() {
-  mkdirSync(bin, { recursive: true, mode: 0o700 })
-  if (
-    realpathSync(bin) !== bin ||
-    lstatSync(bin).uid !== process.getuid!() ||
-    lstatSync(bin).mode & 0o022
-  )
-    throw Error()
+export function installLauncher(file?: string) {
+  const target = file ? dir + '/bin' : bin
+  mkdirSync(target, { recursive: true, mode: 0o700 })
+  if (realpathSync(target) !== target || lstatSync(target).uid !== process.getuid!() ||
+      lstatSync(target).mode & 0o022) throw Error()
   for (const script of [entry, menu]) {
     const js = readFileSync(script, 'utf8').replace('#!/usr/bin/env node', '#!' + node)
     writeFileSync(script, js)
     chmodSync(script, 0o700)
   }
-  symlinkSync(entry, launcherPath)
+  symlinkSync(entry, target + '/claude')
   try {
-    symlinkSync(menu, occ)
+    symlinkSync(menu, target + '/occ')
+    if (file) editPath(file, 'add')
   } catch (error) {
-    removeLauncher()
+    rmSync(target + '/claude')
     throw error
   }
 }
 export function checkLauncher() {
-  if (readlinkSync(launcherPath) !== entry)
+  if (readlinkSync(launcherPath()) !== entry || readlinkSync(commandDir() + '/occ') !== menu)
     throw Error('Configuration changed. Launcher replacement detected.')
+  if (existsSync(shellFile)) editPath(JSON.parse(readFileSync(shellFile, 'utf8')).file, 'check')
 }
 export function removeLauncher() {
   checkLauncher()
-  if (lstatSync(occ, { throwIfNoEntry: false })?.isSymbolicLink() && readlinkSync(occ) === menu)
-    rmSync(occ)
-  rmSync(launcherPath)
+  if (existsSync(shellFile)) {
+    const { file, created } = JSON.parse(readFileSync(shellFile, 'utf8'))
+    editPath(file, 'remove', created)
+  }
+  rmSync(commandDir() + '/occ')
+  rmSync(launcherPath())
 }
 export function execOriginal(original: string, args: string[]) {
   accessSync(original, constants.X_OK)

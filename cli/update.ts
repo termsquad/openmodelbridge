@@ -1,5 +1,5 @@
 import { ask } from './install.js'
-import { checkVersion } from './compatibility.js'
+import { detectVersion } from './compatibility.js'
 import { checkLauncher, checkPairShell, dir } from './platform.js'
 import { control, ensure, json } from './runtime.js'
 import { accountBuild } from './target.js'
@@ -37,26 +37,40 @@ export async function update() {
   }
   checkPairShell()
   checkLauncher()
-  checkVersion(json(dir + '/install.json').original)
-  if (json(dir + '/package.json').protocol !== '1') {
+  const installed = json(dir + '/package.json')
+  if (installed.protocol !== '1') {
     console.error('This preview predates safe updates. Use its documented removal procedure.')
     process.exitCode = 1
     return
   }
+  const original = json(dir + '/install.json').original
+  const Claude = detectVersion(original)
+  const blocked = installed.claude !== Claude
+  if (blocked) console.log('Claude Code ' + Claude + ' requires a compatible update.')
   try {
     await ensure()
     const { Current, Latest, Problem } = await control<Offer>('latest')
     if (Problem) throw Error(Problem)
     if (!Latest) {
+      if (blocked) {
+        console.error('No newer stable release. Launch remains blocked.')
+        process.exitCode = 1
+        return
+      }
       console.log('OpenCCModels v' + Current + ' is up to date.')
       return
     }
     console.log('OpenCCModels v' + Current + ' → v' + Latest)
     if ((await ask('Install this update? [y/N] ')).toLowerCase() !== 'y') return
-    const result = await control<Offer>('upgrade', { Model: Latest })
+    if (detectVersion(original) !== Claude) throw Error('changed')
+    const result = await control<Offer>('upgrade', { Model: Latest, Claude })
     if (result.Problem) throw Error(result.Problem)
     if (json(dir + '/package.json').version !== Latest) throw Error()
     console.log('Updated OpenCCModels to v' + Latest + '.')
+    if (json(dir + '/package.json').claude !== detectVersion(original)) {
+      console.error('Launch remains blocked until a compatible release is available.')
+      process.exitCode = 1
+    }
   } catch (e) {
     const reason = e instanceof Error ? problems[e.message] : undefined
     console.error(reason || 'Update could not be confirmed. Run occ update to check the installed version.')
