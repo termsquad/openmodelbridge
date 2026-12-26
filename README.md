@@ -8,7 +8,7 @@
 
 ## Install the preview
 
-Use **0.1.0-experimental.8** on a fresh isolated account. Repeating setup does not upgrade the launcher.
+Use **0.1.0-experimental.9** on a fresh isolated account. Repeating setup does not upgrade the launcher. Earlier private builds use an incompatible gateway handoff. Remove them with their original archive before installing this preview.
 
 If you tested the previous name, use that preview's original local package to uninstall it first. Setup stops if it finds an existing preview installation. OpenModelBridge keeps its own profile in `~/.local/share/openmodelbridge-claude`. It leaves earlier profiles, credentials and history in place. Sign in through Claude Code and use `omb` to connect providers in the new profile. Historical validation reports retain the names used during testing.
 
@@ -21,7 +21,7 @@ Setup uses `~/.local/bin` if that directory comes before Claude Code on PATH and
 Until publication, use the local archive in an empty directory outside your projects. Keep the archive for removal. Replace the sample path with its absolute path.
 
 ```sh
-npm_config_omit=optional npm_config_ignore_scripts=true npx --yes --package=/path/to/openmodelbridge-0.1.0-experimental.8.tgz openmodelbridge setup
+npm_config_omit=optional npm_config_ignore_scripts=true npx --yes --package=/path/to/openmodelbridge-0.1.0-experimental.9.tgz openmodelbridge setup
 ```
 
 Alternatively, install the preview locally to use the shorter commands. Keep this directory for removal.
@@ -29,7 +29,7 @@ Alternatively, install the preview locally to use the shorter commands. Keep thi
 ```sh
 mkdir -p ~/openmodelbridge-preview
 cd ~/openmodelbridge-preview
-npm install --omit=optional --ignore-scripts /path/to/openmodelbridge-0.1.0-experimental.8.tgz
+npm install --omit=optional --ignore-scripts /path/to/openmodelbridge-0.1.0-experimental.9.tgz
 npx openmodelbridge setup
 ```
 
@@ -63,6 +63,10 @@ Setup and every launcher invocation check the original executable for Claude Cod
 The launcher supplies the sandbox policy and tool deny rules through [command-line settings](https://code.claude.com/docs/en/sandbox-admin-config#limit-how-a-repository-can-loosen-bash-sandboxing). It preserves ordinary project and local settings and rejects caller-supplied inline sandbox overrides. Use trusted projects with no arbitrary hooks, host-capable plugins, MCP servers or bypass modes. This protects the tested tool paths only. A program running freely as the account owner can exercise that account's authority.
 
 ### Connect a provider
+
+The hidden prompt runs in a short-lived instance of the Go binary with core dumps disabled. It sends the key directly to the gateway over the authenticated local connection. The Node CLI receives the result and provider status. Only enter the key after the hidden prompt appears.
+
+If you disconnect the active provider or it retires the selected model, use `/model` to explicitly choose an available destination. The gateway retains the previous model ID for that switch. It cannot route to a removed model. The new provider may receive prior context.
 
 Setup opens the provider menu. You can press Enter to skip it. To add another provider or update a key later, run **`omb`** in a private terminal. No arguments are needed.
 
@@ -126,6 +130,8 @@ One confirmation updates the gateway, CLI, plugin and its hook modules together.
 ## Safe removal
 
 Close other sessions first. If you used the archive directly, repeat its setup command with `uninstall` in place of `setup`. For a local installation, run `npx openmodelbridge uninstall` from the preview installation directory.
+
+Close idle launcher sessions and any open `omb` provider menus too. If removal is interrupted, rerun the same uninstall command from the original archive or local package. Before cleanup begins, the command reviews outstanding sessions again. After approval and credential removal it resumes cleanup, even if a launcher link is already gone.
 
 The gateway freezes routing during the review. Choose `pending` to leave the freeze in place or `cancel` to resume normal service. For each affected conversation, explicitly consent before continuing with Claude. The next message is yours to write. A switch may share prior context with Anthropic and incur charges. Deferred, unreadable or uncertain sessions can prevent removal. Never remove the routing settings by hand to bypass a pending migration. Only after successful removal of a local installation, run `npm uninstall openmodelbridge` in the same directory to remove the local package.
 

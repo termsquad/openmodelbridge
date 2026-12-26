@@ -220,7 +220,7 @@ func (s *gateway) messages(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	slot, model := s.route(id)
-	_, known := s.binding(session)
+	binding, known := s.binding(session)
 	allowed := known && slot >= 0 && !(count && (slot == commandCode || slot == fireworks)) && (!s.Frozen || (slot == 0 && s.grant == session && id == "claude-sonnet-4-6"))
 	key := ""
 	if allowed && slot > 0 {
@@ -228,7 +228,12 @@ func (s *gateway) messages(w http.ResponseWriter, r *http.Request) {
 		allowed = key != ""
 	}
 	if allowed && !s.Frozen {
-		allowed = s.admit(session, id, slot)
+		if count {
+			previous, _ := s.route(binding.Model)
+			allowed = previous == slot
+		} else {
+			allowed = s.admit(session, id, slot)
+		}
 	}
 	if !allowed {
 		s.mu.Unlock()
@@ -239,7 +244,7 @@ func (s *gateway) messages(w http.ResponseWriter, r *http.Request) {
 	if migrating {
 		s.grant = ""
 	}
-	mixed := slot == 0 && !s.Sessions[session].NativeOnly
+	mixed := slot == 0 && !binding.NativeOnly
 	revision := s.Sessions[session].Revision
 	s.active++
 	s.mu.Unlock()
@@ -319,9 +324,8 @@ func (s *gateway) messages(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", typ)
 	buf := make([]byte, 8192)
-	var tail []byte
-	var meter streamMeter
-	measure := !count && !migrating && typ == "text/event-stream"
+	meter := streamMeter{migration: migrating}
+	measure := !count && typ == "text/event-stream"
 	for {
 		n, err := res.Body.Read(buf)
 		if n > 0 {
@@ -333,12 +337,6 @@ func (s *gateway) messages(w http.ResponseWriter, r *http.Request) {
 			if measure {
 				meter.read(buf[:n], now)
 			}
-			if migrating {
-				tail = append(tail, buf[:n]...)
-				if len(tail) > 1024 {
-					tail = tail[len(tail)-1024:]
-				}
-			}
 		}
 		if err == io.EOF {
 			break
@@ -347,10 +345,10 @@ func (s *gateway) messages(w http.ResponseWriter, r *http.Request) {
 			panic(http.ErrAbortHandler)
 		}
 	}
-	if measure && r.Context().Err() == nil {
+	if measure && !migrating && r.Context().Err() == nil {
 		sample = meter.result()
 	}
-	if migrating && bytes.Contains(tail, []byte("\nevent: message_stop\n")) {
+	if migrating && meter.stopped && !meter.invalid && r.Context().Err() == nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.Frozen {

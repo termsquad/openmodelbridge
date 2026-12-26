@@ -13,9 +13,10 @@ type speed struct {
 }
 
 // Observe the Messages SSE envelope after forwarding each chunk.
-// Only an incomplete line is buffered, never the full response.
+// Buffer at most one bounded event, never the full response.
 type streamMeter struct {
-	partial                 []byte
+	partial, data           []byte
+	cr, migration, began    bool
 	event                   string
 	start, first, last, end time.Time
 	tokens                  int
@@ -23,63 +24,98 @@ type streamMeter struct {
 }
 
 func (m *streamMeter) read(chunk []byte, now time.Time) {
+	limit := 8192
+	if m.migration {
+		limit = 1 << 20
+	}
 	for len(chunk) > 0 && !m.invalid {
-		line, rest, complete := bytes.Cut(chunk, []byte("\n"))
-		if len(m.partial)+len(line) > 8192 {
+		if m.cr {
+			m.cr = false
+			if chunk[0] == '\n' {
+				chunk = chunk[1:]
+				continue
+			}
+		}
+		n := bytes.IndexAny(chunk, "\r\n")
+		if n < 0 {
+			n = len(chunk)
+		}
+		if len(m.partial)+n+len(m.data) > limit {
 			m.invalid = true
 			return
 		}
-		if len(m.partial) > 0 || !complete {
-			m.partial = append(m.partial, line...)
-			if !complete {
-				return
-			}
-			line = m.partial
-			m.partial = nil
+		m.partial = append(m.partial, chunk[:n]...)
+		if n == len(chunk) {
+			return
 		}
-		chunk = rest
-		line = bytes.TrimSuffix(line, []byte("\r"))
+		m.cr = chunk[n] == '\r'
+		chunk = chunk[n+1:]
+		line := m.partial
+		m.partial = m.partial[:0]
+		if !m.began {
+			m.began = true
+			line = bytes.TrimPrefix(line, []byte("\xef\xbb\xbf"))
+		}
 		if len(line) == 0 {
+			if len(m.data) > 0 {
+				m.dispatch(m.data, now)
+			}
 			m.event = ""
-			continue
+			m.data = m.data[:0]
+		} else if name, ok := bytes.CutPrefix(line, []byte("event:")); ok {
+			m.event = string(bytes.TrimPrefix(name, []byte(" ")))
+		} else if data, ok := bytes.CutPrefix(line, []byte("data:")); ok {
+			m.data = append(m.data, bytes.TrimPrefix(data, []byte(" "))...)
+			m.data = append(m.data, '\n')
 		}
-		if name, ok := bytes.CutPrefix(line, []byte("event:")); ok {
-			m.event = string(bytes.TrimSpace(name))
-			continue
-		}
-		data, ok := bytes.CutPrefix(line, []byte("data:"))
-		if !ok {
-			continue
-		}
-		switch m.event {
-		case "message_start":
-			if !m.start.IsZero() {
-				m.invalid = true
-				return
-			}
-			m.start = now
-		case "content_block_delta":
-			if m.first.IsZero() {
-				m.first = now
-			}
-			m.last = now
-		case "message_delta":
-			var v struct {
-				Usage struct {
-					Output int `json:"output_tokens"`
-				}
-			}
-			if json.Unmarshal(data, &v) != nil || v.Usage.Output <= 0 {
-				m.invalid = true
-				return
-			}
-			m.tokens = v.Usage.Output
-			m.end = now
-		case "message_stop":
-			m.stopped = true
-		case "error":
+	}
+}
+
+func (m *streamMeter) dispatch(data []byte, now time.Time) {
+	if m.migration || m.event == "" {
+		var event struct{ Type string }
+		if json.Unmarshal(data, &event) != nil || event.Type == "" || (m.event != "" && event.Type != m.event) {
 			m.invalid = true
+			return
 		}
+		m.event = event.Type
+		if m.migration {
+			if m.event == "ping" {
+				return
+			}
+			m.invalid = m.event == "error"
+			m.stopped = m.event == "message_stop"
+			return
+		}
+	}
+	switch m.event {
+	case "message_start":
+		if !m.start.IsZero() {
+			m.invalid = true
+			return
+		}
+		m.start = now
+	case "content_block_delta":
+		if m.first.IsZero() {
+			m.first = now
+		}
+		m.last = now
+	case "message_delta":
+		var v struct {
+			Usage struct {
+				Output int `json:"output_tokens"`
+			}
+		}
+		if json.Unmarshal(data, &v) != nil || v.Usage.Output <= 0 {
+			m.invalid = true
+			return
+		}
+		m.tokens = v.Usage.Output
+		m.end = now
+	case "message_stop":
+		m.stopped = true
+	case "error":
+		m.invalid = true
 	}
 }
 

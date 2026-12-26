@@ -39,14 +39,50 @@ type updateNotice struct {
 	Checked         int64
 	Current, Latest string
 }
+
+// Pause accepts without closing the socket or the authenticated upgrade
+// connection. No two gateways may admit work on the same state file.
+type gatedListener struct {
+	*net.TCPListener
+	gate sync.RWMutex
+}
+
+func (l *gatedListener) Accept() (net.Conn, error) {
+	for {
+		l.gate.RLock()
+		c, err := l.TCPListener.Accept()
+		l.gate.RUnlock()
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			return c, err
+		}
+	}
+}
+
+func (l *gatedListener) pause() bool {
+	if l.SetDeadline(time.Now()) != nil {
+		return false
+	}
+	l.gate.Lock()
+	if l.SetDeadline(time.Time{}) != nil {
+		l.gate.Unlock()
+		return false
+	}
+	return true
+}
+
+type health struct {
+	PID     int
+	Version string
+}
+
 type updates struct {
-	listener               *net.TCPListener
-	lock                   *os.File
-	dir, registry, current string
-	mu                     sync.Mutex
-	offer                  release
-	timer                  *time.Timer
-	checking, applying     atomic.Bool
+	listener                    *gatedListener
+	lock                        *os.File
+	dir, registry, current      string
+	mu                          sync.Mutex
+	offer                       release
+	timer                       *time.Timer
+	checking, applying, standby atomic.Bool
 }
 
 func newer(current, latest string) bool {
@@ -284,7 +320,13 @@ func (s *gateway) applyUpdate(ctx context.Context, version, claude string) strin
 	if err != nil {
 		return "busy"
 	}
+	s.mu.Lock()
+	frozen := s.Frozen
+	s.mu.Unlock()
 	lock.Close()
+	if frozen {
+		return "busy"
+	}
 	url := u.registry + "/openmodelbridge/-/openmodelbridge-" + version + ".tgz"
 	if pkg.Dist.Tarball != url {
 		return "invalid"
@@ -310,6 +352,9 @@ func (s *gateway) applyUpdate(ctx context.Context, version, claude string) strin
 		import { readFileSync } from 'node:fs'
 		import { resolve } from 'node:path'
 		import { supported } from './candidate/compatibility.js'
+		import './candidate/launch.js'
+		import './candidate/omb.js'
+		import './candidate/retire.js'
 		import { preparePlugin } from './dist/plugin.js'
 		preparePlugin(resolve('candidate'), JSON.parse(readFileSync('install.json')).original)
 		process.stdout.write(supported)`
@@ -323,34 +368,52 @@ func (s *gateway) applyUpdate(ctx context.Context, version, claude string) strin
 	}
 	defer lock.Close()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.active != 0 || s.Frozen {
+		s.mu.Unlock()
 		return "busy"
 	}
 	if !u.handoff(ctx, s.keys, version, node) {
+		s.mu.Unlock()
 		return "rollback"
 	}
+	// Keep queued requests on existing connections fenced until updateControl
+	// flushes the response and exits. Only the child can mutate state now.
 	return ""
 }
 
 // The existing process owns the listener, lock and RAM keys until the new
 // executable validates its state and TLS configuration. No secret crosses HTTP.
 func (u *updates) handoff(ctx context.Context, keys [len(codes)]string, version, node string) bool {
-	if exec.CommandContext(ctx, node, "candidate/cli.js", "--help").Run() != nil ||
-		exec.CommandContext(ctx, node, "--check", "candidate/omb.js").Run() != nil ||
-		exec.CommandContext(ctx, node, "--check", "candidate/launch.js").Run() != nil {
+	if exec.CommandContext(ctx, node, "candidate/cli.js", "--help").Run() != nil {
 		return false
 	}
+	// Passing an ExtraFile through exec can clear O_NONBLOCK on the
+	// shared socket even if exec fails. Stop Accept before duplicating it.
+	if ctx.Err() != nil || !u.listener.pause() {
+		return false
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			u.listener.gate.Unlock()
+		}
+	}()
 	socket, err := u.listener.File()
 	if err != nil {
 		return false
 	}
 	defer socket.Close()
+	defer func() {
+		if !committed && restoreSocket(socket) != nil {
+			// A blocking accept cannot safely be paused for a later upgrade.
+			os.Exit(1)
+		}
+	}()
 	cwd, err := os.Getwd()
 	if err != nil {
 		return false
 	}
-	cmd := exec.Command("./candidate/gateway", cwd, "--handoff")
+	cmd := exec.Command("./candidate/gateway", cwd, "--handoff-v2")
 	cmd.ExtraFiles = []*os.File{socket, u.lock}
 	input, err := cmd.StdinPipe()
 	if err != nil {
@@ -365,11 +428,15 @@ func (u *updates) handoff(ctx context.Context, keys [len(codes)]string, version,
 	if cmd.Start() != nil {
 		return false
 	}
-	committed := false
+	swapped := false
 	defer func() {
 		if !committed {
 			cmd.Process.Kill()
 			cmd.Wait()
+			if swapped && exchange("dist", "candidate") != nil {
+				// Never delete a possible rollback copy on filesystem failure.
+				os.Exit(1)
+			}
 		}
 	}()
 	ready := make(chan bool, 1)
@@ -395,18 +462,37 @@ func (u *updates) handoff(ctx context.Context, keys [len(codes)]string, version,
 	if ctx.Err() != nil || exchange("dist", "candidate") != nil {
 		return false
 	}
+	swapped = true
 	// Exercise the permanent path after exchange, while the old process
 	// still owns the listener and new launches are excluded.
 	reported, err := exec.CommandContext(ctx, node, "dist/cli.js", "--version").Output()
-	if err == nil && strings.TrimSpace(string(reported)) == version && ctx.Err() == nil {
-		_, err = input.Write([]byte{1})
-		committed = err == nil
+	if err != nil || strings.TrimSpace(string(reported)) != version || ctx.Err() != nil {
+		return false
 	}
-	if !committed {
-		if exchange("dist", "candidate") != nil {
-			// Leave both directories intact if the filesystem itself has failed.
-			os.Exit(1)
+	if _, err = input.Write([]byte{1}); err != nil {
+		return false
+	}
+	probe, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	var live health
+	if !localControl(probe, action{Op: "health"}, &live) || live.PID != cmd.Process.Pid || live.Version != version || probe.Err() != nil {
+		return false
+	}
+	if _, err = input.Write([]byte{2}); err != nil {
+		return false
+	}
+	go func() {
+		var ack [1]byte
+		_, err := io.ReadFull(output, ack[:])
+		ready <- err == nil && ack[0] == 2
+	}()
+	select {
+	case ok := <-ready:
+		if ok && ctx.Err() == nil {
+			_, err = input.Write([]byte{3})
+			committed = err == nil
 		}
+	case <-probe.Done():
 	}
 	return committed
 }

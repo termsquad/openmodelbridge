@@ -49,6 +49,8 @@ def package(version, failure):
             module.size = len(plugin[extra])
             out.addfile(module,io.BytesIO(plugin[extra]))
         for entry in src:
+            if failure in ('launcher.js','retire.js') and entry.name == 'package/dist/'+failure:
+                continue
             data = plugin[entry.name] if entry.name in plugin else src.extractfile(entry).read()
             if failure == 'plugin-missing' and entry.name.endswith('register.js'):
                 continue
@@ -71,8 +73,20 @@ def package(version, failure):
                 data = data.replace(b'2.1.354',b'2.1.355')
             if failure == 'rollback' and entry.name == 'package/dist/gateway':
                 data = b'broken gateway'
+            if failure == 'no-listener' and entry.name == 'package/dist/gateway':
+                data = b'#!/usr/bin/python3\nimport os,sys\nsys.stdin.buffer.readline()\nos.write(1,b"\\x01")\nos.read(0,1)\n'
             if failure in ('post-swap','plugin-rollback') and entry.name == 'package/dist/cli.js':
                 data += b'\nif (process.argv[2] === "--version") process.exitCode = 1\n'
+            if failure == 'overlap' and entry.name == 'package/dist/cli.js':
+                data += b"""
+if (process.argv[2] === '--version' && process.argv[1].endsWith('/dist/cli.js')) {
+  const fs = await import('node:fs')
+  if (!fs.existsSync('overlap')) {
+    fs.writeFileSync('overlap','')
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,600)
+  }
+}
+"""
             entry.size = len(data)
             out.addfile(entry,io.BytesIO(data))
     raw = stream.getvalue()
@@ -156,7 +170,7 @@ def automatic():
 
 def update(expected):
     screen=dialog(['omb','update'],'Install this update?', 'y')
-    assert expected in screen,screen[-220:]
+    assert expected in screen,(mode,screen[-220:])
 
 offer(version)
 server = ThreadingHTTPServer(('127.0.0.1',19009), Registry)
@@ -198,6 +212,8 @@ try:
     time.sleep(1)
     assert all(c.poll() is None for c in children)
     update('Close all Claude sessions')
+    assert 'Close all Claude sessions' in dialog(['npx','openmodelbridge','uninstall'],'Close all Claude sessions','')
+    assert not control('status')['Frozen']
     assert all(c.poll() is None for c in children)
 finally:
     for c in children:
@@ -211,6 +227,15 @@ initial = control('connect',Slot=1,Key='synthetic-only')
 for slot, code in enumerate(['cc','rp','fw'], 2):
     initial=control('connect',Slot=slot,Key='synthetic-'+code)
 assert initial['Available']==[True]*5
+with ThreadPoolExecutor(4) as pool:
+    ops=[('providers',''),('status-line','on'),('providers',''),('status-line','on')]
+    assert all(pool.map(lambda args: run('node',cli,*args).returncode==0, ops))
+installed=json.loads((app/'install.json').read_text())['installed']
+visible=json.loads(settings.read_text())
+assert installed['modelPicker']==visible['modelPicker'] and installed['modelPicker']['options']
+assert installed['statusLine']==visible['statusLine'] and not (app/'preference.json').exists()
+assert run('node',cli,'status-line','off').returncode==0
+print('PASS: concurrent catalog and status changes agree on disk')
 control('start',Session='fixture',Source='startup',Model='claude-sonnet-5-6')
 for op in ('prepare','selection'):
     control(op,Session='fixture',From='claude-sonnet-5-6',Model='omb/ci/coder',Requested='omb/ci/coder',Source='picker')
@@ -230,6 +255,8 @@ def intact():
 
 for failure,reason in [('download','Download failed'),('corrupt','integrity'),('incompatible','compatibility'),
                        ('wrong-repository','compatibility'),
+                       ('launcher.js','compatibility'),('retire.js','compatibility'),
+                       ('no-listener','previous version was retained'),
                        ('rollback','previous version was retained'),('post-swap','previous version was retained')]:
     offer(version,failure)
     update(reason)
@@ -260,8 +287,31 @@ assert 'Cannot reach npm' in dialog(['omb','update'],'Cannot reach npm','')
 intact()
 print('PASS: interrupted download and offline use')
 
-offer(version)
-update('Updated OpenModelBridge to v0.2.0')
+# Submit a mutation over an existing connection to the retiring gateway
+# while the permanent path smoke test runs. It must not outlive the snapshot.
+def queued_change():
+    ctx=ssl.create_default_context(cafile=str(app/'service.crt'))
+    ctx.load_cert_chain(app/'control.crt',app/'control.key')
+    conn=http.client.HTTPSConnection('127.0.0.1',19003,context=ctx,timeout=10)
+    conn.request('POST','/control','{"Op":"status"}')
+    assert json.load(conn.getresponse())['PID']==initial['PID']
+    for _ in range(1200):
+        if (app/'overlap').exists():break
+        time.sleep(.01)
+    assert (app/'overlap').exists()
+    conn.request('POST','/control','{"Op":"disable","Slot":1}')
+    try:
+        assert conn.getresponse().status!=200
+    except (http.client.RemoteDisconnected,ConnectionResetError):
+        pass
+    finally:
+        conn.close()
+offer(version,'overlap')
+with ThreadPoolExecutor(1) as pool:
+    pending=pool.submit(queued_change)
+    update('Updated OpenModelBridge to v0.2.0')
+    pending.result()
+print('PASS: no mutation from the old gateway during handoff')
 assert version_now()==version and control('status')['PID']!=initial['PID']
 assert 'Update available' not in render()
 intact()

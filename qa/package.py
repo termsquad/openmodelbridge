@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess as sp
 import terminal
+from concurrent.futures import ThreadPoolExecutor
 
 home = Path.home()
 app = home / '.local/share/openmodelbridge'
@@ -32,7 +33,7 @@ def dialog(command, prompt, answer):
                 break
         assert prompt in screen, screen[-350:]
         os.write(fd, answer.encode()+b'\r')
-        screen += terminal.read(fd, 6)
+        screen += terminal.read(fd, 30 if 'update' in command else 6)
         return screen
     finally:
         terminal.stop(pid, fd)
@@ -157,9 +158,56 @@ fi
 finally:
     saved.replace(original)
 print('PASS: incompatible CLI blocked before startup, resume, continue, help and version')
+# Crash the test process after the first settings write, without test hooks in the package.
+fault = Path.cwd()/'fault.mjs'
+fault.write_text("""
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+for (const name of ['renameSync','rmSync']) {
+  const original = fs[name]
+  fs[name] = (...args) => {
+    const result = original(...args)
+    if (args[name==='renameSync'?1:0] === process.env.STOP_AFTER)
+      process.kill(process.pid,'SIGKILL')
+    return result
+  }
+}
+syncBuiltinESMExports()
+""")
+cli = app/'dist/cli.js'
+assert run('node','--import',fault,cli,'status-line','off',STOP_AFTER=str(settings)).returncode == -9
+assert 'statusLine' not in json.loads(settings.read_text())
+assert run('node',cli,'status-line','on').returncode == 0
+with ThreadPoolExecutor(6) as pool:
+    ops = [('providers', ''),('status-line','off'),('status-line','on')]*4
+    assert all(pool.map(lambda args: run('node',cli,*args).returncode==0, ops))
+assert run('node',cli,'status-line','on').returncode == 0
+assert json.loads(settings.read_text())==config
+print('PASS: concurrent preferences and recovery after interrupting the settings write')
+pid,fd=terminal.start('omb')
+try:
+    assert 'Provider number' in terminal.read(fd,1)
+    os.write(fd,b'1\r')
+    assert 'API key (hidden)' in terminal.read(fd,1)
+    children=Path(f'/proc/{pid}/task/{pid}/children').read_text().split()
+    assert len(children)==1
+    child=Path('/proc')/children[0]
+    assert child.joinpath('comm').read_text().strip()=='gateway'
+    assert any(line.split()[4:6]==['0','0'] for line in (child/'limits').read_text().splitlines() if line.startswith('Max core file size'))
+    os.write(fd,b'\r')
+    terminal.read(fd,1)
+finally:
+    terminal.stop(pid,fd)
+print('PASS: protected gateway helper owns the key prompt with zero core limits')
 assert 'CheaperInference' in dialog(['omb'],'Provider number or name','')
 toggle('off')
-assert 'OpenModelBridge removed.' in dialog(['npx','openmodelbridge','uninstall'],'Continue removal','yes')
+package_cli=Path('node_modules/openmodelbridge/dist/cli.js')
+for point in [settings,launcher]:
+    dialog(['env','STOP_AFTER='+str(point),'node','--import',str(fault),str(package_cli),'uninstall'],
+           'Continue removal' if point==settings else 'Resuming removal','yes')
+    assert app.exists() and json.loads(settings.read_text()) == {}
+    assert launcher.is_symlink() == (point==settings)
+assert 'OpenModelBridge removed.' in dialog(['npx','openmodelbridge','uninstall'],'OpenModelBridge removed.','')
 assert not launcher.is_symlink() and not (home/'.local/bin/omb').is_symlink()
 assert not app.exists() and original.exists() and stock.read_bytes() == before
 assert json.loads(settings.read_text()) == {}

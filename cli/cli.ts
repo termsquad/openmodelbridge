@@ -2,8 +2,9 @@
 import { privatePair, selectProfile } from './platform.js'
 import { existsSync, readFileSync } from 'node:fs'
 import { type Speed, codes, names, parseCommand, readyLabel, render } from './config.js'
-import { control, dir, ensure, guard, json } from './runtime.js'
-import { line, setup, slots, syncPicker } from './install.js'
+import { control, dir, ensure, guard } from './runtime.js'
+import { setup, slots } from './install.js'
+import { line, syncPicker, removing } from './preferences.js'
 import { notice, update } from './update.js'
 async function main() {
   process.umask(0o077)
@@ -17,6 +18,7 @@ async function main() {
     return
   }
   guard()
+  if (existsSync(removing) && op !== 'uninstall') throw Error('Removal pending. Run uninstall to finish.')
   if (op !== 'setup' && existsSync(dir + '/install.json')) selectProfile()
   switch (op) {
     case 'setup':
@@ -24,7 +26,7 @@ async function main() {
     case 'update':
       return update()
     case 'uninstall':
-      if (existsSync(dir + '/install.json')) await (await import('./retire.js')).retire()
+      if (existsSync(dir + '/install.json') || existsSync(removing)) await (await import('./retire.js')).retire()
       return
     case 'render': {
       const input = JSON.parse(readFileSync(0, 'utf8'))
@@ -72,7 +74,8 @@ async function main() {
       } else if (!Object.hasOwn(state.Sessions, row.session_id)) {
         return
       }
-      syncPicker(await control('catalog'))
+      await control('catalog')
+      await syncPicker()
       return
     }
     case 'providers': {
@@ -93,7 +96,7 @@ async function main() {
         return
       }
       const data = await control(action === 'status' ? 'catalog' : action, { Slot })
-      if (!data.Frozen) syncPicker(data)
+      if (!data.Frozen) await syncPicker()
       // Only public menu fields may cross into the mod.
       const providers = slots.map((i) => {
         const p = data.Providers[i]
@@ -119,10 +122,10 @@ async function main() {
       return
     }
     case 'status-line': {
-      if (args === 'on' || args === 'off') line(args === 'on')
+      const enabled = await line(args === 'on' || args === 'off' ? args === 'on' : undefined)
       console.log(
         'Status line ' +
-          (json(dir + '/install.json').line ? 'enabled' : 'disabled') +
+          (enabled ? 'enabled' : 'disabled') +
           '. Use /status-line on or /status-line off.',
       )
       return
@@ -135,7 +138,7 @@ main().catch((e) => {
   // Do not surface arbitrary subprocess output, request contents or SDK errors.
   console.error(
     e instanceof Error &&
-      /^(Activation blocked|Use |Unsupported platform|Unsupported Claude|Existing |Removal pending|Memory-only|Configuration changed|Cannot start|Gateway unavailable|Request refused|Session |No consent|Unresolved)/.test(
+      /^(Activation blocked|Use |Unsupported platform|Unsupported Claude|Existing |Removal pending|Memory-only|Configuration changed|Close all Claude sessions|Cannot start|Gateway unavailable|Request refused|Session |No consent|Unresolved)/.test(
         e.message,
       )
       ? e.message.split('\n')[0]

@@ -151,7 +151,7 @@ func (s *gateway) fetch(i int, manual bool) bool {
 	p.Stale = true
 	p.Attempt = time.Now()
 	rows := s.catalog(i, key)
-	if len(rows) == 0 {
+	if rows == nil {
 		return false
 	}
 	p.Models = rows

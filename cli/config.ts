@@ -99,8 +99,10 @@ export function render(input: Settings, speed?: Speed) {
   }
   const u = ctx.current_usage
   if (u) {
-    const total = u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
-    if (Number.isFinite(total) && total > 0)
+    const counts = [u.input_tokens, u.cache_read_input_tokens, u.cache_creation_input_tokens]
+    const total = counts.every(n => Number.isSafeInteger(n) && n >= 0)
+      ? counts.reduce((sum, n) => sum + n, 0) : 0
+    if (Number.isSafeInteger(total) && total > 0)
       parts.push(Math.round((100 * u.cache_read_input_tokens) / total) + '% cache')
   }
   const { total_input_tokens: received, total_output_tokens: generated } = ctx

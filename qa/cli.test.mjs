@@ -262,3 +262,10 @@ test('all provider IDs and Nexus auto stay distinct in the picker and footer', a
   for (const name of ['4', 'fw', 'Nexus', 'Fireworks', 'Fireworks Nexus'])
     assert.equal(providerSlot(name, [1, 2, 3, 4]), 4)
 })
+
+test('cache metrics require consistent nonnegative token counts', () => {
+  for (const bad of [-1, 0.1, '1', null, Number.NaN]) {
+    const current_usage = { input_tokens: bad, cache_creation_input_tokens: 0, cache_read_input_tokens: 8 }
+    assert.doesNotMatch(render({ context_window: { current_usage } }), /% cache/)
+  }
+})

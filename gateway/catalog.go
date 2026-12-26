@@ -78,7 +78,8 @@ func (s *gateway) catalog(slot int, key string) []string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	var rows []string
+	// nil means failure. A complete, empty catalog revokes the old entries.
+	rows := []string{}
 	seen := map[string]bool{}
 	next := endpoint
 	for page := 0; page < 32; page++ {
@@ -100,9 +101,9 @@ func (s *gateway) catalog(slot int, key string) []string {
 			NextPageToken string
 			Next          string `json:"next_page_token"`
 		}
-		err = json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&c)
+		raw, readErr := io.ReadAll(io.LimitReader(res.Body, (4<<20)+1))
 		res.Body.Close()
-		if res.StatusCode != 200 || err != nil {
+		if res.StatusCode != 200 || readErr != nil || len(raw) > 4<<20 || json.Unmarshal(raw, &c) != nil || c.Data == nil {
 			return nil
 		}
 		for _, model := range c.Data {

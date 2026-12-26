@@ -171,3 +171,77 @@ func TestStartup(t *testing.T) {
 		t.Fatal("expired startup")
 	}
 }
+
+func TestLeaveRetiredModel(t *testing.T) {
+	for _, disconnected := range []bool{false, true} {
+		g, hits := sessionFixture(t)
+		register(t, g, "s", cheaperID)
+		if send(g, "s", cheaperID, "") != 200 {
+			t.Fatal("initial")
+		}
+		g.Providers[cheaper].Models = nil
+		if disconnected {
+			g.keys[cheaper] = ""
+		}
+		if send(g, "s", cheaperID, "") != 403 || send(g, "s", nativeID, "") != 403 ||
+			switchEvent(g, "prepare", "command", cheaperID, nativeID) == 200 ||
+			switchEvent(g, "prepare", "picker", "omb/ci/invented", nativeID) == 200 ||
+			switchEvent(g, "prepare", "picker", cheaperID, "omb/ci/missing") == 200 {
+			t.Fatal("unverified exit")
+		}
+		for _, op := range []string{"prepare", "selection"} {
+			if switchEvent(g, op, "picker", cheaperID, nativeID) != 200 {
+				t.Fatal(op)
+			}
+		}
+		if send(g, "s", nativeID, "") != 200 || *hits != 2 || g.Sessions["s"].NativeOnly {
+			t.Fatal("lost history")
+		}
+	}
+}
+
+func TestCountIsReadOnly(t *testing.T) {
+	g, _ := sessionFixture(t)
+	register(t, g, "s", nativeID)
+	if send(g, "s", nativeID, "/count_tokens") != 200 || len(g.Sessions) != 0 {
+		t.Fatal("count consumed startup")
+	}
+	send(g, "s", nativeID, "")
+	before := g.Sessions["s"]
+	if send(g, "s", "claude-haiku-4-5-20251001", "/count_tokens") != 200 || g.Sessions["s"] != before {
+		t.Fatal("count rebound session")
+	}
+	if send(g, "s", cheaperID, "/count_tokens") != 403 {
+		t.Fatal("foreign count")
+	}
+}
+
+func TestMigrationSSE(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		ok   bool
+	}{
+		{"event:message_stop\r\ndata: {\"type\":\"message_stop\"}\r\n\r\n:" + strings.Repeat("x", 1300) + "\r\n", true},
+		{"data: {\"type\":\rdata: \"message_stop\"}\r\r", true},
+		{"data:{\"type\":\"message_stop\"}\n\nevent: ping\ndata:{\"type\":\"ping\"}\n\n", true},
+		{"\nevent: message_stop\ndata: {\"type\":\"error\"}\n\n", false},
+		{"\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n", false},
+	} {
+		g, _ := sessionFixture(t)
+		h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			for _, b := range []byte(tc.body) {
+				w.Write([]byte{b})
+				w.(http.Flusher).Flush()
+			}
+		}))
+		g.origins[0] = h.URL
+		g.Sessions["s"] = record{Model: cheaperID}
+		g.Frozen, g.grant = true, "s"
+		status := send(g, "s", nativeID, "")
+		h.Close()
+		if status != 200 || g.Sessions["s"].NativeTurn != tc.ok {
+			t.Errorf("wrong completion for %.60q", tc.body)
+		}
+	}
+}

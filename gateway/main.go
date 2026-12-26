@@ -28,8 +28,9 @@ func main() {
 		}
 		return
 	}
-	inherited := len(os.Args) == 3 && os.Args[2] == "--handoff" && pairHome == "@account"
-	if !platformReady() || (!inherited && len(os.Args) != 2) || os.Chdir(os.Args[1]) != nil {
+	inherited := len(os.Args) == 3 && os.Args[2] == "--handoff-v2" && pairHome == "@account"
+	connecting := len(os.Args) == 4 && (os.Args[2] == "--connect" || os.Args[2] == "--store")
+	if !platformReady() || (!inherited && !connecting && len(os.Args) != 2) || os.Chdir(os.Args[1]) != nil {
 		os.Exit(1)
 	}
 	g := newGateway(".")
@@ -62,6 +63,9 @@ func main() {
 	default:
 		os.Exit(1)
 	}
+	if connecting {
+		os.Exit(connectTerminal(os.Args[3], os.Args[2] == "--store"))
+	}
 	lock := protectProcess(inherited)
 	defer lock.Close()
 	raw, err := os.ReadFile("state.json")
@@ -93,7 +97,7 @@ func main() {
 			g.control(w, r)
 			return
 		}
-		if !bytes.Equal(leaf, pinned[0]) {
+		if !bytes.Equal(leaf, pinned[0]) || (g.updates != nil && g.updates.standby.Load()) {
 			reject(w, 403)
 			return
 		}
@@ -119,7 +123,9 @@ func main() {
 		os.Exit(1)
 	}
 	if pairHome == "@account" {
-		g.updates = &updates{dir: ".", current: readInstall("dist").Version, registry: npmRegistry, listener: listener.(*net.TCPListener), lock: lock}
+		gate := &gatedListener{TCPListener: listener.(*net.TCPListener)}
+		listener = gate
+		g.updates = &updates{dir: ".", current: readInstall("dist").Version, registry: npmRegistry, listener: gate, lock: lock}
 		if inherited {
 			if json.NewDecoder(os.Stdin).Decode(&g.keys) != nil {
 				os.Exit(1)
@@ -129,9 +135,22 @@ func main() {
 			if n, _ := os.Stdin.Read(commit[:]); n != 1 || commit[0] != 1 {
 				os.Exit(1)
 			}
-			os.Stdin.Close()
-			os.Stdout.Close()
 			g.updates.current = readInstall("dist").Version
+			g.updates.standby.Store(true)
+			go func() {
+				if _, err := io.ReadFull(os.Stdin, commit[:]); err != nil || commit[0] != 2 {
+					os.Exit(1)
+				}
+				if _, err := os.Stdout.Write([]byte{2}); err != nil {
+					os.Exit(1)
+				}
+				if _, err := io.ReadFull(os.Stdin, commit[:]); err != nil || commit[0] != 3 {
+					os.Exit(1)
+				}
+				os.Stdin.Close()
+				os.Stdout.Close()
+				g.updates.standby.Store(false)
+			}()
 		}
 	}
 	if server.ServeTLS(listener, "", "") != nil {
@@ -154,6 +173,14 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.updates != nil {
+		if s.updates.standby.Load() {
+			if a.Op != "health" {
+				reject(w, http.StatusServiceUnavailable)
+				return
+			}
+			json.NewEncoder(w).Encode(health{os.Getpid(), s.updates.current})
+			return
+		}
 		switch a.Op {
 		case "catalog":
 			s.updates.touch()
@@ -189,7 +216,7 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "freeze", "cancel", "grant", "revoke":
-		if s.active != 0 {
+		if s.active != 0 || (a.Op == "freeze" && s.updates != nil && s.updates.applying.Load()) {
 			reject(w, 409)
 			return
 		}

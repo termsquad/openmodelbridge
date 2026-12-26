@@ -122,3 +122,20 @@ func TestNexusAutoWhenCatalogOmitsRouter(t *testing.T) {
 		t.Fatal("Nexus Auto should be selectable even when the API only lists models")
 	}
 }
+
+func TestAuthoritativeEmptyCatalog(t *testing.T) {
+	g := newGateway(t.TempDir())
+	g.keys[cheaper] = "fixture"
+	g.Providers[cheaper].Models = []string{"retired"}
+	body := "{}"
+	g.client.Transport = captureTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	if g.refresh(cheaper, true) || len(g.Providers[cheaper].Models) != 1 {
+		t.Fatal("malformed catalog replaced cache")
+	}
+	body = `{"data":[]}`
+	if !g.refresh(cheaper, true) || len(g.Providers[cheaper].Models) != 0 || g.Providers[cheaper].Stale {
+		t.Fatal("retained retired models")
+	}
+}

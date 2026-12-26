@@ -1,20 +1,21 @@
 import {
-  readSync,
   symlinkSync,
   cpSync,
   existsSync,
   mkdirSync,
-  readFileSync,
+  readdirSync,
   rmSync,
-  writeFileSync,
+  rmdirSync,
 } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { preparePlugin } from './plugin.js'
 import { checkVersion, installation, protocol } from './compatibility.js'
 import { accountBuild } from './target.js'
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
-import { isDeepStrictEqual as same } from 'node:util'
+import { createHash } from 'node:crypto'
+import { line, syncPicker, removing } from './preferences.js'
 import {
   names,
   providerSlot,
@@ -22,11 +23,10 @@ import {
   readyLabel,
   merge,
   restore,
-  rows,
   type Settings,
   type Snapshot,
 } from './config.js'
-import { cli, control, dir, ensure, json, node, run, settings, write } from './runtime.js'
+import { control, dir, ensure, json, run, settings, write } from './runtime.js'
 
 import {
   checkPairShell,
@@ -55,67 +55,6 @@ export async function ask(prompt: string) {
     term.close()
   }
 }
-function secret() {
-  if (!stdin.isTTY || !stdout.isTTY) throw Error('Interactive terminal required.')
-  stdin.pause()
-  stdin.setRawMode(true)
-  stdout.write('API key (hidden): ')
-  try {
-    let value = ''
-    const buf = Buffer.alloc(1)
-    const pause = new Int32Array(new SharedArrayBuffer(4))
-    for (;;) {
-      try {
-        if (readSync(0, buf, 0, 1, null) !== 1) break
-      } catch (e: any) {
-        if (e.code !== 'EAGAIN') throw e
-        Atomics.wait(pause, 0, 0, 20)
-        continue
-      }
-      const ch = buf.toString()
-      buf.fill(0)
-      if (ch === '\r' || ch === '\n') return value
-      if (ch === '\u0003' || ch === '\u0004') throw Error('Cancelled.')
-      if (ch === '\u007f') {
-        value = value.slice(0, -1)
-        continue
-      }
-      if (!/^[!-~]$/.test(ch) || value.length >= 4096) throw Error('Invalid input.')
-      value += ch
-    }
-    throw Error('Input closed.')
-  } finally {
-    stdin.setRawMode(false)
-    stdin.pause()
-    stdout.write('\n')
-  }
-}
-
-export function syncPicker(data: Snapshot) {
-  const m = json(meta),
-    current = json(settings)
-  if (!same(current.modelPicker, m.installed.modelPicker))
-    throw Error('Picker changed. Resolve conflicts first.')
-  const previous = m.before.modelPicker ?? {}
-  const options = [...(previous.options ?? []), ...rows(data)]
-  const modelPicker = { ...previous, options }
-  if (!same(current.modelPicker, modelPicker)) {
-    write(settings, { ...current, modelPicker })
-    write(meta, { ...m, installed: { ...m.installed, modelPicker } })
-  }
-}
-export function line(enabled: boolean) {
-  const m = json(meta),
-    current = json(settings)
-  if (!same(current.statusLine, m.installed.statusLine)) throw Error('Status line changed.')
-  if (enabled && !m.statusConsent) throw Error('Run setup to approve replacing your status line.')
-  const statusLine = enabled
-    ? { type: 'command', command: node + ' ' + cli + ' render' }
-    : m.before.statusLine
-  write(settings, { ...current, statusLine })
-  write(meta, { ...m, installed: { ...m.installed, statusLine }, line: enabled })
-}
-
 export async function setup() {
   if (!stdin.isTTY || !stdout.isTTY) throw Error('Use an independent interactive terminal.')
   checkPairShell()
@@ -194,7 +133,7 @@ export async function setup() {
       })
       pid = (await ensure()).PID
       write(settings, installed)
-      if (statusConsent) line(true)
+      if (statusConsent) await line(true)
       installLauncher(file)
       launched = true
       checkVersion(launcherPath())
@@ -216,10 +155,10 @@ export async function setup() {
     !m.statusConsent &&
     (await ask('Replace your current status line? [y/N] ')) === 'y'
   ) {
-    write(meta, { ...m, statusConsent: true })
-    line(true)
+    await line(true, true)
   }
-  syncPicker(await control('catalog'))
+  await control('catalog')
+  await syncPicker()
   console.log(
     'Anthropic · Native subscription managed by Claude Code' + (privatePair ? '' : ' (simulated)'),
   )
@@ -259,10 +198,14 @@ export async function providerMenu(state: Snapshot) {
     const Keyring = useKeyring()
     if (state.Available[Slot])
       console.log('Enter a replacement key or press Enter to keep the current key.')
-    const Key = secret()
-    if (!Key) return
-    const connected = await control('connect', { Slot, Key, Keyring })
-    syncPicker(connected)
+    // Only the protected helper reads the terminal and sends the key.
+    stdin.pause()
+    const result = spawnSync(dir + '/dist/gateway', [dir, Keyring ? '--store' : '--connect', String(Slot)],
+      { stdio: 'inherit' })
+    if (result.status === 2) return
+    if (result.status !== 0) throw Error('Request refused by the gateway.')
+    const connected = await control('status')
+    await syncPicker()
     const count = connected.Providers[Slot].Models?.length ?? 0
     console.log(
       names[Slot] + ' ' + readyLabel(Slot).toLowerCase() + ' · ' + count + (count === 1 ? ' model' : ' models') + ' in /model.',
@@ -271,10 +214,7 @@ export async function providerMenu(state: Snapshot) {
   }
 }
 
-export async function finish(data: Snapshot) {
-  const m = json(meta),
-    current = json(settings)
-  checkLauncher()
+function restoredProfile(m: Settings, current: Settings) {
   // The native picker may replace the validation profile's initial model.
   if (privatePair && current.model !== m.installed.model) delete m.installed.model
   const restored = restore(current, m.before, m.installed)
@@ -282,9 +222,42 @@ export async function finish(data: Snapshot) {
     if (m.before.model) restored.model = m.before.model
     else delete restored.model
   }
-  await control('purge')
-  stopGateway(m.service, data.PID)
-  write(settings, restored)
-  removeLauncher()
-  rmSync(dir, { recursive: true })
+  return restored
+}
+
+// Commit only after consent, history verification and purge. Store a digest
+// instead of copying potentially sensitive user settings into the checkpoint.
+export async function finish() {
+  const resuming = existsSync(removing)
+  const digest = (value: Settings) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+  if (!resuming || !json(removing).clean) {
+    const m = json(meta)
+    const current = json(settings)
+    if (!resuming) {
+      checkLauncher()
+      const restored = restoredProfile(m, current)
+      await control('purge')
+      write(removing, { restored: digest(restored) })
+    }
+    const expected = json(removing).restored
+    if (digest(current) !== expected) {
+      const restored = restoredProfile(m, current)
+      if (digest(restored) !== expected) throw Error('Configuration changed. Removal paused.')
+      write(settings, restored)
+    }
+    removeLauncher(resuming)
+    const state = await ensure()
+    if (!state.Frozen) throw Error('Removal pending. Gateway is not frozen.')
+    stopGateway(m.service, state.PID)
+    write(removing, { clean: true })
+  }
+  for (const name of readdirSync(dir)) {
+    if (name !== 'removing.json' && name !== 'retire.lock' && name !== 'sessions.lock')
+      rmSync(dir + '/' + name, { recursive: true, force: true })
+  }
+  rmSync(dir + '/sessions.lock')
+  rmSync(dir + '/retire.lock')
+  rmSync(removing)
+  rmdirSync(dir)
+  console.log('OpenModelBridge removed.')
 }

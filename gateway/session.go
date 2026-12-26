@@ -1,6 +1,9 @@
 package main
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Fresh IDs require a positive SessionStart signal over the control channel.
 // Headless startup can omit model. Never persist an unused authorization.
@@ -56,6 +59,16 @@ func (s *gateway) switchModel(a action) bool {
 	p, waiting := s.pending[a.Session]
 	delete(s.pending, a.Session)
 	from, _ := s.route(a.From)
+	// Only the registered source may be historical. A destination must
+	// always resolve in the current catalog, including at selection time.
+	if from < 0 && a.Source == "picker" && known && old.Model == a.From {
+		for i := 1; i < len(codes); i++ {
+			if id, ok := strings.CutPrefix(a.From, "omb/"+codes[i]+"/"); ok && validID.MatchString(id) {
+				from = i
+				break
+			}
+		}
+	}
 	to, _ := s.route(a.Model)
 	explicit := a.Source == "picker" || (a.Source == "command" && from == to)
 	sonnet := a.Requested == "sonnet" && (a.Model == "claude-sonnet-4-6" || a.Model == "claude-sonnet-5-6")

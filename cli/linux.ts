@@ -1,4 +1,6 @@
 import {
+  openSync,
+  closeSync,
   accessSync,
   constants,
   chmodSync,
@@ -120,7 +122,7 @@ export function run(bin: string, ...args: string[]) {
 
 export function checkPlatform() {
   try {
-    if (accountBuild) run('/usr/bin/flock', '--version')
+    run('/usr/bin/flock', '--version')
     run('bwrap', '--unshare-user', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--', '/usr/bin/true')
     run('socat', '-V')
     run('openssl', 'version')
@@ -377,20 +379,38 @@ export function checkLauncher() {
     throw Error('Configuration changed. Launcher replacement detected.')
   if (existsSync(shellFile)) editPath(JSON.parse(readFileSync(shellFile, 'utf8')).file, 'check')
 }
-export function removeLauncher() {
-  checkLauncher()
+export function removeLauncher(resuming = false) {
+  if (!resuming) checkLauncher()
+  const links = [[commandDir() + '/omb', menu], [launcherPath(), entry]]
+  for (const [path, target] of links) {
+    if (lstatSync(path, { throwIfNoEntry: false }) && readlinkSync(path) !== target)
+      throw Error('Configuration changed. Launcher replacement detected.')
+  }
   if (existsSync(shellFile)) {
     const { file, created } = JSON.parse(readFileSync(shellFile, 'utf8'))
-    editPath(file, 'remove', created)
+    if (shellPath(file) && readFileSync(file, 'utf8').includes('# OpenModelBridge PATH'))
+      editPath(file, 'remove', created)
   }
-  rmSync(commandDir() + '/omb')
-  rmSync(launcherPath())
+  for (const [path] of links) rmSync(path, { force: true })
 }
 export function execOriginal(original: string, args: string[]) {
   accessSync(original, constants.X_OK)
   if (!isAbsolute(original) || realpathSync(original) === entry) throw Error()
-  const argv = accountBuild
-    ? ['/usr/bin/flock', '-s', '-n', '-F', dir + '/sessions.lock', original, ...args]
-    : [original, ...args]
+  const argv = ['/usr/bin/flock', '-s', '-n', '-F', dir + '/sessions.lock', original, ...args]
   process.execve!(argv[0], argv, process.env as Record<string, string>)
+}
+
+// flock operates on the open file description. The parent keeps its copy
+// across async work and the kernel releases it even on abrupt termination.
+export function lockFile(name: 'preferences' | 'sessions' | 'retire', shared = false) {
+  const fd = openSync(dir + '/' + name + '.lock', constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600)
+  const wait = name === 'preferences' ? ['-w', '15'] : ['-n']
+  const result = spawnSync('/usr/bin/flock', [shared ? '-s' : '-x', ...wait, '3'],
+    { stdio: ['ignore', 'ignore', 'ignore', fd] })
+  if (result.status !== 0) {
+    closeSync(fd)
+    throw Error(name === 'sessions' ? 'Close all Claude sessions and retry uninstall.'
+      : 'Configuration changed. Another operation is in progress.')
+  }
+  return () => closeSync(fd)
 }

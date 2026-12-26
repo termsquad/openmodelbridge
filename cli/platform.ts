@@ -20,6 +20,7 @@ export const {
   originalCLI,
   installLauncher,
   checkLauncher,
+  lockFile,
   removeLauncher,
   execOriginal,
   dir,

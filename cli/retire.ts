@@ -1,12 +1,43 @@
 import { spawnSync } from 'node:child_process'
 import { isDeepStrictEqual as same } from 'node:util'
-import { launcherPath, checkLauncher } from './platform.js'
+import { existsSync } from 'node:fs'
+import { preferences, removing } from './preferences.js'
+import { launcherPath, checkLauncher, lockFile } from './platform.js'
 import { control, ensure } from './runtime.js'
 import { installation } from './compatibility.js'
 import { claudeMode } from './launcher.js'
 import { ask, finish } from './install.js'
 
 export async function retire() {
+  if (!process.stdin.isTTY || !process.stdout.isTTY || process.env.CLAUDECODE)
+    throw Error('Use an independent interactive terminal.')
+  const end = lockFile('retire')
+  let release: (() => void) | undefined
+  try {
+    release = lockFile('sessions')
+    if (existsSync(removing)) {
+      console.log('Resuming removal.')
+      await finish()
+    } else {
+      await review((id, exact) => {
+        // Only the consented migration needs to launch Claude. Recheck
+        // exclusivity before verifying the result or retiring any files.
+        release!()
+        release = undefined
+        try {
+          return spawnSync(launcherPath(), ['--resume', id, '--model', exact], { stdio: 'inherit' }).status
+        } finally {
+          release = lockFile('sessions')
+        }
+      })
+    }
+  } finally {
+    release?.()
+    end()
+  }
+}
+
+async function review(resume: (id: string, model: string) => number | null) {
   installation()
   checkLauncher()
   await ensure()
@@ -44,15 +75,19 @@ export async function retire() {
     }
     if (answer !== 'yes') throw Error('No consent. Removal pending.')
     await control('grant', { Session: id })
-    const result = spawnSync(launcherPath(), ['--resume', id, '--model', exact], { stdio: 'inherit' })
-    const check = await control('revoke')
+    let result, check
+    try {
+      result = resume(id, exact)
+    } finally {
+      check = await control('revoke')
+    }
     const after = await getSessionMessages(id, { includeSystemMessages: true })
     const appended = after
       .slice(before.length)
       .filter((r) => r.type === 'user' || r.type === 'assistant')
     const last = appended.at(-1)
     if (
-      result.status !== 0 ||
+      result !== 0 ||
       !check.Sessions[id]?.NativeTurn ||
       !same(before, after.slice(0, before.length)) ||
       !appended.some((r) => r.type === 'user') ||
@@ -76,6 +111,6 @@ export async function retire() {
       throw Error('Unresolved history. Removal pending.')
   }
   if (!same(ids, await inventory())) throw Error('Session inventory changed. Removal pending.')
-  await finish(await control('freeze'))
-  console.log('OpenModelBridge removed.')
+  await control('freeze')
+  await preferences(() => finish())
 }

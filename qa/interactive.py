@@ -403,6 +403,25 @@ try:
         if pair and pick in ('6','7','8'):
             expected_ci = {'6':'shared', '7':'lab-coder', '8':'lab-reasoner'}[pick]
         if pick=='native':
+            # Disconnect the active provider before explicitly leaving its retired model.
+            if pair and not unsigned:
+                EVENTS.clear()
+                nonstream.clear()
+                def forget_prompt():
+                    enter(fd,'/providers',1.5)
+                    press(b'\r')
+                    for _ in range(3):
+                        press(b'\x1b[B')
+                    prompt=press(b'\r')
+                    assert 'Forget' in prompt
+                forget_prompt()
+                press(b'\r')
+                kept=picker_ids()==available
+                forget_prompt()
+                press(b'\x1b[B')
+                press(b'\r')
+                save('disconnect',dict(cancelled=kept,removed=not picker_ids(),local=not EVENTS and not nonstream))
+                assert all(RESULT['disconnect'].values())
             menu=enter(fd,'/model',1.5)
             clean_menu=menu.lower().replace(" ","")
             match=re.search(r'(\d)\.sonnet',clean_menu)
@@ -460,25 +479,7 @@ try:
         assert not any(key in (app/'state.json').read_text() for key in AUTH[1:])
         save('providers_and_idle_speed',True)
         raise SystemExit(0)
-    if pair:
-        EVENTS.clear()
-        nonstream.clear()
-        def forget_prompt():
-            enter(fd,'/providers',1.5)
-            press(b'\r')
-            for _ in range(3):
-                press(b'\x1b[B')
-            prompt=press(b'\r')
-            assert 'Forget' in prompt
-        forget_prompt()
-        press(b'\r')
-        kept=picker_ids()==available
-        forget_prompt()
-        press(b'\x1b[B')
-        press(b'\r')
-        save('disconnect',dict(cancelled=kept,removed=not picker_ids(),local=not EVENTS and not nonstream))
-        assert all(RESULT['disconnect'].values())
-    else:
+    if not pair:
         write_config(before)
 finally:
     close_session(pid,fd)
