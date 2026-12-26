@@ -1,5 +1,18 @@
 # Private npm archive validation
 
+## Claude integration switch in experimental.7
+
+The Linux x64 preview used Claude Code 2.1.354 and synthetic accounts in disposable TermSquad guests. Run each case in a fresh guest with `bash qa/run.sh <case>`. No provider credentials or published npm package are required.
+
+| Case | Remote job | Result |
+| --- | --- | --- |
+| `package` | `efdcf30a-cd7e-4f4e-9ede-96775e0221db` | Verified signed-out profile paths against the original executable, repeated toggles, setup while off, malformed state rejection, private terminal checks and removal while off. |
+| `toggle` | `bdde7b01-1a12-4dcd-8581-9de137e6d6f7` | Opened three interactive sessions in on, off, on order. The middle session displayed the original status line and native picker, without the plugin argument or external entries. The provider menu and both mock providers returned. No inference reached a receiver. |
+| `retirement` | `1de0b4fd-0d9a-4b23-99e3-73fe5492367d` | Pending migration stopped while off without changing the transcript. Explicit reactivation and consent allowed the next user turn and preserved prior history. |
+| `update` | `4326437e-195a-469f-b8b2-23654e572b26` | The off preference survived a runtime and plugin update from the mock registry. Turning it back on loaded the new provider menu. |
+
+SHA-256 for `openmodelbridge-0.1.0-experimental.7.tgz` is `ca6de32666598c9c1a404634a49fb0ac330ef2eb1ab08414de6939a1c86b467c`. Both modes retain the tool sandbox. The preference affects new launches only. The tests cover the supported configuration with an independent default profile and no manually installed duplicate plugin.
+
 ## Security update for experimental.1
 
 Retire experimental.0. Its launcher pinned transport settings but relied on user settings alone for tool confinement. In remote job `2bf3a0b5-3629-44d7-9f73-e65aa1ffbd84` a permitted Bash fixture reported read access to both synthetic local identities and the separate profile settings under two conflicting project configurations. The test queried permissions only. It never read identity contents or established disclosure of a real API key.

@@ -3,6 +3,7 @@ import { isDeepStrictEqual as same } from 'node:util'
 import { launcherPath, checkLauncher } from './platform.js'
 import { control, ensure } from './runtime.js'
 import { installation } from './compatibility.js'
+import { claudeMode } from './launcher.js'
 import { ask, finish } from './install.js'
 
 export async function retire() {
@@ -31,6 +32,8 @@ export async function retire() {
       (before.at(-1)?.message as any)?.model === exact
     )
       continue
+    if (claudeMode() === 'off')
+      throw Error('Removal pending. Run omb claude on and retry uninstall to resume this session in its own profile.')
     console.log(id + ' · ' + rec.Model + ' → ' + exact)
     const answer = await ask(
       'Anthropic may receive prior context and charge usage. Resume and type your own next message? [yes/pending/cancel] ',

@@ -2,27 +2,32 @@
 import { existsSync } from 'node:fs'
 import { guard, checkPairShell, dir, execOriginal, selectProfile } from './platform.js'
 import { json } from './runtime.js'
-import { launchArgs } from './launcher.js'
+import { claudeMode, launchArgs } from './launcher.js'
 import { checkVersion, versionError } from './compatibility.js'
 
 try {
   guard()
   checkPairShell()
-  selectProfile()
+  const enabled = claudeMode() === 'on'
+  if (enabled) selectProfile()
+  else if (process.env.CLAUDE_CONFIG_DIR) throw Error()
   const meta = json(dir + '/install.json')
   checkVersion(meta.original)
-  const models = (meta.installed.modelPicker?.options ?? [])
-    .map((o: any) => o.model)
-    .filter((m: unknown) => typeof m === 'string' && m.startsWith('omb/'))
   const args = process.argv.slice(2)
-  const plugin = dir + '/dist/plugin'
-  for (const path of ['/.claude-plugin/plugin.json', '/hooks/hooks.json', '/hooks/register.js'])
-    if (!existsSync(plugin + path)) throw Error()
+  const info = args.length === 1 && ['--version', '-v', '--help', '-h'].includes(args[0])
+  let models: string[] | null = null
+  if (enabled) {
+    const plugin = dir + '/dist/plugin'
+    for (const path of ['/.claude-plugin/plugin.json', '/hooks/hooks.json', '/hooks/register.js'])
+      if (!existsSync(plugin + path)) throw Error()
+    models = (meta.installed.modelPicker?.options ?? [])
+      .map((o: any) => o.model)
+      .filter((m: unknown) => typeof m === 'string' && m.startsWith('omb/'))
+    if (!info) args.unshift('--plugin-dir', plugin)
+  }
   execOriginal(
     meta.original,
-    args.length === 1 && ['--version', '-v', '--help', '-h'].includes(args[0])
-      ? args
-      : launchArgs(['--plugin-dir', plugin, ...args], models, process.env),
+    info ? args : launchArgs(args, models, process.env),
   )
 } catch (error) {
   console.error(

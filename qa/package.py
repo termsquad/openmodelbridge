@@ -48,6 +48,7 @@ assert run('npx','openmodelbridge','--version').stdout.strip() == manifest['vers
 help_text = run('npx','openmodelbridge','--help').stdout
 assert all(line in help_text.splitlines() for line in [
     'OpenModelBridge', '  npx openmodelbridge setup', '  omb', '  omb update',
+    '  omb claude off', '  omb claude on',
     '  npx openmodelbridge@latest update', '  npx openmodelbridge uninstall',
 ])
 assert run('npx','openmodelbridge','setup').returncode != 0
@@ -99,6 +100,41 @@ assert run('claude','--version').stdout.startswith('2.1.354 ')
 assert run('claude','--version',ANTHROPIC_API_KEY='fixture').returncode != 0
 assert run('claude','--version',HOME='/tmp').returncode != 0
 assert json.loads(run('claude','auth','status','--json').stdout)['loggedIn'] is False
+def toggle(mode):
+    message = 'OpenModelBridge is ' + mode + '.'
+    assert message in dialog(['omb','claude',mode],message,'')
+
+def directory(binary='claude'):
+    status = json.loads(run(binary,'auth','status','--json').stdout)
+    assert not status['loggedIn']
+    return status.get('configDirectory')
+
+mode_file = app/'claude-mode.json'
+assert directory() == str(profile)
+assert run('omb','claude','off').returncode != 0
+assert 'private terminal' in dialog(['omb','claude','off','extra'],'private terminal','')
+assert 'private terminal' in dialog(['env','CLAUDECODE=1','omb','claude','off'],'private terminal','')
+assert not mode_file.exists()
+toggle('off')
+assert mode_file.stat().st_mode & 0o777 == 0o600
+toggle('off')
+setup()
+assert directory() == directory(original) != str(profile)
+assert run('claude','--version',CLAUDE_CONFIG_DIR=str(profile)).returncode != 0
+assert run('claude','--model=omb/ci/shared','--help').returncode != 0
+hooks.rename(plugin/'saved')
+try:
+    assert run('claude','--version').returncode == 0
+finally:
+    (plugin/'saved').rename(hooks)
+mode_file.write_text('"invalid"')
+assert run('claude','--version').returncode != 0
+mode_file.write_text('"off"')
+toggle('on')
+toggle('on')
+assert directory() == str(profile)
+assert settings.read_bytes() == snapshot and stock.read_bytes() == before
+print('PASS: on/off, original profile, persistent setup, isolation, private terminal and invalid state')
 # Simulate an in-place CLI update without changing the official executable.
 saved = original.with_suffix('.saved')
 original.rename(saved)
@@ -120,6 +156,7 @@ finally:
     saved.replace(original)
 print('PASS: incompatible CLI blocked before startup, resume, continue, help and version')
 assert 'CheaperInference' in dialog(['omb'],'Provider number or name','')
+toggle('off')
 assert 'OpenModelBridge removed.' in dialog(['npx','openmodelbridge','uninstall'],'Continue removal','yes')
 assert not launcher.is_symlink() and not (home/'.local/bin/omb').is_symlink()
 assert not app.exists() and original.exists() and stock.read_bytes() == before

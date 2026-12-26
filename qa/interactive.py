@@ -101,7 +101,10 @@ default_config=CONFIG
 native_helper=LAB/'native-fixture-id'
 native_helper.write_text('#!/bin/sh\nprintf %s mock-native\n')
 native_helper.chmod(0o755)
-write_config(dict(BASE,language='English',apiKeyHelper=str(native_helper)))
+stock=dict(BASE,language='English',apiKeyHelper=str(native_helper))
+if os.getenv('CASE') == 'toggle':
+    stock['statusLine']=dict(type='command',command='echo ORIGINAL_LINE')
+write_config(stock)
 def snapshot_default():
     files=list(default_config.parent.rglob('*'))+[LAB/'home/.claude.json']
     return {str(p):p.read_bytes() for p in files if p.is_file()}
@@ -118,7 +121,7 @@ env=client_env(19003)
 for k in MANAGED:env.pop(k)
 env.pop('ANTHROPIC_API_KEY')
 def admin(command,steps):
-    argv=['omb'] if command=='omb' else ['npx','--offline','openmodelbridge',command]
+    argv=command.split() if command.split()[0]=='omb' else ['npx','--offline','openmodelbridge',command]
     pid,fd=terminal.start(*unprivileged(USER),'/usr/bin/env','-i',*[k+'='+v for k,v in env.items()],*argv)
     try:
         for needle,answer in steps:
@@ -237,6 +240,45 @@ assert snapshot_default()==untouched
 save('profile_setup',dict(default_unchanged=True,independent=CONFIG.exists(),implicit='CLAUDE_CONFIG_DIR' not in env))
 save('setup',dict(idempotent=before==json.loads(CONFIG.read_text()),rows=len(before['modelPicker']['options']),
                    status=bool(before.get('statusLine')),service=json.loads((app/'install.json').read_text())['service']))
+if os.environ.get('CASE') == 'toggle':
+    def switch(mode):
+        assert 'OpenModelBridge is '+mode+'.' in admin('omb claude '+mode,[])
+    def picker(enabled):
+        pid,fd=shell()
+        try:
+            screen=terminal.read(fd,4)
+            if 'trustthisfolder' in screen.lower().replace(' ',''):
+                os.write(fd,b'\x1b[B')
+                terminal.read(fd,.3)
+                screen+=enter(fd,'',3)
+            menu=enter(fd,'/model',1.5).lower().replace(' ','')
+            assert 'sonnet' in menu
+            assert ('cheaperinference' in menu) == enabled
+            assert ('commandcode·shared' in menu) == enabled
+            assert ('ORIGINAL_LINE' in screen) != enabled
+            if not enabled:
+                assert 'openmodelbridge' not in (screen+menu).lower()
+                assert b'--plugin-dir' not in Path(f'/proc/{pid}/cmdline').read_bytes()
+            os.write(fd,b'\x1b')
+            terminal.read(fd,.6)
+            if enabled:
+                assert 'CheaperInference' in enter(fd,'/providers',1.5)
+        finally:
+            close_session(pid,fd)
+    EVENTS.clear()
+    nonstream.clear()
+    picker(True)
+    integrated=CONFIG.read_bytes()
+    switch('off')
+    picker(False)
+    assert CONFIG.read_bytes()==integrated
+    assert json.loads(default_config.read_text())==stock
+    switch('on')
+    picker(True)
+    assert not EVENTS and not nonstream and original_hash()==digest
+    save('toggle',dict(original_status=True,external_models_hidden=True,plugin_absent=True,
+                       provider_menu_restored=True,no_inference=True))
+    raise SystemExit(0)
 if os.environ.get('CASE') == 'retirement':
     # A single new external conversation, followed by consent and a real simulated user turn.
     initial_ids=transcripts()
@@ -258,6 +300,10 @@ if os.environ.get('CASE') == 'retirement':
     original_bytes=original_file().read_bytes()
     assert any(e['prompt'] and e['port']==19001 for e in EVENTS)
     EVENTS.clear()
+    assert 'OpenModelBridge is off.' in admin('omb claude off',[])
+    paused=admin('uninstall',[('Continue removal','yes')])
+    assert 'omb claude on' in paused and not EVENTS and original_file().read_bytes()==original_bytes
+    assert 'OpenModelBridge is on.' in admin('omb claude on',[])
     cwd=os.getcwd()
     os.chdir('project')
     try:

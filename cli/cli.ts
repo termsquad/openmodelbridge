@@ -13,7 +13,7 @@ async function main() {
     return
   }
   if (!op || op === '--help' || op === '-h') {
-    console.log('OpenModelBridge\n  npx openmodelbridge setup\n  omb\n  omb update\n  npx openmodelbridge@latest update\n  npx openmodelbridge uninstall')
+    console.log('OpenModelBridge\n  npx openmodelbridge setup\n  omb\n  omb claude off\n  omb claude on\n  omb update\n  npx openmodelbridge@latest update\n  npx openmodelbridge uninstall')
     return
   }
   guard()

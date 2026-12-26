@@ -350,8 +350,11 @@ assert previous_plugin and plugin_snapshot()==previous_plugin
 menu('Manage a provider.')
 preserved=[p.read_bytes() for p in tracked]
 offer('0.2.4','plugin-valid')
+toggle('off')
 update('Updated OpenModelBridge to v0.2.4')
 intact()
+assert directory() == directory(original) != str(profile)
+toggle('on')
 assert (app/'dist/plugin/hooks/extra.js').is_file()
 assert json.loads((app/'dist/plugin/.claude-plugin/plugin.json').read_text())['version']=='0.2.0'
 menu('Updated provider menu.')

@@ -8,7 +8,7 @@
 
 ## Install the preview
 
-Use **0.1.0-experimental.6** on a fresh isolated account. Repeating setup does not upgrade the launcher.
+Use **0.1.0-experimental.7** on a fresh isolated account. Repeating setup does not upgrade the launcher.
 
 If you tested the previous name, use that preview's original local package to uninstall it first. Setup stops if it finds an existing preview installation. OpenModelBridge keeps its own profile in `~/.local/share/openmodelbridge-claude`. It leaves earlier profiles, credentials and history in place. Sign in through Claude Code and use `omb` to connect providers in the new profile. Historical validation reports retain the names used during testing.
 
@@ -21,7 +21,7 @@ Setup uses `~/.local/bin` if that directory comes before Claude Code on PATH and
 Until publication, use the local archive in an empty directory outside your projects. Keep the archive for removal. Replace the sample path with its absolute path.
 
 ```sh
-npm_config_omit=optional npm_config_ignore_scripts=true npx --yes --package=/path/to/openmodelbridge-0.1.0-experimental.6.tgz openmodelbridge setup
+npm_config_omit=optional npm_config_ignore_scripts=true npx --yes --package=/path/to/openmodelbridge-0.1.0-experimental.7.tgz openmodelbridge setup
 ```
 
 Alternatively, install the preview locally to use the shorter commands. Keep this directory for removal.
@@ -29,7 +29,7 @@ Alternatively, install the preview locally to use the shorter commands. Keep thi
 ```sh
 mkdir -p ~/openmodelbridge-preview
 cd ~/openmodelbridge-preview
-npm install --omit=optional --ignore-scripts /path/to/openmodelbridge-0.1.0-experimental.6.tgz
+npm install --omit=optional --ignore-scripts /path/to/openmodelbridge-0.1.0-experimental.7.tgz
 npx openmodelbridge setup
 ```
 
@@ -42,6 +42,19 @@ Use the interactive picker for provider changes. Only a verified fresh start can
 **Returning to Claude.** Select Claude in `/model` and continue the conversation. Some external models produce reasoning without the [signature Claude requires](https://platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting). OpenModelBridge automatically omits those blocks from completed turns only in the copy sent to Claude. Saved history, visible replies, signed blocks and tool exchanges stay intact.
 
 If omitting a block would empty a message or change an unfinished tool turn, the gateway stops before sending the request. Continue with the previous provider or start a new Claude conversation in those cases. A blocked session can leave uninstall pending.
+
+### Turn the integration off or on
+
+Run either command in a separate terminal, then reopen `claude`.
+
+| Command | Next launch |
+| --- | --- |
+| `omb claude off` | Use your original Claude Code profile, login, history, picker and status line. OpenModelBridge adds no models, commands, hooks or status line. |
+| `omb claude on` | Return to your OpenModelBridge profile, provider selections and status line preference. This is the default after installation. |
+
+The choice persists across launches and updates. Open sessions keep their original profile. Resume and continue only see the selected profile's conversations. Switching profiles copies no history or login data. If uninstall needs to resume an external session, turn the integration back on first.
+
+The gateway keeps running so existing sessions and in-memory keys survive the switch. Both modes use the launcher, version check and tool sandbox. Protected paths can still appear in permission details. To remove the launcher and stop the gateway, use uninstall.
 
 ### Compatibility and isolation
 

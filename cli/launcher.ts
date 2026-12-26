@@ -1,13 +1,35 @@
-import { profile } from './platform.js'
+import { lstatSync } from 'node:fs'
+import { dir, profile } from './platform.js'
+import { json, write } from './runtime.js'
+
+// Keep this independent of picker refreshes, profile settings and runtime upgrades.
+const modeFile = dir + '/claude-mode.json'
+
+export function claudeMode(): 'on' | 'off' {
+  const stat = lstatSync(modeFile, { throwIfNoEntry: false })
+  if (!stat) return 'on'
+  if (!stat.isFile() || stat.uid !== process.getuid!() || stat.mode & 0o077) throw Error()
+  const mode = json(modeFile)
+  if (mode !== 'on' && mode !== 'off') throw Error()
+  return mode
+}
+
+export function setClaudeMode(mode: 'on' | 'off') {
+  if (claudeMode() !== mode) write(modeFile, mode)
+}
 
 // Only merge settings the caller already put on the command line. Inlining
 // file contents could expose secrets in the process list.
-export function launchArgs(args: string[], models: string[], env: NodeJS.ProcessEnv) {
+export function launchArgs(args: string[], models: string[] | null, env: NodeJS.ProcessEnv) {
   const rest = [...args]
   let input: any = {}
   let found = false
   for (let i = 0; i < rest.length && rest[i] !== '--'; i++) {
     const flag = rest[i]
+    if (models === null && /^--(?:fallback-)?model(?:=|$)/.test(flag)) {
+      const id = flag.includes('=') ? flag.slice(flag.indexOf('=') + 1) : rest[i + 1]
+      if (id?.startsWith('omb/')) throw Error()
+    }
     if (flag === '--setting-sources' || flag.startsWith('--setting-sources=')) {
       const sources = flag.includes('=') ? flag.split('=')[1] : rest[++i]
       if (!sources?.split(',').includes('user')) throw Error()
@@ -27,6 +49,13 @@ export function launchArgs(args: string[], models: string[], env: NodeJS.Process
   if (typeof permissions !== 'object' || Array.isArray(permissions) ||
       ('deny' in permissions && !Array.isArray(permissions.deny))) throw Error()
   const policy = profile({ permissions })
+  // The original profile still needs tool isolation while the gateway holds keys.
+  if (models === null) {
+    if (input.model?.startsWith('omb/') || input.env?.CLAUDE_CONFIG_DIR ||
+        Object.values(input.modelOverrides ?? {}).some(id => String(id).startsWith('omb/'))) throw Error()
+    const settings = { ...input, sandbox: policy.sandbox, permissions: policy.permissions }
+    return ['--settings', JSON.stringify(settings), ...rest]
+  }
   const route: Record<string, string> = { ...policy.env }
   // A retry without prior reasoning would silently change the conversation.
   route.CLAUDE_CODE_DISABLE_REPLAYED_THINKING_PROBE = '1'

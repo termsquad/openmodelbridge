@@ -121,6 +121,7 @@ case "${1:-main}" in
     ;;
   unsigned) sed -i 's|exec env -i PATH=|exec env -i CASE=unsigned PATH=|' "$lab/isolate" ;;
   pair) sed -i 's|exec env -i PATH=|exec env -i CASE=pair PATH=|' "$lab/isolate" ;;
+  toggle) sed -i 's|exec env -i PATH=|exec env -i CASE=toggle PATH=|' "$lab/isolate" ;;
   retirement) sed -i 's|exec env -i PATH=|exec env -i CASE=retirement PATH=|' "$lab/isolate" ;;
   *) exit 2 ;;
 esac

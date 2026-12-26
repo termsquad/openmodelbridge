@@ -49,6 +49,22 @@ test('the command-line policy pins tool confinement without excluding project se
   assert.equal(merged.permissions.defaultMode, 'plan')
 })
 
+test('off keeps tool isolation without injecting any integration settings', () => {
+  const args = ['--continue', '-p', 'one two']
+  const result = launchArgs(['--settings', '{"theme":"dark"}', ...args], null, {})
+  assert.deepEqual(result.slice(2), args)
+  const { sandbox, permissions, ...user } = JSON.parse(result[1])
+  assert.deepEqual(user, { theme: 'dark' })
+  assert.equal(sandbox.allowUnsandboxedCommands, false)
+  assert.ok(permissions.deny.some(rule => rule.includes('openmodelbridge-claude')))
+  assert.throws(() => launchArgs(['--settings', '{"sandbox":{"enabled":false}}'], null, {}))
+  for (const flag of ['--model', '--fallback-model']) {
+    assert.throws(() => launchArgs([flag, 'omb/ci/shared'], null, {}))
+    assert.throws(() => launchArgs([flag + '=omb/ci/shared'], null, {}))
+  }
+  assert.throws(() => launchArgs(['--settings', '{"model":"omb/ci/shared"}'], null, {}))
+})
+
 test('launcher preserves ordinary arguments and settings while pinning transport', () => {
   const ordinary = ['--resume', 'session-id', '-p', 'one two', '--', '--settings']
   const result = launchArgs(ordinary, ['omb/ci/shared'], { NO_PROXY: 'internal' })
