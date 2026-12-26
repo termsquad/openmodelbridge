@@ -1,5 +1,7 @@
 # Plugin and hook update validation
 
+Historical report for [commit e7372e4](https://github.com/termsquad/openccmodels/tree/e7372e46994bf3f0d251ac06a9ce3441d9eb5b95). Use that checkout to reproduce these runs. See the [current update guide](../../updates.md) for the supported installation format.
+
 Linux x64 with Node 22.24.0, Go 1.22.2 and Claude Code 2.1.354. The package checks use empty account homes and the interactive suites use a separate synthetic profile. Provider traffic and the npm update registry are confined to loopback. Guest preparation downloads the toolchain and dependencies. No login, live inference, release or publication is required.
 
 ## Reproduction

@@ -38,19 +38,12 @@ wait "$compile"
 cp "$lab/compiled" dist/gateway
 (cd gateway && gofmt -w *.go && go test ./... && go vet ./...)
 cp gateway/*.go export/gateway/
-if [[ ${1:-main} == package || ${1:-main} == update || ${1:-main} == bridge ]]; then
+if [[ ${1:-main} == package || ${1:-main} == update ]]; then
   cp -r scripts package-lock.json export/
-  if [[ $1 != package ]]; then
+  if [[ $1 == update ]]; then
     # This disposable test build must never leave the guest.
-    loopback() {
-      sed -i 's|https://registry.npmjs.org|http://127.0.0.1:19009|' gateway/update.go
-      sed -i 's|https://api.cheaperinference.com|http://127.0.0.1:19009|' gateway/state.go
-    }
-    loopback
-    if [[ $1 == bridge ]]; then
-      ln -s "$PWD/node_modules" previous/node_modules
-      (cd previous && loopback && npm run pack:linux)
-    fi
+    sed -i 's|https://registry.npmjs.org|http://127.0.0.1:19009|' gateway/update.go
+    sed -i 's|https://api.cheaperinference.com|http://127.0.0.1:19009|' gateway/state.go
   fi
   bash qa/package.sh "$lab" "$1"
   exit

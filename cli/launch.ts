@@ -16,17 +16,13 @@ try {
     .filter((m: unknown) => typeof m === 'string' && m.startsWith('occ/'))
   const args = process.argv.slice(2)
   const plugin = dir + '/dist/plugin'
-  // A pre-upgrade gateway stages only flat JS files on the bridge release.
-  // Leave its existing marketplace plugin active until the first full exchange.
-  const inline = meta.inlinePlugin || existsSync(plugin)
-  const root = inline ? plugin : dir + '/market/plugin'
   for (const path of ['/.claude-plugin/plugin.json', '/hooks/hooks.json', '/hooks/register.js'])
-    if (!existsSync(root + path)) throw Error()
+    if (!existsSync(plugin + path)) throw Error()
   execOriginal(
     meta.original,
     args.length === 1 && ['--version', '-v', '--help', '-h'].includes(args[0])
       ? args
-      : launchArgs(inline ? ['--plugin-dir', plugin, ...args] : args, models, process.env),
+      : launchArgs(['--plugin-dir', plugin, ...args], models, process.env),
   )
 } catch (error) {
   console.error(

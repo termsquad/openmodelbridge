@@ -1,4 +1,14 @@
-import { run } from './platform.js'
+import { dir, run } from './platform.js'
+import { json } from './runtime.js'
+
+// A compatible installation exchanges the plugin and runtime together.
+export const protocol = '2'
+export function installation() {
+  const installed = json(dir + '/package.json')
+  if (installed.protocol !== protocol)
+    throw Error('Existing installation uses an incompatible format. Use its original package for removal.')
+  return installed
+}
 
 // Extend only after revalidating picker hooks, routing and tool confinement.
 export const supported = '2.1.354'

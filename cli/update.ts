@@ -1,5 +1,5 @@
 import { ask } from './install.js'
-import { detectVersion } from './compatibility.js'
+import { detectVersion, installation } from './compatibility.js'
 import { checkLauncher, checkPairShell, dir } from './platform.js'
 import { control, ensure, json } from './runtime.js'
 import { accountBuild } from './target.js'
@@ -37,12 +37,7 @@ export async function update() {
   }
   checkPairShell()
   checkLauncher()
-  const installed = json(dir + '/package.json')
-  if (installed.protocol !== '1') {
-    console.error('This preview predates safe updates. Use its documented removal procedure.')
-    process.exitCode = 1
-    return
-  }
+  const installed = installation()
   const original = json(dir + '/install.json').original
   const Claude = detectVersion(original)
   const blocked = installed.claude !== Claude

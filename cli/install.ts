@@ -10,7 +10,7 @@ import {
 } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { preparePlugin } from './plugin.js'
-import { checkVersion } from './compatibility.js'
+import { checkVersion, installation, protocol } from './compatibility.js'
 import { accountBuild } from './target.js'
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
@@ -44,7 +44,6 @@ import {
 } from './platform.js'
 const meta = dir + '/install.json'
 const root = fileURLToPath(new URL('../', import.meta.url))
-const market = 'openccmodels-local'
 export async function ask(prompt: string) {
   if (!stdin.isTTY || !stdout.isTTY) throw Error('Use an independent interactive terminal.')
   const term = createInterface({ input: stdin, output: stdout })
@@ -115,28 +114,13 @@ export function line(enabled: boolean) {
   write(meta, { ...m, installed: { ...m.installed, statusLine }, line: enabled })
 }
 
-// Earlier previews installed a marketplace copy. Only remove it on retirement.
-function removePlugin() {
-  const m = json(meta)
-  if (m.inlinePlugin) return
-  if (!m.pluginRemoved) {
-    run(m.original, 'plugin', 'uninstall', 'openccmodels@' + market, '--scope', 'user')
-    m.pluginRemoved = true
-    write(meta, m)
-  }
-  if (!m.marketRemoved) {
-    run(m.original, 'plugin', 'marketplace', 'remove', market)
-    write(meta, { ...m, marketRemoved: true })
-  }
-}
-
 export async function setup() {
   if (!stdin.isTTY || !stdout.isTTY) throw Error('Use an independent interactive terminal.')
   checkPairShell()
   const firstInstall = !existsSync(meta)
   const version = json(root + 'package.json').version
-  if (!firstInstall && json(dir + '/package.json').version !== version)
-    throw Error('Existing preview differs. Use its matching uninstall command before reinstalling.')
+  if (!firstInstall && installation().version !== version)
+    throw Error('Existing installation differs. Use occ update to check for updates.')
   const { original, file } = originalCLI(firstInstall ? undefined : json(meta).original)
   checkPlatform()
   selectProfile(firstInstall)
@@ -166,7 +150,7 @@ export async function setup() {
     try {
       cpSync(root + 'dist', dir + '/dist', { recursive: true })
       if (accountBuild) symlinkSync('dist/package.json', dir + '/package.json')
-      else write(dir + '/package.json', { type: 'module', version })
+      else write(dir + '/package.json', { type: 'module', version, protocol })
       for (const name of ['client', 'service', 'control'])
         run(
           'openssl',
@@ -191,22 +175,20 @@ export async function setup() {
       write(dir + '/state.json', { Sessions: {} })
       cpSync(root + 'plugin', dir + '/dist/plugin', { recursive: true })
       preparePlugin(dir + '/dist', original)
-      const base = before
-      const installed = merge(base, own)
+      const installed = merge(before, own)
       serviceCreated = provisionService()
       write(meta, {
         original,
         before: {
-          model: base.model,
-          permissions: base.permissions,
-          modelPicker: base.modelPicker,
-          statusLine: base.statusLine,
-          env: base.env ? {} : undefined,
+          model: before.model,
+          permissions: before.permissions,
+          modelPicker: before.modelPicker,
+          statusLine: before.statusLine,
+          env: before.env ? {} : undefined,
         },
-        installed: { ...own, modelPicker: base.modelPicker, statusLine: base.statusLine },
+        installed: { ...own, modelPicker: before.modelPicker, statusLine: before.statusLine },
         statusConsent,
         service: serviceCreated,
-        inlinePlugin: true,
       })
       pid = (await ensure()).PID
       write(settings, installed)
@@ -289,20 +271,13 @@ export async function finish(data: Snapshot) {
   checkLauncher()
   // The native picker may replace the validation profile's initial model.
   if (privatePair && current.model !== m.installed.model) delete m.installed.model
-  // Check for conflicts before changing either the plugin or the gateway.
-  restore(current, m.before, m.installed)
-  removePlugin()
-  const restored = restore(json(settings), m.before, m.installed)
+  const restored = restore(current, m.before, m.installed)
   if (restored.model?.startsWith('occ/')) {
     if (m.before.model) restored.model = m.before.model
     else delete restored.model
   }
   await control('purge')
   stopGateway(m.service, data.PID)
-  for (const key of ['enabledPlugins', 'extraKnownMarketplaces']) {
-    if (!m.inlinePlugin && !m.originalPluginKeys.includes(key) && Object.keys(restored[key] ?? {}).length === 0)
-      delete restored[key]
-  }
   write(settings, restored)
   removeLauncher()
   rmSync(dir, { recursive: true })

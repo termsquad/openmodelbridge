@@ -2,9 +2,11 @@ import { spawnSync } from 'node:child_process'
 import { isDeepStrictEqual as same } from 'node:util'
 import { launcherPath, checkLauncher } from './platform.js'
 import { control, ensure } from './runtime.js'
+import { installation } from './compatibility.js'
 import { ask, finish } from './install.js'
 
 export async function retire() {
+  installation()
   checkLauncher()
   await ensure()
   const locked = await control('freeze')

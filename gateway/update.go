@@ -214,17 +214,11 @@ func stage(dir string, pkg release, data []byte, claude string) error {
 	}
 	old := filepath.Join(dir, "dist")
 	expected := readInstall(old)
-	if expected.Protocol != "1" || !newer(expected.Version, pkg.Version) {
+	if expected.Protocol != "2" || !newer(expected.Version, pkg.Version) {
 		return bad
 	}
 	expected.Version = pkg.Version
-	// Older control clients cannot authorize a change of the Claude pin.
-	if claude != "" {
-		if !regexp.MustCompile(`^(0|[1-9][0-9]*)([.](0|[1-9][0-9]*)){2}$`).MatchString(claude) {
-			return bad
-		}
-		expected.Claude = claude
-	}
+	expected.Claude = claude
 	candidate := readInstall(next)
 	// The installed validator checks the new digest against the extracted
 	// files and runs Claude's plugin checks before the runtime can be swapped.
@@ -276,6 +270,9 @@ func (s *gateway) updateControl(w http.ResponseWriter, r *http.Request, a action
 }
 
 func (s *gateway) applyUpdate(ctx context.Context, version, claude string) string {
+	if !regexp.MustCompile(`^(0|[1-9][0-9]*)([.](0|[1-9][0-9]*)){2}$`).MatchString(claude) {
+		return "invalid"
+	}
 	u := s.updates
 	u.mu.Lock()
 	pkg := u.offer

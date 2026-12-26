@@ -60,7 +60,7 @@ def package(version, failure):
                 if entry.name == 'package/dist/package.json' and failure in ('pin-only','compatible-claude'):
                     doc['claude'] = '2.1.355'
                 if failure == 'incompatible':
-                    doc['protocol'] = '2'
+                    doc['protocol'] = 'unsupported'
                 if entry.name == 'package/package.json':
                     doc.pop('dependencies',None)  # No remote SDK resolution for the recovery fixture.
                     manifest = doc
@@ -178,6 +178,9 @@ assert len(requests)==seen
 print('PASS: shared cache, six-hour expiry, status, non-interactive refusal and cancellation')
 
 old = version_now()
+assert control('upgrade', Model=version).get('Problem') == 'invalid'
+assert version_now()==old and not any(r.endswith('.tgz') for r in requests)
+print('PASS: missing Claude version rejected before download')
 # Two idle launchers must block replacement, even without any inference.
 children=[sp.Popen(['claude','-p'],stdin=sp.PIPE,stdout=sp.DEVNULL,stderr=sp.DEVNULL) for _ in range(2)]
 try:

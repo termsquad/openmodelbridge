@@ -56,26 +56,28 @@ assert config['sandbox']['failIfUnavailable'] and config['statusLine']
 assert config['env']['ANTHROPIC_BASE_URL'] == 'https://127.0.0.1:19003'
 assert launcher.is_symlink() and (home/'.local/bin/occ').is_symlink()
 assert os.access(app/'dist/gateway',os.X_OK)
-if manifest['version'] != '0.1.0-experimental.3':
-    assert not (app/'market').exists()
-    plugin = app/'dist/plugin'
-    assert not (plugin/'commands.test.ts').exists()
-    assert not list((app/'dist').glob('.validation-*'))
-    hooks = plugin/'hooks/hooks.json'
-    hooks.rename(plugin/'saved')
-    try:
-        assert run('claude','--continue').returncode != 0
-    finally:
-        (plugin/'saved').rename(hooks)
+plugin = app/'dist/plugin'
+assert (plugin/'.claude-plugin/plugin.json').is_file()
+assert not (plugin/'commands.test.ts').exists()
+assert not list((app/'dist').glob('.validation-*'))
+hooks = plugin/'hooks/hooks.json'
+hooks.rename(plugin/'saved')
+try:
+    assert run('claude','--continue').returncode != 0
+finally:
+    (plugin/'saved').rename(hooks)
 setup()
 assert settings.read_bytes() == snapshot
-# A previous preview copied its launcher into the account. Running setup again
-# must never report success while silently retaining the old implementation.
+# Neither setup nor maintenance may silently operate on an incompatible installation.
 installed_manifest = app/'package.json'
 current = installed_manifest.read_bytes()
-installed_manifest.write_text('{"type":"module"}')
+installed_manifest.write_text('{"type":"module","protocol":"unsupported"}')
 try:
-    assert 'Existing preview' in dialog(['npx','openccmodels','setup'], 'Existing preview', '')
+    for op in ('uninstall','setup','update'):
+        assert 'Existing installation' in dialog(['npx','openccmodels',op], 'Existing installation', '')
+        assert settings.read_bytes()==snapshot and (app/'dist/gateway').exists()
+    installed_manifest.write_text(json.dumps({**json.loads(current), 'version':'0.0.0'}))
+    assert 'Existing installation differs' in dialog(['npx','openccmodels','setup'],'Existing installation differs','')
 finally:
     installed_manifest.write_bytes(current)
 assert run('claude','--version').stdout.startswith('2.1.354 ')
@@ -115,7 +117,10 @@ archive = next(original.parent.glob('openccmodels-*.tgz'))
 npx = ['npx','--yes','--package='+str(archive),'openccmodels']
 assert 'Ready.' in dialog([*npx,'setup'],'Provider number or name','')
 assert run('claude','--version').stdout.startswith('2.1.354 ')
+unrelated = {'enabledPlugins': {}, 'extraKnownMarketplaces': {}}
+settings.write_text(json.dumps({**json.loads(settings.read_text()), **unrelated}))
 assert 'OpenCCModels removed.' in dialog([*npx,'uninstall'],'Continue removal','yes')
+assert json.loads(settings.read_text()) == unrelated
 assert stock.read_bytes() == before and not app.exists() and not launcher.is_symlink()
 print('PASS: standalone tarball through npx --package')
 

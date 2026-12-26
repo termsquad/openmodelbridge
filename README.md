@@ -8,7 +8,7 @@
 
 ## Install the preview
 
-Use **0.1.0-experimental.4** on a fresh isolated account. Stop using experimental.0. Project settings could weaken its tool sandbox. The first two previews predate the update protocol. Retire them safely using their matching archives. Repeating setup does not upgrade the launcher.
+Use **0.1.0-experimental.5** on a fresh isolated account. Use the matching installer to remove an incompatible installation before setting up this preview. Repeating setup does not upgrade the launcher.
 
 The preview targets native Linux x64 and Claude Code 2.1.354. It requires Node.js 22.15+ on the 22.x line or Node.js 24+, npm, OpenSSL, socat, util-linux flock and Bubblewrap with working unprivileged user and network namespaces. The archive includes the Go gateway and compiled CLI. Installation needs no compiler, administrator privileges or TermSquad account.
 
@@ -19,7 +19,7 @@ Setup uses `~/.local/bin` if that directory comes before Claude Code on PATH and
 Until publication, use the local archive in an empty directory outside your projects. Keep the archive for removal. Replace the sample path with its absolute path.
 
 ```sh
-npm_config_omit=optional npm_config_ignore_scripts=true npx --yes --package=/path/to/openccmodels-0.1.0-experimental.4.tgz openccmodels setup
+npm_config_omit=optional npm_config_ignore_scripts=true npx --yes --package=/path/to/openccmodels-0.1.0-experimental.5.tgz openccmodels setup
 ```
 
 Alternatively, install the preview locally to use the shorter commands. Keep this directory for removal.
@@ -27,7 +27,7 @@ Alternatively, install the preview locally to use the shorter commands. Keep thi
 ```sh
 mkdir -p ~/openccmodels-preview
 cd ~/openccmodels-preview
-npm install --omit=optional --ignore-scripts /path/to/openccmodels-0.1.0-experimental.4.tgz
+npm install --omit=optional --ignore-scripts /path/to/openccmodels-0.1.0-experimental.5.tgz
 npx openccmodels setup
 ```
 
@@ -95,7 +95,7 @@ After official npm publication, install with `npx openccmodels setup`. The gatew
 
 Close Claude sessions with `/exit`. Run `occ update` in a separate terminal, review both versions and answer `y` to install. If the command is missing, use `npx openccmodels@latest update` from a clean directory. Both commands require an existing installation with the update protocol. Never run registry commands for an unpublished package name.
 
-Starting with experimental.4, one confirmation updates the gateway, CLI, plugin and its hook modules together. The next `claude` session loads the new commands. Settings, history and connected providers stay in place. Earlier preview gateways require a [bridge release](docs/updates.md#plugin-and-hook-updates) with the same plugin fingerprint before accepting plugin changes. Normal system or gateway restarts still clear RAM-only credentials. See [updates and publishing](docs/updates.md) for compatibility limits, rollback and the disabled release workflow.
+One confirmation updates the gateway, CLI, plugin and its hook modules together. The next `claude` session loads the new commands. Settings, history and connected providers stay in place. Normal system or gateway restarts still clear RAM-only credentials. See [updates and publishing](docs/updates.md) for compatibility limits, rollback and the disabled release workflow.
 
 ## Safe removal
 
