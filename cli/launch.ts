@@ -1,24 +1,24 @@
 #!/usr/bin/env node
 import { existsSync } from 'node:fs'
-import { guard, checkPairShell, dir, execOriginal, selectProfile } from './platform.js'
+import { guard, checkPairShell, dir, execLocked, launchCommand, selectProfile } from './platform.js'
 import { preferences } from './preferences.js'
 import { json } from './runtime.js'
 import { claudeMode, launchArgs } from './launcher.js'
 import { checkVersion, versionError } from './compatibility.js'
 
-// The updater imports this entry point without invoking the CLI.
+// Imports by the updater and the locked preflight must not start another launcher.
 if (process.argv[1]) await main()
 
-async function main() {
+export async function main(args?: string[]) {
   try {
     guard()
+    if (!args) return execLocked(process.argv.slice(2))
     checkPairShell()
     const enabled = claudeMode() === 'on'
     if (enabled) selectProfile()
     else if (process.env.CLAUDE_CONFIG_DIR) throw Error()
     const meta = await preferences(() => json(dir + '/install.json'))
     checkVersion(meta.original)
-    const args = process.argv.slice(2)
     const info = args.length === 1 && ['--version', '-v', '--help', '-h'].includes(args[0])
     let models: string[] | null = null
     if (enabled) {
@@ -30,7 +30,7 @@ async function main() {
         .filter((m: unknown) => typeof m === 'string' && m.startsWith('omb/'))
       if (!info) args.unshift('--plugin-dir', plugin)
     }
-    execOriginal(
+    launchCommand(
       meta.original,
       info ? args : launchArgs(args, models, process.env),
     )

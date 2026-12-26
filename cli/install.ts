@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  renameSync,
   rmSync,
   rmdirSync,
 } from 'node:fs'
@@ -30,7 +31,9 @@ import { control, dir, ensure, json, run, settings, write } from './runtime.js'
 
 import {
   checkPairShell,
+  lockFile,
   privatePair,
+  profileDir,
   selectProfile,
   profile,
   originalCLI,
@@ -45,6 +48,7 @@ import {
   stopGateway,
 } from './platform.js'
 const meta = dir + '/install.json'
+export const finalRemoval = profileDir + '/.openmodelbridge-removing.json'
 const root = fileURLToPath(new URL('../', import.meta.url))
 export async function ask(prompt: string) {
   if (!stdin.isTTY || !stdout.isTTY) throw Error('Use an independent interactive terminal.')
@@ -58,13 +62,29 @@ export async function ask(prompt: string) {
 export async function setup() {
   if (!stdin.isTTY || !stdout.isTTY) throw Error('Use an independent interactive terminal.')
   checkPairShell()
+  // Refuse conflicting launchers before creating a new profile.
+  const create = !existsSync(profileDir) && !existsSync(meta)
+  if (create) {
+    originalCLI()
+  }
+  checkPlatform()
+  selectProfile(create)
+  const end = lockFile('retire')
+  try {
+    if (existsSync(removing) || existsSync(finalRemoval))
+      throw Error('Removal pending. Run uninstall to finish.')
+    await configure()
+  } finally {
+    end()
+  }
+}
+
+async function configure() {
   const firstInstall = !existsSync(meta)
   const version = json(root + 'package.json').version
   if (!firstInstall && installation().version !== version)
     throw Error('Existing installation differs. Use omb update to check for updates.')
   const { original, file } = originalCLI(firstInstall ? undefined : json(meta).original)
-  checkPlatform()
-  selectProfile(firstInstall)
   checkVersion(original)
   if (firstInstall) {
     const before = existsSync(settings) ? json(settings) : {}
@@ -252,12 +272,20 @@ export async function finish() {
     write(removing, { clean: true })
   }
   for (const name of readdirSync(dir)) {
-    if (name !== 'removing.json' && name !== 'retire.lock' && name !== 'sessions.lock')
+    if (name !== 'removing.json' && name !== 'sessions.lock')
       rmSync(dir + '/' + name, { recursive: true, force: true })
   }
-  rmSync(dir + '/sessions.lock')
-  rmSync(dir + '/retire.lock')
-  rmSync(removing)
-  rmdirSync(dir)
+  // Keep the checkpoint reachable until the last lock and directory are gone.
+  renameSync(removing, finalRemoval)
+  finishDirectory()
+}
+
+export function finishDirectory() {
+  if (json(finalRemoval).clean !== true) throw Error('Removal pending. Invalid checkpoint.')
+  if (existsSync(dir)) {
+    rmSync(dir + '/sessions.lock', { force: true })
+    rmdirSync(dir)
+  }
+  rmSync(finalRemoval)
   console.log('OpenModelBridge removed.')
 }

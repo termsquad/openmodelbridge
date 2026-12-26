@@ -2,18 +2,23 @@ import { spawnSync } from 'node:child_process'
 import { isDeepStrictEqual as same } from 'node:util'
 import { existsSync } from 'node:fs'
 import { preferences, removing } from './preferences.js'
-import { launcherPath, checkLauncher, lockFile } from './platform.js'
+import { dir, launcherPath, checkLauncher, lockFile } from './platform.js'
 import { control, ensure } from './runtime.js'
 import { installation } from './compatibility.js'
 import { claudeMode } from './launcher.js'
-import { ask, finish } from './install.js'
+import { ask, finish, finishDirectory, finalRemoval } from './install.js'
 
 export async function retire() {
-  if (!process.stdin.isTTY || !process.stdout.isTTY || process.env.CLAUDECODE)
-    throw Error('Use an independent interactive terminal.')
   const end = lockFile('retire')
   let release: (() => void) | undefined
   try {
+    if (!existsSync(dir + '/install.json') && !existsSync(removing) && !existsSync(finalRemoval)) return
+    if (!process.stdin.isTTY || !process.stdout.isTTY || process.env.CLAUDECODE)
+      throw Error('Use an independent interactive terminal.')
+    if (existsSync(finalRemoval)) {
+      console.log('Resuming removal.')
+      return finishDirectory()
+    }
     release = lockFile('sessions')
     if (existsSync(removing)) {
       console.log('Resuming removal.')

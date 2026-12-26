@@ -123,11 +123,12 @@ export function run(bin: string, ...args: string[]) {
 export function checkPlatform() {
   try {
     run('/usr/bin/flock', '--version')
+    run('/bin/bash', '-p', '-c', 'mapfile -d "" -t args </dev/null')
     run('bwrap', '--unshare-user', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--', '/usr/bin/true')
     run('socat', '-V')
     run('openssl', 'version')
   } catch {
-    throw Error('Activation blocked. Check flock, Bubblewrap, unprivileged namespaces, socat and OpenSSL.')
+    throw Error('Activation blocked. Check Bash, flock, Bubblewrap, unprivileged namespaces, socat and OpenSSL.')
   }
   if (
     existsSync('/etc/claude-code') ||
@@ -393,17 +394,37 @@ export function removeLauncher(resuming = false) {
   }
   for (const [path] of links) rmSync(path, { force: true })
 }
-export function execOriginal(original: string, args: string[]) {
+// Node closes non-stdio descriptors on execve. Keep the same flock in Bash
+// while Node validates the installation, then replace Bash with Claude.
+export function execLocked(args: string[]) {
+  const script = [
+    'set -e',
+    'mapfile -d "" -t command < <("$@")',
+    'wait "$!"',
+    '(( ${#command[@]} >= 2 ))',
+    'if [[ -n ${command[0]} ]]; then export CLAUDE_CONFIG_DIR="${command[0]}"; fi',
+    'exec -- "${command[@]:1}"',
+  ].join('\n')
+  const preflight = 'const [entry, ...args] = process.argv.splice(1); await (await import(entry)).main(args)'
+  const argv = ['/usr/bin/flock', '-s', '-n', '-F', dir + '/sessions.lock',
+    '/bin/bash', '-p', '-c', script, 'claude', node, '--input-type=module', '-e', preflight, '--', entry, ...args]
+  process.execve!(argv[0], argv, process.env as Record<string, string>)
+}
+
+export function launchCommand(original: string, args: string[]) {
   accessSync(original, constants.X_OK)
   if (!isAbsolute(original) || realpathSync(original) === entry) throw Error()
-  const argv = ['/usr/bin/flock', '-s', '-n', '-F', dir + '/sessions.lock', original, ...args]
-  process.execve!(argv[0], argv, process.env as Record<string, string>)
+  // Only NUL-delimited data crosses the pipe. Never interpret arguments as shell code.
+  process.stdout.write([process.env.CLAUDE_CONFIG_DIR ?? '', original, ...args, ''].join('\0'))
 }
 
 // flock operates on the open file description. The parent keeps its copy
 // across async work and the kernel releases it even on abrupt termination.
 export function lockFile(name: 'preferences' | 'sessions' | 'retire', shared = false) {
-  const fd = openSync(dir + '/' + name + '.lock', constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600)
+  // The profile outlives installation and removal, including the final rmdir.
+  const fd = name === 'retire'
+    ? openSync(profileDir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+    : openSync(dir + '/' + name + '.lock', constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600)
   const wait = name === 'preferences' ? ['-w', '15'] : ['-n']
   const result = spawnSync('/usr/bin/flock', [shared ? '-s' : '-x', ...wait, '3'],
     { stdio: ['ignore', 'ignore', 'ignore', fd] })

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { privatePair, selectProfile } from './platform.js'
+import { privatePair, profileDir, selectProfile } from './platform.js'
 import { existsSync, readFileSync } from 'node:fs'
 import { type Speed, codes, names, parseCommand, readyLabel, render } from './config.js'
 import { control, dir, ensure, guard } from './runtime.js'
@@ -19,15 +19,16 @@ async function main() {
   }
   guard()
   if (existsSync(removing) && op !== 'uninstall') throw Error('Removal pending. Run uninstall to finish.')
-  if (op !== 'setup' && existsSync(dir + '/install.json')) selectProfile()
+  if (op !== 'setup' && op !== 'uninstall' && existsSync(dir + '/install.json')) selectProfile()
   switch (op) {
     case 'setup':
       return setup()
     case 'update':
       return update()
     case 'uninstall':
-      if (existsSync(dir + '/install.json') || existsSync(removing)) await (await import('./retire.js')).retire()
-      return
+      if (!existsSync(profileDir) && !existsSync(dir)) return
+      selectProfile()
+      return (await import('./retire.js')).retire()
     case 'render': {
       const input = JSON.parse(readFileSync(0, 'utf8'))
       const Session = input.session_id,

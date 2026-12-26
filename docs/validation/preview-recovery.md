@@ -27,3 +27,34 @@ The private `openmodelbridge-0.1.0-experimental.9.tgz` from the package case has
 - After verification, consent and purge, uninstall records a digest of the intended restored profile settings. Recovery can continue after a process interruption without storing a second copy of the user's profile. Tests simulate process termination, not loss of the filesystem or power. Normal RAM-only limitations apply if the gateway itself dies.
 - The terminal helper applies zero soft and hard core limits and clears [process dumpability](https://man7.org/linux/man-pages/man2/PR_SET_DUMPABLE.2const.html) before reading input. It shares the gateway's memory policy and sends the key directly over local mTLS. This does not protect against a compromised terminal, administrator or arbitrary same-account code.
 - A token count checks the authorized provider without persisting a selection. An empty complete catalog clears removed models. A missing data array or failed page leaves the previous catalog stale. Migration checks complete SSE events with LF, CRLF or CR, optional spaces and multiline JSON. Events over 1 MiB fail verification. A successful native turn still requires the separate transcript checks.
+
+## Follow-up to the experimental.9 review
+
+Scope is limited to the launch lock, interrupted final cleanup and concurrent setup and uninstall. Findings 1 and 2 remain accepted and unchanged. The package version stays private and unchanged. Use the job ID and digest to distinguish local builds.
+
+### Reproductions and fixes
+
+- On the original code at `b9c1afc`, job `356fc5c3-2bf2-4875-8bc3-85a09c3534f7` recorded the version probe running under an exclusive session lock. It also reached removal consent while setup was waiting for a provider choice. The regression run stopped at the concurrency case.
+- On the same baseline, job `c36911df-41f6-4b00-a7e9-b6b693e8068c` killed uninstall immediately before the final `rmdir`. Uninstall then returned success without removing the empty directory. Setup refused it.
+- A descriptor probe in job `c0acf2e4-e014-4c9a-a1d8-db1fe5d8e584` showed that the session lock did not survive Node's `process.execve` on the tested runtime. The launcher now acquires the shared lock with `flock -F` before reading the mode, recovering preferences or calling the original CLI. Bash holds that lock while Node prepares the command, checks the child exit status and replaces itself with Claude. Arguments travel through an anonymous pipe as NUL-delimited data. There is no resident shell or temporary argument file.
+- Setup and uninstall take the same exclusive maintenance lock on the dedicated profile directory. This inode survives deletion of the application directory. During an authorized migration, only the session lock is released. The maintenance lock stays held.
+- The final cleanup moves the existing clean checkpoint into the retained profile before unlinking the session lock. The same uninstall command can finish removing the empty directory or clear the checkpoint if the directory is already gone. Setup refuses a pending removal. Recovery requires the original package and a filesystem that supports atomic rename between the two sibling directories. It does not infer ownership of unmarked directories left by older builds.
+
+### Remote verification
+
+Run the cases listed below with `bash qa/run.sh <case>` in separate TermSquad guests. All use the pinned Claude Code distribution and synthetic data on loopback. The package tests inject process termination through a test-only Node preload. They exercise process interruption on a live filesystem.
+
+| Case | Remote job | Observation |
+| --- | --- | --- |
+| `main` | `0b3d0ad0-eb6d-4962-bdeb-9c0d7b2640a3` | All 13 groups and the independent routing check passed. |
+| `launcher` | `dab2b18d-96b4-4980-9935-e3f0de86ae7b` | All seven checks passed, including the negative control. Deliberately invoking the original executable with the shared profile still reached the alternate mock (`outside_launcher_safe=false`). |
+| `retirement` | `fa8e5a87-c6a5-4cc6-9bb0-2dbd17a8c52c` | Migration waited for the user's next turn, preserved the transcript prefix, reached the native mock and removed the application. |
+| `profiles` | `bd30cc78-f8ef-433c-94f2-e10ee10014bc` | Normal resume stayed isolated. Forks, branches, background children and missing startup authorization were blocked. |
+| `pair` | `64e3bd6a-ea87-4a31-be46-d43c04021e56` | A picker change back to Claude after disconnect preserved the mock conversation. |
+| `providers` | `e0b5e8e6-3318-4509-92d7-d0a583102954` | All four external mock routes, return to Claude and idle speed display passed. |
+| `package` | `74262fa7-a44e-41b4-8bb3-d6d5576cb05d` | The exclusive lock prevented both preference recovery and the version probe. The probe and final executable both observed the shared lock. Empty, multiline and shell-like arguments stayed literal. Both setup/uninstall orders rejected the competing operation. |
+| `update` | `c144be76-f122-4fc6-bc3f-943a2ce052ec` | Two idle launchers blocked upgrade and uninstall. Mock registry, rollback, recovery and plugin replacement checks passed. |
+
+The package run interrupted the same uninstall after restoring settings, unlinking the launcher, deleting `install.json`, deleting `sessions.lock`, immediately before `rmdir` and immediately after it. Setup refused all four late checkpoints. Retrying uninstall finished removal, repeating it succeeded and a subsequent archive install worked. The stock settings stayed byte-identical.
+
+All eight documented cases passed with confirmed guest cleanup. The runs included 19 Node tests against the compiled TypeScript, Go tests and `go vet`. The private package case produced SHA-256 `5cf47415ece3513379f847ef7defbc71bf95de17e88e3c1e249da1edc074209e`. Nothing was published.

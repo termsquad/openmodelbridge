@@ -1,4 +1,5 @@
 """Exercise the actual npm artifact as a signed-out user in a network namespace."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -143,6 +144,24 @@ saved = original.with_suffix('.saved')
 original.rename(saved)
 try:
     original.write_text("""#!/bin/sh
+touch original-called
+if /usr/bin/flock -xn "$HOME/.local/share/openmodelbridge/sessions.lock" true; then
+    touch missing-lock
+fi
+if [ "$1" = --version ]; then echo '2.1.354 (Claude Code)'; else printf '%s\\0' "$@"; fi
+""")
+    original.chmod(0o755)
+    with (app/'sessions.lock').open() as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert run('claude','--version').returncode != 0
+        assert not Path('original-called').exists(), 'Version probe ran under exclusive lock'
+    args = ['--', '$(touch unexpected-launch)', '', 'two\nlines', "a'b"]
+    result = run('claude', *args)
+    assert result.returncode == 0 and result.stdout.endswith('\0'.join([*args,'']))
+    assert not Path('unexpected-launch').exists() and not Path('missing-lock').exists()
+    assert Path('original-called').exists()
+    print('PASS: shared lock covers the version probe and final exec with literal arguments')
+    original.write_text("""#!/bin/sh
 if [ "$1" = --version ]; then
     echo '2.1.355 (Claude Code)'
 else
@@ -163,9 +182,11 @@ fault = Path.cwd()/'fault.mjs'
 fault.write_text("""
 import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
-for (const name of ['renameSync','rmSync']) {
+for (const name of ['renameSync','rmSync','rmdirSync']) {
   const original = fs[name]
   fs[name] = (...args) => {
+    if (name==='rmdirSync' && args[0] === process.env.STOP_BEFORE)
+      process.kill(process.pid,'SIGKILL')
     const result = original(...args)
     if (args[name==='renameSync'?1:0] === process.env.STOP_AFTER)
       process.kill(process.pid,'SIGKILL')
@@ -177,6 +198,14 @@ syncBuiltinESMExports()
 cli = app/'dist/cli.js'
 assert run('node','--import',fault,cli,'status-line','off',STOP_AFTER=str(settings)).returncode == -9
 assert 'statusLine' not in json.loads(settings.read_text())
+# A refused launcher must not replay even an already pending preference write.
+pending = [app/'preference.json', app/'install.json', settings]
+with (app/'sessions.lock').open() as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    checkpoint = [path.read_bytes() for path in pending]
+    assert run('claude','--continue').returncode != 0
+    assert [path.read_bytes() for path in pending] == checkpoint
+print('PASS: exclusive maintenance blocks launch before preference recovery')
 assert run('node',cli,'status-line','on').returncode == 0
 with ThreadPoolExecutor(6) as pool:
     ops = [('providers', ''),('status-line','off'),('status-line','on')]*4
@@ -202,14 +231,46 @@ print('PASS: protected gateway helper owns the key prompt with zero core limits'
 assert 'CheaperInference' in dialog(['omb'],'Provider number or name','')
 toggle('off')
 package_cli=Path('node_modules/openmodelbridge/dist/cli.js')
+for first, prompt, answer, second in [
+    ('setup','Provider number',b'\r','uninstall'),
+    ('uninstall','Continue removal',b'cancel\r','setup'),
+]:
+    pid,fd=terminal.start('node',str(package_cli),first)
+    try:
+        assert prompt in terminal.read(fd,2)
+        other,out=terminal.start('node',str(package_cli),second)
+        try:
+            screen=terminal.read(out,2)
+            assert 'Another operation is in progress' in screen, (first,second,screen)
+        finally:
+            terminal.stop(other,out)
+        os.write(fd,answer)
+        terminal.read(fd,3)
+    finally:
+        terminal.stop(pid,fd)
+    assert json.loads(settings.read_text())==config and launcher.is_symlink()
+print('PASS: setup and uninstall exclude one another in both orders')
 for point in [settings,launcher]:
     dialog(['env','STOP_AFTER='+str(point),'node','--import',str(fault),str(package_cli),'uninstall'],
            'Continue removal' if point==settings else 'Resuming removal','yes')
     assert app.exists() and json.loads(settings.read_text()) == {}
     assert launcher.is_symlink() == (point==settings)
+for stop, point in [
+    ('STOP_AFTER',app/'install.json'), ('STOP_AFTER',app/'sessions.lock'),
+    ('STOP_BEFORE',app), ('STOP_AFTER',app),
+]:
+    dialog(['env',stop+'='+str(point),'node','--import',str(fault),str(package_cli),'uninstall'],
+           'Resuming removal','')
+    assert not (app/'install.json').exists()
+    assert app.exists() == (stop=='STOP_BEFORE' or point!=app)
+    if point!=app/'install.json':
+        assert not (app/'sessions.lock').exists()
+    assert 'Removal pending' in dialog(['npx','openmodelbridge','setup'],'Removal pending','')
 assert 'OpenModelBridge removed.' in dialog(['npx','openmodelbridge','uninstall'],'OpenModelBridge removed.','')
+print('PASS: uninstall resumes after metadata deletion and on both sides of rmdir')
 assert not launcher.is_symlink() and not (home/'.local/bin/omb').is_symlink()
 assert not app.exists() and original.exists() and stock.read_bytes() == before
+assert run('node',package_cli,'uninstall').returncode == 0
 assert json.loads(settings.read_text()) == {}
 print('PASS: offline npx, identity refusal, setup twice, launcher, omb, uninstall and restoration')
 
