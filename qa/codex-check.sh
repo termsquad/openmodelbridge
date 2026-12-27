@@ -27,7 +27,7 @@ node_modules/.bin/tsc
 node --test qa/*.test.mjs
 wait "$cli"
 wait "$build"
-(cd gateway && go test ./... && go vet ./...) &
+(cd gateway && go test ./... && go test -tags omb_lab -run Codex ./... && go vet ./...) &
 checks=$!
 mkdir "$lab/home" "$lab/project"
 cp qa/codex.py qa/codex_fixed.py experiments/local/terminal.py "$lab/"

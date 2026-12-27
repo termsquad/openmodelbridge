@@ -184,3 +184,59 @@ func TestCodexSwitch(t *testing.T) {
 		t.Fatal("switch")
 	}
 }
+
+func TestCodexNativeRoundTrip(t *testing.T) {
+	g, _ := sessionFixture(t)
+	const model = "gpt-5.4"
+	if g.codexStart("other", nativeID) || g.codexStart("unknown", "gpt-unknown") {
+		t.Fatal("foreign model admitted")
+	}
+	if !labBuild {
+		if g.codexStart("s", model) {
+			t.Fatal("mock available outside lab")
+		}
+		return
+	}
+	if !g.codexStart("s", model) {
+		t.Fatal("lab startup")
+	}
+	hits := 0
+	g.client.Transport = captureTransport(func(r *http.Request) (*http.Response, error) {
+		hits++
+		if r.URL.String() != "http://127.0.0.1:19010/v1/responses" || r.Header.Get("Authorization") != "Bearer synthetic-only" ||
+			r.Header.Get("X-Api-Key") != "" || r.Header.Get("Thread-Id") != "" {
+			t.Fatal("unexpected native destination or headers")
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader("data: {}\n\n"))}, nil
+	})
+	request := func(id string, auth ...string) int {
+		r := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{"model":"`+id+`",`+prompt+`}`))
+		r.Header.Set("Thread-Id", "s")
+		for _, value := range auth {
+			r.Header.Add("Authorization", value)
+		}
+		w := httptest.NewRecorder()
+		g.responses(w, r)
+		return w.Code
+	}
+	confirm := func(from, to string) {
+		for _, op := range []string{"codex-prepare", "codex-selection"} {
+			if !g.codexControl(action{Op: op, Source: "terminal", Session: "s", From: from, Model: to, Requested: to}) {
+				t.Fatal("switch failed")
+			}
+		}
+	}
+	const auth = "Bearer synthetic-only"
+	if request(model) != 400 || request(model, "Bearer other") != 400 || request(model, auth, auth) != 400 ||
+		request(model, auth) != 200 || request(cheaperID) != 403 {
+		t.Fatal("native admission")
+	}
+	confirm(model, cheaperID)
+	if request(model, auth) != 403 || request(cheaperID, auth) != 400 {
+		t.Fatal("native credential or old route accepted")
+	}
+	confirm(cheaperID, model)
+	if request(cheaperID) != 403 || request(model, auth) != 200 || hits != 2 {
+		t.Fatal("return retained old authorization")
+	}
+}

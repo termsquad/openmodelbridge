@@ -30,7 +30,7 @@ assert mode in ('resume', 'fixed-rpc', 'fixed-tui')
 fixed = None
 
 
-def bridge(op=None, payload=None, thread_id=None, **fields):
+def bridge(op=None, payload=None, thread_id=None, auth=None, expected=200, **fields):
     ctx = ssl.create_default_context(cafile=str(runtime / 'service.crt'))
     name = 'control' if op else 'client'
     ctx.load_cert_chain(runtime / (name + '.crt'), runtime / (name + '.key'))
@@ -39,9 +39,12 @@ def bridge(op=None, payload=None, thread_id=None, **fields):
             conn.request('POST', '/control', json.dumps(dict(Op=op, **fields)))
         else:
             assert thread_id
-            conn.request('POST', '/v1/responses', json.dumps(payload), {'Thread-Id': thread_id})
+            headers = {'Thread-Id': thread_id}
+            if auth:
+                headers['Authorization'] = auth
+            conn.request('POST', '/v1/responses', json.dumps(payload), headers)
         res = conn.getresponse()
-        assert res.status == 200, (op, res.status)
+        assert res.status == expected, (op, res.status)
         return json.loads(res.read()) if op else res.read()
 
 
@@ -81,6 +84,9 @@ class Mock(BaseHTTPRequestHandler):
             assert self.path == '/v1/responses'
             if fixed:
                 stream = fixed.relay(self.headers, body)
+                if stream is None:
+                    self.send_error(403)
+                    return
             else:
                 assert 'authorization' not in self.headers
                 assert self.headers.get_all('thread-id') == [thread]
@@ -97,7 +103,7 @@ class Mock(BaseHTTPRequestHandler):
         else:
             assert self.headers.get_all('authorization') == ['Bearer ' + expected] and 'x-api-key' not in self.headers
         if fixed and not slot:
-            assert self.path == '/v1/responses' and self.headers.get_all('x-lab-relay') == ['fixed']
+            assert self.path == '/v1/responses' and 'thread-id' not in self.headers
         if slot:
             assert self.path.endswith('/v1/messages') and body['stream']
             assert 'FIRST_MARKER' in str(body) and 'client_metadata' not in body
@@ -255,6 +261,7 @@ console.log(JSON.stringify(codexModels(JSON.parse(readFileSync(0,'utf8')))))
                 fixed.run_rpc(proc, rpc, turn)
         else:
             fixed.run_tui()
+        fixed.check_revocation()
         assert not fixed.failed.is_set() and calls == [0, 1, 2, 3, 4, 0]
         assert not (home / '.codex/auth.json').exists()
         print('PASS', mode, 'single thread, visible history and synthetic credentials', calls)

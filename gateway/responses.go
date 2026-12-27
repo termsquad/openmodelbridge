@@ -20,9 +20,28 @@ type codexThread struct {
 	busy       bool
 }
 
+func codexMockModel(id string) bool {
+	return labBuild && id == "gpt-5.4"
+}
+
+// Slot zero here is a loopback Responses fixture. Never resolve it through
+// the Claude origin, credentials or model allowlist.
+func (s *gateway) codexRoute(id string) (int, string, string) {
+	if codexMockModel(id) {
+		return 0, id, ""
+	}
+	slot, model := s.route(id)
+	if slot > 0 {
+		if key := s.credential(slot); key != "" {
+			return slot, model, key
+		}
+	}
+	return -1, "", ""
+}
+
 func (s *gateway) codexStart(id, model string) bool {
-	slot, _ := s.route(model)
-	if !validSession.MatchString(id) || slot <= 0 || s.credential(slot) == "" || s.codex[id] != nil || s.Frozen {
+	slot, _, _ := s.codexRoute(model)
+	if !validSession.MatchString(id) || slot < 0 || s.codex[id] != nil || s.Frozen {
 		return false
 	}
 	if s.codex == nil {
@@ -43,9 +62,9 @@ func (s *gateway) codexControl(a action) bool {
 	}
 	p := t.pending
 	t.pending = proposal{}
-	slot, _ := s.route(a.Model)
+	slot, _, _ := s.codexRoute(a.Model)
 	now := time.Now()
-	if s.Frozen || t.busy || slot <= 0 || s.credential(slot) == "" ||
+	if s.Frozen || t.busy || slot < 0 ||
 		a.Source != "terminal" || a.From != t.model || a.Model == t.model ||
 		a.Requested != a.Model || (t.revision == 0 && !now.Before(t.startUntil)) {
 		return false
@@ -66,7 +85,7 @@ func (s *gateway) responses(w http.ResponseWriter, r *http.Request) {
 	thread := r.Header.Get("Thread-Id")
 	if r.Method != "POST" || r.URL.Path != "/v1/responses" || r.URL.RawQuery != "" ||
 		len(r.Header.Values("Thread-Id")) != 1 || !validSession.MatchString(thread) ||
-		len(r.Header.Values("Authorization")) != 0 || len(r.Header.Values("X-Api-Key")) != 0 ||
+		len(r.Header.Values("X-Api-Key")) != 0 ||
 		r.Header.Get("Content-Encoding") != "" {
 		reject(w, 400)
 		return
@@ -79,22 +98,22 @@ func (s *gateway) responses(w http.ResponseWriter, r *http.Request) {
 		reject(w, 400)
 		return
 	}
+	auth := r.Header.Values("Authorization")
+	native := codexMockModel(input.Model)
+	if (native && (len(auth) != 1 || auth[0] != "Bearer synthetic-only")) || (!native && len(auth) != 0) {
+		reject(w, 400)
+		return
+	}
 	payload, tools := input.messages()
 	if payload == nil {
 		reject(w, 400)
 		return
 	}
 	s.mu.Lock()
-	slot, model := s.route(input.Model)
+	slot, model, key := s.codexRoute(input.Model)
 	t := s.codex[thread]
-	if s.Frozen || slot <= 0 || t == nil || t.model != input.Model || t.busy ||
+	if s.Frozen || slot < 0 || t == nil || t.model != input.Model || t.busy ||
 		(t.revision == 0 && !time.Now().Before(t.startUntil)) {
-		s.mu.Unlock()
-		reject(w, 403)
-		return
-	}
-	key := s.credential(slot)
-	if key == "" {
 		s.mu.Unlock()
 		reject(w, 403)
 		return
@@ -111,6 +130,10 @@ func (s *gateway) responses(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 	}()
 
+	if native {
+		s.mockCodexResponse(w, r, b)
+		return
+	}
 	payload["model"] = model
 	if slot == routerPlus {
 		payload["provider"] = obj{"allow_fallbacks": false}
@@ -143,4 +166,26 @@ func (s *gateway) responses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respondSSE(w, res.Body, tools)
+}
+
+func (s *gateway) mockCodexResponse(w http.ResponseWriter, r *http.Request, body []byte) {
+	req, err := http.NewRequestWithContext(r.Context(), "POST", "http://127.0.0.1:19010/v1/responses", bytes.NewReader(body))
+	if err != nil {
+		reject(w, 500)
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", r.Header.Get("Authorization"))
+	res, err := s.client.Do(req)
+	if err != nil {
+		reject(w, 502)
+		return
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "text/event-stream" {
+		reject(w, 502)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	_, _ = io.Copy(w, res.Body)
 }

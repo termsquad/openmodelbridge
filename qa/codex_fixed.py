@@ -1,11 +1,10 @@
 """Loopback-only probe of model changes within a single Codex provider."""
-from contextlib import closing
-import http.client
 import json
 import os
 from pathlib import Path
 import threading
 import time
+import uuid
 
 import terminal
 
@@ -50,24 +49,30 @@ stream_max_retries = 0
 class FixedProbe:
     def __init__(self, profile, models, bridge):
         configure(profile, models)
+        self.profile = profile
         self.models = models
         self.bridge = bridge
         self.thread = None
+        self.enrolled = threading.Event()
         self.failed = threading.Event()
         self.lock = threading.Lock()
         self.armed = False
         self.history = []
+        self.tui = False
+        self.blocked_titles = 0
+
+    def enroll(self, thread):
+        assert thread and not self.enrolled.is_set()
+        self.bridge('codex-start', Source='startup', Session=thread, Model=self.models[0])
+        self.thread = thread
+        self.enrolled.set()
 
     def prepare(self, index):
         slot = ROUTE[index]
         model = self.models[slot]
         assert not self.failed.is_set() and len(self.history) == index * 2
         print('selecting', LABELS[slot], 'for turn', index + 1)
-        # The driver supplies explicit control actions. Only external turns
-        # use the existing Go adapter and its external-only thread registry.
-        if slot == 1:
-            self.bridge('codex-start', Source='startup', Session=self.thread, Model=model)
-        elif slot:
+        if index:
             for op in ('codex-prepare', 'codex-selection'):
                 self.bridge(op, Session=self.thread, From=self.models[ROUTE[index - 1]],
                             Model=model, Requested=model, Source='terminal')
@@ -80,29 +85,36 @@ class FixedProbe:
 
     def relay(self, headers, body):
         # Consume exactly one prearranged request. No grant is issued here.
+        assert self.enrolled.wait(5)
         with self.lock:
+            # The TUI requests a structured title on a temporary thread.
+            # Refuse it before it can consume a user turn or reach a mock.
+            ids = headers.get_all('thread-id')
+            schema = body.get('text', {}).get('format', {}).get('schema', {})
+            if (self.tui and not self.blocked_titles and ids and len(ids) == 1
+                    and ids[0] and ids[0] != self.thread and not body.get('tools')
+                    and schema.get('required') == ['title']):
+                self.blocked_titles += 1
+                print('blocked separate title request')
+                return None
             assert self.armed and not self.failed.is_set()
             self.armed = False
             assert headers.get_all('authorization') == ['Bearer synthetic-only']
             assert 'x-api-key' not in headers and 'content-encoding' not in headers
-            ids = headers.get_all('thread-id')
             assert ids and len(ids) == 1 and ids[0]
             assert body['model'] == self.models[self.slot] and body['stream']
             assert not body.get('previous_response_id') and not body.get('store')
             assert self.marker in str(body['input'])
-            if self.thread is None:
-                # The PTY has no thread/start result. Observe the first mock ID.
-                assert not self.slot and not self.history
-                self.thread = ids[0]
             assert ids == [self.thread]
-        if self.slot:
-            return self.bridge(payload=body, thread_id=self.thread)
-        with closing(http.client.HTTPConnection('127.0.0.1', 19010, timeout=5)) as conn:
-            conn.request('POST', '/v1/responses', json.dumps(body), {
-                'Authorization': headers['authorization'], 'X-Lab-Relay': 'fixed'})
-            res = conn.getresponse()
-            assert res.status == 200
-            return res.read()
+            auth = None if self.slot else headers['authorization']
+        return self.bridge(payload=body, thread_id=self.thread, auth=auth)
+
+    def check_revocation(self):
+        assert not self.armed and len(self.history) == len(ROUTE) * 2
+        probe = dict(model=self.models[ROUTE[-2]], stream=True, input=[
+            dict(type='message', role='user', content=[dict(type='input_text', text='DENY')])])
+        self.bridge(payload=probe, thread_id=self.thread, expected=403)
+        print('previous external route rejected after return')
 
     def observe(self, slot, headers, body):
         with self.lock:
@@ -128,13 +140,13 @@ class FixedProbe:
         assert sorted((m['model'], m['displayName']) for m in data) == sorted(zip(self.models, LABELS))
         result = rpc(proc, 'thread/start', approvalPolicy='never', sandbox='read-only')
         assert result['modelProvider'] == 'omb' and result['model'] == self.models[0]
-        self.thread = result['thread']['id']
-        assert self.thread
+        self.enroll(result['thread']['id'])
         for i in range(len(ROUTE)):
             model = self.prepare(i)
             turn(proc, self.thread, self.marker, self.reply, **({'model': model} if i else {}))
 
     def run_tui(self):
+        self.tui = True
         os.environ['TERM'] = 'xterm-256color'
         pid, fd = terminal.start('codex', '--no-alt-screen', '-a', 'never', '-s', 'read-only')
 
@@ -160,6 +172,7 @@ class FixedProbe:
             terminal.read(fd, 1)
             for i, slot in enumerate(ROUTE):
                 if i:
+                    print('opening picker')
                     submit('/model')
                     menu = wait_for('picker', 'SelectModel', *LABELS).split('SelectModel', 1)[1]
                     order = sorted(LABELS, key=menu.index)
@@ -167,6 +180,18 @@ class FixedProbe:
                     terminal.read(fd, .6)
                 self.prepare(i)
                 submit(self.marker)
+                if not i:
+                    # In this fresh guest the CLI creates one session file.
+                    # Use its filename only, independently of the HTTP request.
+                    deadline = time.monotonic() + 4
+                    while time.monotonic() < deadline:
+                        files = list((self.profile / 'sessions').rglob('rollout-*.jsonl'))
+                        if files:
+                            assert len(files) == 1
+                            self.enroll(str(uuid.UUID(files[0].stem[-36:])))
+                            break
+                        time.sleep(.05)
+                    assert self.enrolled.is_set()
                 wait_for('reply', self.reply)
                 terminal.read(fd, .4)
         finally:
