@@ -39,23 +39,25 @@ synthetic. The native control uses a simulated API key, without ChatGPT login.
 The Python fixture stands in for a trusted terminal controller. It selects the
 models programmatically and drives prepare/selection over the control identity.
 A test-only HTTP relay checks the Codex thread header and forwards requests over
-mTLS with the inference identity. The relay buffers output and is unsuitable
-for deployment. The Go adapter streams text and validates tool calls before
-releasing them. Unit tests cover tool conversion and invalid input. No real
-shell tool is executed by Codex in this test.
+mTLS with the inference identity. The original relay buffered output. The
+[follow-up](consent.md) streams it in the lab. The Go adapter validates tool
+calls before releasing them. Unit tests cover tool conversion and invalid
+input. No real shell tool is executed by Codex in this resume test.
 
 The [fixed-provider follow-up](fixed-provider.md) exercises the interactive
 picker on a new OMB thread. It preserves the original resume control above.
 The [picker observer](picker.md) then replaced scripted switch grants with
 correlated messages from the official TUI and app-server in the lab.
+The [consent and tool tests](consent.md) add a native confirmation form,
+an external-only profile and a restricted workspace edit.
 
 ## Remaining activation criteria
 
-- Verify an official same-thread round trip between native and external
-  inference, including human authorization and a safe return to OpenAI.
-- Verify the origin of user consent, status fields, tool confinement, streaming
-  latency and cancellation. The current model list is a projection of the
-  Messages catalogs for the test controller.
+- A mixed profile would need a supported same-thread round trip between
+  native and external inference, including a safe return to OpenAI.
+- Validate the consent and isolation boundaries outside the synthetic fixture,
+  status fields, streaming latency and cancellation. The current model list
+  is a projection of the Messages catalogs for the test controller.
 - Replace the fixture relay with an authenticated, confined client path.
   Keep control credentials unreachable from tools. The lab registry is
   independent of Claude and deliberately loses its grants on restart.
