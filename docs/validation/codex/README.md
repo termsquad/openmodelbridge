@@ -50,6 +50,8 @@ The [picker observer](picker.md) then replaced scripted switch grants with
 correlated messages from the official TUI and app-server in the lab.
 The [consent and tool tests](consent.md) add a native confirmation form,
 an external-only profile and a restricted workspace edit.
+The [fork experiment](forks.md) keeps the native and OMB routes separate
+and checks an automatic transition between related threads in one terminal.
 
 ## Remaining activation criteria
 
