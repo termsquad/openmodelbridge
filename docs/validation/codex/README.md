@@ -46,12 +46,14 @@ shell tool is executed by Codex in this test.
 
 The [fixed-provider follow-up](fixed-provider.md) exercises the interactive
 picker on a new OMB thread. It preserves the original resume control above.
+The [picker observer](picker.md) then replaced scripted switch grants with
+correlated messages from the official TUI and app-server in the lab.
 
 ## Remaining activation criteria
 
 - Verify an official same-thread round trip between native and external
   inference, including human authorization and a safe return to OpenAI.
-- Verify native picker integration, status fields, tool confinement, streaming
+- Verify the origin of user consent, status fields, tool confinement, streaming
   latency and cancellation. The current model list is a projection of the
   Messages catalogs for the test controller.
 - Replace the fixture relay with an authenticated, confined client path.
