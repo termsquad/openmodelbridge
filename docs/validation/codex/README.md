@@ -52,6 +52,9 @@ The [consent and tool tests](consent.md) add a native confirmation form,
 an external-only profile and a restricted workspace edit.
 The [fork experiment](forks.md) keeps the native and OMB routes separate
 and checks an automatic transition between related threads in one terminal.
+The [authentication check](auth.md) exercises the built-in provider with
+synthetic ChatGPT data. A separate owner-only script checks sign-in without
+the gateway or any model requests.
 
 ## Remaining activation criteria
 
