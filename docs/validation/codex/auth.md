@@ -5,7 +5,21 @@ native route. The next check uses Codex CLI 0.180.0's built-in OpenAI
 provider and a **synthetic ChatGPT profile**. A separate, owner-operated
 login check has no connection to the mock gateway.
 
-## Private sign-in only
+## Owner sign-in from the standard CLI
+
+The owner used the official Codex CLI in a disposable Linux x64 guest.
+The default profile had no active login before the check. The owner ran
+`codex login` in the guest terminal. A separate `codex login status` in
+the same account, without a `CODEX_HOME` override, confirmed ChatGPT as the
+login method. The check required no OpenAI API key, OMB gateway, launcher
+or external provider. Only the result of the status check was reported.
+
+This verifies the local login method. It does not establish access to a
+particular model or authorize sharing account credentials with OMB. Keep
+the login terminal private and destroy the guest after the check. Never
+export the profile or use it in the mock tests below.
+
+## Optional private device sign-in
 
 Only the owner can perform this step. Use a fresh, disposable Linux x64
 guest, a regular user, Node.js 22.15+ and npm in the standard system path,
@@ -79,6 +93,12 @@ limit ChatGPT sign-in to first-party inference. The user-owned authentication
 check above cannot validate the combined product.
 
 ## Remote evidence, 2026-12-27
+
+The owner sign-in check used stock Codex CLI 0.180.0 independently of
+the checkout at `3a5d816`. Guest `f8f37d8f-30d5-4124-85b6-3be0d81f5103`
+reported a signed-out default profile first. After the owner signed in,
+the CLI status command exited 0 and matched the ChatGPT login method.
+The check used no model requests and exported no profile.
 
 The login rehearsal started from `d4502b2` and is committed as `4f5eb3c`.
 The PTY cancellation case reaches the local confirmation prompt, types
