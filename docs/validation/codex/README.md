@@ -44,6 +44,9 @@ for deployment. The Go adapter streams text and validates tool calls before
 releasing them. Unit tests cover tool conversion and invalid input. No real
 shell tool is executed by Codex in this test.
 
+The [fixed-provider follow-up](fixed-provider.md) exercises the interactive
+picker on a new OMB thread. It preserves the original resume control above.
+
 ## Remaining activation criteria
 
 - Verify an official same-thread round trip between native and external

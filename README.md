@@ -2,7 +2,7 @@
 
 **Your favorite models, in Claude Code.**
 
-**Codex CLI is still in the [offline laboratory](docs/validation/codex/README.md).** Codex 0.180.0 rejects changing an OpenAI thread to a different provider on resume. This build leaves the original `codex` command and profile untouched.
+**Codex CLI remains experimental and disabled for accounts.** In an [isolated test](docs/validation/codex/fixed-provider.md), Codex 0.180.0 switched between simulated GPT and four external providers through `/model` in a new OMB thread. [Existing OpenAI threads](docs/validation/codex/README.md) keep their original provider. This build leaves the original `codex` command and profile untouched.
 
 [OpenModelBridge](https://github.com/termsquad/openmodelbridge) is an experimental local extension for the original Claude Code CLI. One Go process routes Messages requests. A TypeScript installer configures the native model picker, a local mod and a compact status line.
 
