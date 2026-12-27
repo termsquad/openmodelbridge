@@ -3,7 +3,7 @@
 set -euo pipefail
 probe=${1:-resume}
 case "$probe" in
-  resume|fixed-rpc|fixed-tui|picker) ;;
+  resume|fixed-rpc|fixed-tui|picker|external) ;;
   *) exit 2 ;;
 esac
 test "$#" -le 1
@@ -11,7 +11,7 @@ test ! -e .git && test ! -e "$HOME/.codex" && test ! -e /etc/codex || exit 2
 lab=$(mktemp -d "$(getent passwd "$(id -u)" | cut -d: -f6)/omb.XXXXXXXX")
 trap 'rm -rf -- "$lab"' EXIT
 extras=()
-if [[ $probe == picker ]]; then
+if [[ $probe == picker || $probe == external ]]; then
   extras+=(ws@8.18.3)
   cp qa/codex_picker.mjs "$lab/"
 fi

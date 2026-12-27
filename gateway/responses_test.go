@@ -185,6 +185,23 @@ func TestCodexSwitch(t *testing.T) {
 	}
 }
 
+func TestCodexCancel(t *testing.T) {
+	g, _ := sessionFixture(t)
+	g.codexStart("s", cheaperID)
+	change := action{Op: "codex-prepare", Source: "terminal", Session: "s", From: cheaperID, Model: commandID, Requested: commandID}
+	if !g.codexControl(change) {
+		t.Fatal("prepare")
+	}
+	change.Op = "codex-cancel"
+	if !g.codexControl(change) || g.codexControl(change) {
+		t.Fatal("cancellation must consume one matching proposal")
+	}
+	change.Op = "codex-selection"
+	if g.codexControl(change) || g.codex["s"].model != cheaperID || codexRequest(g, commandID, prompt).Code != 403 {
+		t.Fatal("revived canceled model")
+	}
+}
+
 func TestCodexNativeRoundTrip(t *testing.T) {
 	g, _ := sessionFixture(t)
 	const model = "gpt-5.4"

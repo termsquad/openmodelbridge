@@ -18,9 +18,11 @@ LABELS = ['LabGPT', 'LabCI', 'LabCC', 'LabRP', 'LabFW']
 ROUTE = [0, 1, 2, 3, 4, 0]
 
 
-def configure(profile, models):
+def configure(profile, models, first):
     rows = []
     for i, slug in enumerate(models):
+        if i < first:
+            continue
         rows.append(dict(
             slug=slug, display_name=LABELS[i], priority=i, description='Loopback mock',
             visibility='list', supported_in_api=True, shell_type='unified_exec',
@@ -33,7 +35,7 @@ def configure(profile, models):
     catalog.write_text(json.dumps(dict(models=rows)))
     (profile / 'config.toml').write_text(f'''
 model_provider = "omb"
-model = "{models[0]}"
+model = "{models[first]}"
 model_catalog_json = {json.dumps(str(catalog))}
 openai_base_url = "http://127.0.0.1:19012/v1"
 check_for_update_on_startup = false
@@ -45,15 +47,16 @@ name = "OpenModelBridge"
 base_url = "http://127.0.0.1:19011/v1"
 wire_api = "responses"
 supports_websockets = false
-requires_openai_auth = true
+requires_openai_auth = {str(first == 0).lower()}
 request_max_retries = 0
 stream_max_retries = 0
 ''')
 
 
 class FixedProbe:
-    def __init__(self, profile, models, bridge):
-        configure(profile, models)
+    def __init__(self, profile, models, bridge, external_only=False):
+        self.first = 1 if external_only else 0
+        configure(profile, models, self.first)
         self.profile = profile
         self.models = models
         self.bridge = bridge
@@ -97,6 +100,9 @@ class FixedProbe:
             # The TUI requests a structured title on a temporary thread.
             # Refuse it before it can consume a user turn or reach a mock.
             ids = headers.get_all('thread-id')
+            if self.first:
+                assert 'authorization' not in headers and 'chatgpt-account-id' not in headers
+                assert body['model'] in self.models[1:]
             schema = body.get('text', {}).get('format', {}).get('schema', {})
             if (self.tui and not self.blocked_titles and ids and len(ids) == 1
                     and ids[0] and ids[0] != self.thread and not body.get('tools')
@@ -106,7 +112,8 @@ class FixedProbe:
                 return None
             assert self.armed and not self.failed.is_set()
             self.armed = False
-            assert headers.get_all('authorization') == ['Bearer synthetic-only']
+            if not self.first:
+                assert headers.get_all('authorization') == ['Bearer synthetic-only']
             assert 'x-api-key' not in headers and 'content-encoding' not in headers
             assert ids and len(ids) == 1 and ids[0]
             assert body['model'] == self.models[self.slot] and body['stream']
@@ -119,7 +126,8 @@ class FixedProbe:
     def check_denied(self, slot):
         probe = dict(model=self.models[slot], stream=True, input=[
             dict(type='message', role='user', content=[dict(type='input_text', text='DENY')])])
-        self.bridge(payload=probe, thread_id=self.thread, expected=403)
+        self.bridge(payload=probe, thread_id=self.thread, expected=403,
+                    auth=None if slot else 'Bearer synthetic-only')
 
     def check_revocation(self):
         assert not self.armed and len(self.history) == len(self.route) * 2
@@ -173,7 +181,9 @@ class FixedProbe:
             listener.listen(1)
             listener.settimeout(8)
             args.extend(['--remote', 'unix://' + path])
-            self.route = [0, 0, *random.SystemRandom().sample(range(1, 5), 4), 0]
+            remaining = list(range(self.first + 1, 5))
+            random.SystemRandom().shuffle(remaining)
+            self.route = [self.first] * 3 + remaining + [self.first]
         pid, fd = terminal.start(binary, *args)
 
         def wait_for(stage, *tokens):
@@ -193,32 +203,58 @@ class FixedProbe:
             terminal.read(fd, .3)
             os.write(fd, b'\r')
 
+        def menu_order():
+            submit('/model')
+            labels = LABELS[self.first:]
+            menu = wait_for('picker', 'SelectModel', *labels).split('SelectModel', 1)[1]
+            if self.first:
+                assert 'LabGPT' not in menu
+            return sorted(labels, key=menu.index)
+
+        def pick(order, target):
+            os.write(fd, str(order.index(LABELS[target]) + 1).encode())
+
         try:
             if remote:
                 with listener, listener.accept()[0] as peer:
                     cred = peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
                     assert struct.unpack('3i', cred)[:2] == (pid, os.getuid())
                     os.unlink(path)
-                    proxy = subprocess.Popen(['node', lab / 'codex_picker.mjs', str(peer.fileno()), binary],
+                    proxy = subprocess.Popen(['node', lab / 'codex_picker.mjs', str(peer.fileno()), binary,
+                                              self.models[self.first]],
                                              pass_fds=(peer.fileno(),), start_new_session=True)
             wait_for('startup', 'Codex')
             terminal.read(fd, 1)
             for i, slot in enumerate(self.route):
                 if i:
                     print('opening picker')
-                    submit('/model')
-                    menu = wait_for('picker', 'SelectModel', *LABELS).split('SelectModel', 1)[1]
-                    order = sorted(LABELS, key=menu.index)
+                    order = menu_order()
                     if remote and i == 1:
                         print('canceling picker')
                         os.write(fd, b'\x1b')
+                    elif remote:
+                        target = self.route[3] if i == 2 else slot
+                        pick(order, target)
+                        wait_for('consent', 'OpenModelBridge', 'Donotshare', 'Sharecontext')
+                        self.check_denied(target)
+                        if i == 2:
+                            os.write(fd, b'\r')
+                            terminal.read(fd, .6)
+                            self.check_denied(target)
+                            print('default refusal preserved the previous route')
+                            pick(menu_order(), self.first)
+                        else:
+                            os.write(fd, b'\x1b[B')
+                            terminal.read(fd, .2)
+                            os.write(fd, b'\r')
                     else:
-                        os.write(fd, str(order.index(LABELS[slot]) + 1).encode())
+                        pick(order, slot)
                     terminal.read(fd, .6)
                     if remote and i == 1:
-                        for external in range(1, 5):
-                            self.check_denied(external)
-                        print('all external routes rejected after cancellation')
+                        for other in range(5):
+                            if other != self.first:
+                                self.check_denied(other)
+                        print('all alternate routes rejected after cancellation')
                 self.prepare(i)
                 submit(self.marker)
                 if not i:

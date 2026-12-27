@@ -15,14 +15,16 @@ sockets.once('connection', socket => {
   const picker = new CodexPicker(async (op, fields) => {
     await control(op, fields)
     console.log('verified control', op)
-  })
+  }, undefined, process.argv[4])
   let queue = Promise.resolve()
   function forward(side, line) {
     queue = queue.then(async () => {
       const message = JSON.parse(line)
-      await picker.receive(side, message)
+      const local = await picker.receive(side, message)
+      if (local === false) return
       if (side === 'server') socket.send(line)
       else proc.stdin.write(line + '\n')
+      if (local) socket.send(JSON.stringify(local))
     }).catch(() => {
       console.error('picker channel refused', side)
       process.exit(1)

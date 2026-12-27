@@ -45,10 +45,52 @@ test('only a correlated effective change and successful save complete selection'
     await server(ok(4))
     await client(save)
     assert.deepEqual(calls.map(c => c[0]), ['codex-prepare'])
-    await server(saved)
+    const prompt = await server(saved)
+    assert.equal(prompt.method, 'mcpServer/elicitation/request')
+    assert.equal(prompt.params.threadId, threadId)
+    assert.match(prompt.params.message, /CheaperInference/)
+    assert.match(prompt.params.message, /tool results/)
+    assert.deepEqual(calls.map(c => c[0]), ['codex-prepare'])
+    assert.equal(await client({ id: prompt.id, result: { action: 'accept', content: { share: 'Share context' } } }), false)
     await client(turn(next))
     const fields = { Session: threadId, From: gpt, Requested: next, Model: next, Source: 'terminal' }
     assert.deepEqual(calls, [['codex-prepare', fields], ['codex-selection', fields]])
+  }
+})
+
+async function prompted() {
+  const f = await fixture()
+  await f.client(update)
+  await f.server(ok(3))
+  await f.server(effective)
+  await f.client(save)
+  f.prompt = await f.server(saved)
+  return f
+}
+
+test('declining, escaping or leaving the default denies transfer, then allows returning', async () => {
+  for (const result of [{ action: 'cancel' }, { action: 'decline' },
+    { action: 'accept', content: { share: 'Do not share' } }, { action: 'accept', content: null }]) {
+    const f = await prompted()
+    assert.equal(await f.client({ id: f.prompt.id, result }), false)
+    assert.deepEqual(f.calls.map(c => c[0]), ['codex-prepare', 'codex-cancel'])
+    await f.client({ ...update, id: 8, params: choice(gpt) })
+    await f.server({ ...effective, params: { threadId, threadSettings: { modelProvider: 'omb', model: gpt } } })
+    await f.client(turn(gpt))
+    assert.equal(f.calls.length, 2)
+  }
+})
+
+test('wrong, replayed and expired consent cannot authorize an inference', async () => {
+  for (const kind of ['wrong', 'replay', 'expired', 'early', 'collision']) {
+    const f = await prompted()
+    const reply = { id: f.prompt.id, result: { action: 'accept', content: { share: 'Share context' } } }
+    if (kind === 'expired') f.expire()
+    if (kind === 'wrong') reply.id += 'wrong'
+    if (kind === 'replay') await f.client({ id: f.prompt.id, result: { action: 'cancel' } })
+    await assert.rejects(kind === 'early' ? f.client(turn(next)) :
+      kind === 'collision' ? f.server(f.prompt) : f.client(reply))
+    assert.ok(!f.calls.some(c => c[0] === 'codex-selection'))
   }
 })
 
@@ -154,4 +196,25 @@ test('catalog exclusions and foreign startup responses cannot grant access', asy
     thread: { id: threadId, ephemeral: false }, modelProvider: 'openai', model: gpt,
   } }))
   assert.deepEqual(f.calls, [])
+})
+
+test('a provider-only profile pins its first model and never admits GPT', async () => {
+  for (const model of [gpt, next]) {
+    const calls = []
+    const picker = new CodexPicker(async op => { calls.push(op) }, () => 0, next)
+    await picker.receive('client', { id: 1, method: 'thread/start', params: { ephemeral: false } })
+    const start = picker.receive('server', { id: 1, result: {
+      thread: { id: threadId, ephemeral: false }, modelProvider: 'omb', model,
+    } })
+    if (model === gpt) {
+      await assert.rejects(start)
+      assert.deepEqual(calls, [])
+      continue
+    }
+    await start
+    await picker.receive('client', { id: 2, method: 'model/list' })
+    await picker.receive('server', { id: 2, result: { data: [{ model: gpt }] } })
+    await assert.rejects(picker.receive('client', { ...update, params: choice(gpt) }))
+    assert.deepEqual(calls, ['codex-start'])
+  }
 })

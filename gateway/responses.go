@@ -73,8 +73,11 @@ func (s *gateway) codexControl(a action) bool {
 		t.pending = proposal{from: t.model, to: a.Model, revision: t.revision, until: now.Add(30 * time.Second)}
 		return true
 	}
-	if a.Op != "codex-selection" || !now.Before(p.until) || p.from != t.model || p.to != a.Model || p.revision != t.revision {
+	if !now.Before(p.until) || p.from != t.model || p.to != a.Model || p.revision != t.revision {
 		return false
+	}
+	if a.Op != "codex-selection" {
+		return a.Op == "codex-cancel"
 	}
 	t.model = a.Model
 	t.revision++

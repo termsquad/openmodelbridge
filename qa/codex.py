@@ -26,7 +26,7 @@ calls = []
 ports = [19010, 19001, 19002, 19006, 19007]
 native, external = 'gpt-5.4', 'omb/ci/vendor/shared'
 mode = sys.argv[1] if len(sys.argv) > 1 else 'resume'
-assert mode in ('resume', 'fixed-rpc', 'fixed-tui', 'picker')
+assert mode in ('resume', 'fixed-rpc', 'fixed-tui', 'picker', 'external')
 fixed = None
 
 
@@ -53,6 +53,9 @@ class Mock(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if mode == 'external':
+            assert 'default-profile-only' not in str(self.headers)
+            assert self.server.server_port != 19010
         row = dict(id='vendor/shared', type='text', features=['tool-use'],
                    supported_endpoints=['/v1/messages'])
         if self.server.server_port == 19006:
@@ -80,6 +83,8 @@ class Mock(BaseHTTPRequestHandler):
     def post(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         port = self.server.server_port
+        if mode == 'external':
+            assert port != 19010 and 'default-profile-only' not in str(self.headers) + str(body)
         if port == 19011:
             assert self.path == '/v1/responses'
             if fixed:
@@ -143,7 +148,13 @@ for port in [19011, *ports]:
     server = ThreadingHTTPServer(('127.0.0.1', port), Mock)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
-(profile / 'auth.json').write_text(json.dumps({'OPENAI_API_KEY': 'synthetic-only'}))
+if mode == 'external':
+    default_auth = home / '.codex/auth.json'
+    default_auth.parent.mkdir(mode=0o700)
+    sentinel = json.dumps({'OPENAI_API_KEY': 'default-profile-only'})
+    default_auth.write_text(sentinel)
+else:
+    (profile / 'auth.json').write_text(json.dumps({'OPENAI_API_KEY': 'synthetic-only'}))
 (profile / 'config.toml').write_text('''
 openai_base_url = "http://127.0.0.1:19010/v1"
 check_for_update_on_startup = false
@@ -255,15 +266,19 @@ console.log(JSON.stringify(codexModels(JSON.parse(readFileSync(0,'utf8')))))
     models = [m['model'] for m in catalog]
     assert models == [external, 'omb/cc/vendor/shared', 'omb/rp/vendor/shared', 'omb/fw/auto']
     if mode != 'resume':
-        fixed = FixedProbe(profile, [native, *models], bridge)
+        fixed = FixedProbe(profile, [native, *models], bridge, mode == 'external')
         if mode == 'fixed-rpc':
             with app_server() as proc:
                 fixed.run_rpc(proc, rpc, turn)
         else:
-            fixed.run_tui(mode == 'picker')
+            fixed.run_tui(mode in ('picker', 'external'))
         fixed.check_revocation()
         assert not fixed.failed.is_set() and calls == fixed.route
-        assert not (home / '.codex/auth.json').exists()
+        if mode == 'external':
+            assert not (profile / 'auth.json').exists() and default_auth.read_text() == sentinel
+            print('independent profile ran without OpenAI credentials')
+        else:
+            assert not (home / '.codex/auth.json').exists()
         print('PASS', mode, 'single thread, visible history and synthetic credentials', calls)
         return
     first = run('openai', native, 'NATIVE_MARKER')

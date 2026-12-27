@@ -205,7 +205,7 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch a.Op {
-	case "codex-start", "codex-prepare", "codex-selection":
+	case "codex-start", "codex-prepare", "codex-selection", "codex-cancel":
 		if !labBuild || !s.codexControl(a) {
 			reject(w, 403)
 			return

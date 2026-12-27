@@ -1,5 +1,12 @@
 // Lab only. Observe one private connection between the pinned TUI and its
 // app-server. Neither HTTP inference nor an arbitrary settings file is input.
+import { randomUUID } from 'node:crypto'
+import { codes, names } from './config.js'
+
+const consentPrefix = 'omb-transfer-'
+const allow = 'Share context'
+const deny = 'Do not share'
+
 type Fields = Record<string, unknown>
 type Control = (op: string, fields: Record<string, string>) => Promise<unknown>
 type Id = string | number
@@ -12,6 +19,30 @@ type Pending = {
   effective: boolean
   save?: Id
   saved: boolean
+  consent?: string
+}
+
+function destination(id: string) {
+  if (id === 'gpt-5.4') return 'OpenAI (gpt-5.4)'
+  const match = /^omb\/(ci|cc|rp|fw)\/([a-zA-Z0-9._:/-]{1,140})$/.exec(id)
+  check(match)
+  return names[codes.indexOf(match[1])] + ' (' + match[2] + ')'
+}
+
+function confirmation(id: string, threadId: string, from: string, to: string) {
+  return {
+    id, method: 'mcpServer/elicitation/request',
+    params: {
+      threadId, turnId: null, serverName: 'OpenModelBridge', environmentId: null, mode: 'form', _meta: null,
+      message: 'Switch from ' + destination(from) + ' to ' + destination(to) +
+        '? Future turns may send earlier messages, instructions, files and tool results to the new provider. ' +
+        'If you decline, use /model to reselect the previous model.',
+      requestedSchema: {
+        type: 'object', required: ['share'],
+        properties: { share: { type: 'string', title: 'Share this conversation?', enum: [deny, allow], default: deny } },
+      },
+    },
+  }
 }
 
 function check(ok: unknown): asserts ok {
@@ -34,27 +65,46 @@ export class CodexPicker {
   private list?: Id
   private thread = ''
   private current = ''
+  private declined = false
   private activeTurn?: string
   private catalogDeadline = 0
   private catalog = new Set<string>()
   private pending?: Pending
 
-  constructor(private control: Control, private now = () => performance.now()) {}
+  constructor(
+    private control: Control,
+    private now = () => performance.now(),
+    private readonly initialModel = 'gpt-5.4',
+  ) {
+    destination(initialModel)
+  }
 
-  // The transport awaits this before forwarding each frame in either direction.
+  // Forward unchanged unless false consumes a private response, or a new
+  // message needs to be delivered to the TUI after the original frame.
   async receive(side: 'client' | 'server', message: unknown) {
     check(!this.failed)
     try {
       const m = fields(message)
       const p = this.pending
+      if (typeof m.id === 'string' && m.id.startsWith(consentPrefix)) {
+        check(side === 'client' && p?.consent === m.id && m.method == null && !m.error)
+        const answer = fields(m.result)
+        const accepted = answer.action === 'accept' && answer.content != null &&
+          fields(answer.content).share === allow
+        check(this.now() < p.deadline)
+        await this.change(accepted ? 'codex-selection' : 'codex-cancel', p.model)
+        if (accepted) this.current = p.model
+        this.declined = !accepted
+        this.pending = undefined
+        return false
+      }
       if (p) check(this.now() < p.deadline)
       if (side === 'client') await this.client(m)
       else await this.server(m)
-      if (p?.effective && p.saved && p.waiting === undefined) {
+      if (p?.effective && p.saved && p.waiting === undefined && !p.consent) {
         check(this.now() < p.deadline)
-        await this.change('codex-selection', p.model)
-        this.current = p.model
-        this.pending = undefined
+        p.consent = consentPrefix + randomUUID()
+        return confirmation(p.consent, this.thread, this.current, p.model)
       }
     } catch (error) {
       this.failed = true
@@ -87,7 +137,7 @@ export class CodexPicker {
       check(this.thread && p.threadId === this.thread)
       const nested = p.collaborationMode == null ? null : fields(fields(p.collaborationMode).settings).model
       if (method === 'turn/start') {
-        check(this.activeTurn === undefined)
+        check(!this.declined && this.activeTurn === undefined)
         check(!pending && (p.model == null || p.model === this.current) && (nested == null || nested === this.current))
         this.activeTurn = ''
         this.catalog.clear()
@@ -100,6 +150,8 @@ export class CodexPicker {
       } else if (p.model != null && p.model !== this.current) {
         check(this.activeTurn === undefined && this.now() < this.catalogDeadline)
         check(typeof p.model === 'string' && nested === p.model && this.catalog.has(p.model))
+        check(this.initialModel === 'gpt-5.4' || p.model !== 'gpt-5.4')
+        destination(p.model)
         this.catalog.clear()
         const request = requestId(id)
         this.pending = {
@@ -144,13 +196,14 @@ export class CodexPicker {
       check(this.thread && p.threadId === this.thread && settings.modelProvider === 'omb')
       check(settings.model === (pending?.model ?? this.current))
       if (pending) pending.effective = true
+      else this.declined = false
       return
     }
     if (method != null || id == null) return
     if (id === this.start) {
       const r = fields(result)
       const t = fields(r.thread)
-      check(!error && r.modelProvider === 'omb' && r.model === 'gpt-5.4' && t.ephemeral === false &&
+      check(!error && r.modelProvider === 'omb' && r.model === this.initialModel && t.ephemeral === false &&
         typeof t.id === 'string' && t.id)
       this.start = undefined
       this.thread = t.id
