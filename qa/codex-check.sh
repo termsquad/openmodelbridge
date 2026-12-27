@@ -3,15 +3,16 @@
 set -euo pipefail
 probe=${1:-resume}
 case "$probe" in
-  resume|fixed-rpc|fixed-tui|picker|external|tools|fork|fork-tui|fork-auth) ;;
+  resume|fixed-rpc|fixed-tui|picker|external|tools|confined|fork|fork-tui|fork-auth|confined-fork) ;;
   *) exit 2 ;;
 esac
 test "$#" -le 1
 test ! -e .git && test ! -e "$HOME/.codex" && test ! -e /etc/codex || exit 2
 lab=$(mktemp -d "$(getent passwd "$(id -u)" | cut -d: -f6)/omb.XXXXXXXX")
-trap 'wait || true; rm -rf -- "$lab"' EXIT
+admin=$(mktemp -d /tmp/omb.XXXXXXXX)
+trap 'wait || true; rm -rf -- "$lab" "$admin"' EXIT
 extras=()
-if [[ $probe == picker || $probe == external || $probe == tools || $probe == fork-tui || $probe == fork-auth ]]; then
+if [[ $probe == picker || $probe == external || $probe == tools || $probe == confined* || $probe == fork-tui || $probe == fork-auth ]]; then
   extras+=(ws@8.18.3)
   cp qa/codex_picker.mjs qa/codex_tools.py qa/codex_fork.py qa/codex_auth.py "$lab/"
   sed -n '/^($/,/^)/p' experiments/isolation/run.sh | sed '/^npm install/,$d' | sed '$ { /^($/d; }' > "$lab/deps.sh"
@@ -36,13 +37,26 @@ wait "$cli"
 wait "$build"
 (cd gateway && go test ./... && go test -tags omb_lab -run Codex ./... && go vet ./...) &
 checks=$!
-mkdir "$lab/home" "$lab/project"
+guest="$lab/home"
+scratch=/tmp
+if [[ $probe == confined* ]]; then
+  guest="$admin/home"
+  scratch="$admin/tmp"
+  mkdir "$scratch"
+  cp qa/codex_omb.py "$lab/"
+  cp -r dist "$lab/stage"
+  # Same isolated lab target as qa/run.sh, with no change to the account package.
+  sed -i 's/export const lab = false/export const lab = true/' "$lab/stage/linux.js"
+  grep -q 'export const lab = true' "$lab/stage/linux.js"
+fi
+mkdir "$guest" "$lab/project"
 cp qa/codex.py qa/codex_fixed.py experiments/local/terminal.py "$lab/"
-cp dist/{config,codex,codex-picker,runtime,platform,linux,target}.js "$lab/"
+cp dist/{config,codex,codex-picker,codex-linux,codex-relay,runtime,platform,linux,target}.js "$lab/"
+if [[ $probe == confined* ]]; then cp "$lab/stage/linux.js" "$lab/"; fi
 echo '{"type":"module"}' > "$lab/package.json"
 sudo -n unshare -n -- bash -ec '
 ip link set lo up
 cd "$1/project"
-exec runuser -u "$2" -- env -i HOME="$1/home" PATH="$1/node_modules/.bin:$3" LANG=C.UTF-8 timeout 100 python3 -u "$1/codex.py" "$4"
-' _ "$lab" "$(id -un)" "$PATH" "$probe"
+exec runuser -u "$2" -- env -i HOME="$5" PATH="$1/node_modules/.bin:$3" LANG=C.UTF-8 TMPDIR="$6" timeout 100 python3 -u "$1/codex.py" "$4"
+' _ "$lab" "$(id -un)" "$PATH" "$probe" "$guest" "$scratch"
 wait "$checks"

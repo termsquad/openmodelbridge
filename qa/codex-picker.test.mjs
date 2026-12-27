@@ -35,8 +35,34 @@ async function fixture() {
   assert.deepEqual(calls.shift(), ['codex-start', { Source: 'startup', Model: gpt, Session: threadId }])
   await client({ id: 2, method: 'model/list', params: {} })
   await server({ id: 2, result: { data: [{ model: gpt }, { model: next }] } })
-  return { calls, client, server, expire() { time += 30001 } }
+  return { calls, client, server, picker, expire() { time += 30001 } }
 }
+
+test('only an active external turn exposes its exact thread to the private transport', async () => {
+  const { picker, client, server } = await fixture()
+  await client(turn(gpt))
+  assert.equal(picker.externalThread, undefined)
+  await server({ method: 'turn/started', params: { threadId, turn: { id: 'one' } } })
+  await server({ method: 'turn/completed', params: { threadId, turn: { id: 'one' } } })
+  await client({ id: 8, method: 'model/list' })
+  await server({ id: 8, result: { data: [{ model: next }] } })
+  await client(update)
+  await server(ok(3))
+  await server(effective)
+  await client(save)
+  const form = await server(saved)
+  await client({ id: form.id, result: { action: 'accept', content: { share: 'Share context' } } })
+  assert.equal(picker.externalThread, undefined)
+  await client(turn(next))
+  assert.equal(picker.externalThread, threadId)
+  await server({ method: 'turn/started', params: { threadId, turn: { id: 'two' } } })
+  assert.equal(picker.externalThread, threadId)
+  await server({ method: 'turn/completed', params: { threadId, turn: { id: 'two' } } })
+  assert.equal(picker.externalThread, undefined)
+  await client(turn(next))
+  await assert.rejects(client(turn(next)))
+  assert.equal(picker.externalThread, undefined)
+})
 
 test('only a correlated effective change and successful save complete selection', async () => {
   for (const notificationFirst of [true, false]) {

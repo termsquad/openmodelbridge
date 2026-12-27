@@ -16,8 +16,10 @@ from codex_fixed import FixedProbe, ROUTE
 
 assert os.getuid() and [n for _, n in socket.if_nameindex()] == ['lo']
 home = Path.home()
-lab = home.parent
-profile = home / '.local/share/openmodelbridge-codex'
+lab = Path(__file__).parent
+mode = sys.argv[1] if len(sys.argv) > 1 else 'resume'
+confined = mode in ('confined', 'confined-fork')
+profile = home / '.local/share' / ('openmodelbridge-codex-native' if mode == 'confined-fork' else 'openmodelbridge-codex')
 profile.mkdir(parents=True, mode=0o700)
 os.environ['CODEX_HOME'] = str(profile)
 runtime = home / '.local/share/openmodelbridge'
@@ -25,11 +27,10 @@ runtime.mkdir(mode=0o700)
 calls = []
 ports = [19010, 19001, 19002, 19006, 19007]
 native, external = 'gpt-5.4', 'omb/ci/vendor/shared'
-mode = sys.argv[1] if len(sys.argv) > 1 else 'resume'
-assert mode in ('resume', 'fixed-rpc', 'fixed-tui', 'picker', 'external', 'tools', 'fork', 'fork-tui', 'fork-auth')
-forking = mode in ('fork', 'fork-tui', 'fork-auth')
+forking = mode in ('fork', 'fork-tui', 'fork-auth', 'confined-fork')
+assert forking or mode in ('resume', 'fixed-rpc', 'fixed-tui', 'picker', 'external', 'tools', 'confined')
 account = None
-if mode == 'fork-auth':
+if mode in ('fork-auth', 'confined-fork'):
     from codex_auth import AccountFixture
     native = 'lab-native-a'
     account = AccountFixture(profile)
@@ -38,7 +39,7 @@ if mode == 'fork-auth':
 native_models = [native, 'lab-native-b'] if account else [native]
 fork_route = [*ROUTE, 0] if account else ROUTE
 fork_failed = threading.Event()
-external_only = mode in ('external', 'tools')
+external_only = mode in ('external', 'tools', 'confined')
 fixed = None
 
 
@@ -121,6 +122,8 @@ class Mock(BaseHTTPRequestHandler):
 
     def post(self):
         port = self.server.server_port
+        if confined and port == 19011:
+            raise AssertionError('escaped private transport')
         raw = self.rfile.read(int(self.headers.get('Content-Length', '0')))
         if account:
             account.verify(port, self.headers, self.path, raw)
@@ -354,8 +357,14 @@ def check():
             break
         except ConnectionRefusedError:
             time.sleep(.05)
-    for slot in range(1, 5):
-        snapshot = bridge('connect', Slot=slot, Key='fixture-' + str(slot))
+    if confined:
+        from codex_omb import connect, disconnect
+        connect(lab, runtime, bridge)
+        assert not calls
+        snapshot = bridge('status')
+    else:
+        for slot in range(1, 5):
+            snapshot = bridge('connect', Slot=slot, Key='fixture-' + str(slot))
     script = """
 import { codexVersion, codexModels, codexWorkspacePolicy } from './codex.js'
 import { readFileSync } from 'node:fs'
@@ -365,7 +374,7 @@ console.log(JSON.stringify({ rows: codexModels(JSON.parse(readFileSync(0,'utf8')
   policy: process.argv[1] ? codexWorkspacePolicy(process.argv[1]) : '' }))
 """
     binary = []
-    if mode in ('picker', 'fork-tui', 'fork-auth') or external_only:
+    if mode in ('picker', 'fork-tui', 'fork-auth', 'confined-fork') or external_only:
         binary = list((lab / 'node_modules/@openai/codex-linux-x64/vendor').glob('*/bin/codex'))
         assert len(binary) == 1 and binary[0].is_file()
     catalog = json.loads(subprocess.check_output(['node', '--input-type=module', '-e', script, *binary],
@@ -379,9 +388,14 @@ console.log(JSON.stringify({ rows: codexModels(JSON.parse(readFileSync(0,'utf8')
             from codex_fork import run_picker
             def activate(tid):
                 global thread
+                if confined:
+                    account.check_conversation_index()
                 thread = tid
             run_picker(profile, native_models, models, catalog['policy'], str(binary[0]),
-                       app_server, rpc, activate, bridge, calls, fork_failed, 'openai' if account else 'labnative')
+                       app_server, rpc, activate, bridge, calls, fork_failed, 'openai' if account else 'labnative',
+                       confined)
+        if confined:
+            disconnect(runtime, bridge)
         assert not fork_failed.is_set() and calls == fork_route
         if account:
             account.check_unchanged()
@@ -392,9 +406,10 @@ console.log(JSON.stringify({ rows: codexModels(JSON.parse(readFileSync(0,'utf8')
         return
     if mode != 'resume':
         fixed = FixedProbe(profile, [native, *models], bridge, external_only, catalog['policy'])
-        if mode == 'tools':
+        if mode in ('tools', 'confined'):
             from codex_tools import ToolProbe
             fixed.tool = ToolProbe(runtime, profile)
+            fixed.confined = mode == 'confined'
         if mode == 'fixed-rpc':
             with app_server() as proc:
                 fixed.run_rpc(proc, rpc, turn)
@@ -405,6 +420,9 @@ console.log(JSON.stringify({ rows: codexModels(JSON.parse(readFileSync(0,'utf8')
         if fixed.tool:
             assert fixed.tool.complete
             expected = [fixed.first, *expected]
+        if mode == 'confined':
+            disconnect(runtime, bridge)
+            fixed.check_denied(1)
         assert not fixed.failed.is_set() and calls == expected
         if external_only:
             assert not (profile / 'auth.json').exists() and default_auth.read_text() == sentinel

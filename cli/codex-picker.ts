@@ -121,6 +121,17 @@ export class CodexPicker {
     return this.forks && this.native.has(this.initialModel) ? this.forks.nativeProvider : 'omb'
   }
 
+  get externalThread() {
+    if (this.failed || this.declined || this.pending || this.activeTurn === undefined ||
+        this.provider !== 'omb' || this.native.has(this.current)) return undefined
+    return this.thread
+  }
+
+  get externalResume() {
+    if (this.failed || this.thread || this.provider !== 'omb') return undefined
+    return this.forks?.resume
+  }
+
   private crossesProvider(model: string) {
     return !!this.forks && this.native.has(model) !== (this.provider !== 'omb')
   }

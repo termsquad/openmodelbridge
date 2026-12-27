@@ -53,6 +53,25 @@ class AccountFixture:
     def check_unchanged(self):
         assert self.file.read_text() == self.data
 
+    def check_conversation_index(self):
+        # Synthetic guest only. Check for literal fixture values, without
+        # interpreting, exporting or changing Codex's private index format.
+        index = self.file.parent.parent / 'codex-conversation'
+        assert index.is_dir() and not index.is_symlink()
+        assert any(index.iterdir())
+        # Codex stores creator_account_id and creator_user_id in thread
+        # metadata. Never allow them in provider requests (see verify).
+        private = (self.access, self.refresh, self.identity, self.email)
+        creator = (self.account, 'omb-user-fixture')
+        for path in index.rglob('*'):
+            assert not path.is_symlink()
+            if path.is_file():
+                data = path.read_bytes()
+                assert all(value.encode() not in data for value in private), 'credential marker in shared index'
+                if any(value.encode() in data for value in creator):
+                    assert path.name in ('state_5.sqlite', 'state_5.sqlite-wal')
+        print('no literal fixture token or email in the conversation index')
+
     def workspace(self, request):
         try:
             if request.command == 'GET' and request.path.split('?')[0] in (

@@ -19,8 +19,12 @@ from codex_fixed import configure, LABELS, ROUTE
 
 
 @contextmanager
-def client(binary, model, slave, resume, native_provider, native_catalog):
-    lab = Path.home().parent
+def client(binary, model, slave, resume, native_provider, native_catalog, external_home=None):
+    lab = Path(__file__).parent
+    env = os.environ.copy()
+    if external_home:
+        env = dict(HOME=env['HOME'], PATH=env['PATH'], LANG=env['LANG'], TERM=env['TERM'],
+                   TMPDIR=env['TMPDIR'], CODEX_HOME=str(external_home))
     path = str(lab / 'picker.sock')
     with socket.socket(socket.AF_UNIX) as listener:
         listener.bind(path)
@@ -32,7 +36,7 @@ def client(binary, model, slave, resume, native_provider, native_catalog):
         pid = os.fork()
         if not pid:
             os.login_tty(slave)
-            os.execv(binary, args)
+            os.execve(binary, args, env)
         proxy = None
         try:
             with listener.accept()[0] as peer:
@@ -42,8 +46,9 @@ def client(binary, model, slave, resume, native_provider, native_catalog):
                 reader, writer = os.pipe()
                 with os.fdopen(reader) as events:
                     proxy = subprocess.Popen(['node', lab / 'codex_picker.mjs', str(peer.fileno()),
-                                              binary, model, str(writer), native_provider, json.dumps(native_catalog), *resume],
-                                             pass_fds=(peer.fileno(), writer), start_new_session=True)
+                                              binary, model, str(writer), native_provider, json.dumps(native_catalog),
+                                              *resume, *(['confined'] if external_home else [])],
+                                             env=env, pass_fds=(peer.fileno(), writer), start_new_session=True)
                     os.close(writer)
                     yield events
                     assert proxy.poll() is None
@@ -61,7 +66,7 @@ def client(binary, model, slave, resume, native_provider, native_catalog):
 
 
 def run_picker(profile, native_models, external, policy, binary, app_server, rpc, activate, bridge, calls,
-               failed, native_provider):
+               failed, native_provider, confined=False):
     os.environ['TERM'] = 'xterm-256color'
     fd, slave = os.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 44, 120, 0, 0))
@@ -69,6 +74,12 @@ def run_picker(profile, native_models, external, policy, binary, app_server, rpc
     if native_provider == 'openai':
         policy = 'features.enable_request_compression = false\n' + policy
     policy = 'approval_policy = "never"\n' + policy
+    if confined:
+        # A fresh Codex index for just this conversation. Each side keeps
+        # logs in its own profile, outside the shared history index.
+        index_dir = profile.parent / 'codex-conversation'
+        index_dir.mkdir(mode=0o700)
+        policy = f'sqlite_home = "{index_dir}"\nlog_dir = "{profile}/log"\n' + policy
     # Discover native IDs before the mixed picker can contribute any rows.
     native_labels = ['LabGPT', 'LabAlt'][:len(native_models)]
     configure(profile, native_models, 0, policy, selected=0, native_provider=native_provider, labels=native_labels)
@@ -125,17 +136,29 @@ def run_picker(profile, native_models, external, policy, binary, app_server, rpc
     slot = 0
     try:
         while index < len(route):
-            configure(profile, models, 0, policy, selected=slot, native_provider=native_provider, labels=labels)
+            external_home = None
+            if confined and models[slot] in external:
+                external_home = profile.parent / 'openmodelbridge-codex'
+                external_home.mkdir(mode=0o700)
+                assert resume and len(list((profile / 'sessions').rglob(f'rollout-*-{resume[0]}.jsonl'))) == 1
+            active_policy = policy.replace(str(profile), str(external_home)) if external_home else policy
+            configure(external_home or profile, models, 0, active_policy, selected=slot, native_provider=native_provider,
+                      labels=labels)
             if native_provider == 'openai':
                 auth_file = profile / 'auth.json'
                 assert auth_file.is_file()
-                probe = subprocess.run([binary, 'sandbox', '--', '/usr/bin/test', '!', '-r', auth_file],
+                private = [auth_file]
+                if confined:
+                    private.extend([index_dir, *index_dir.rglob('*'), *(profile / 'sessions').rglob('*.jsonl')])
+                probe = subprocess.run([binary, 'sandbox', '--', 'python3', '-c',
+                                        'import os,sys; sys.exit(any(os.access(p,os.R_OK) for p in sys.argv[1:]))',
+                                        *private], env=dict(os.environ, CODEX_HOME=str(external_home or profile)),
                                        capture_output=True, timeout=10)
                 assert probe.returncode == 0
-                print('profile credential file hidden from sandbox')
+                print('private profile files hidden from sandbox')
             termios.tcsetattr(slave, termios.TCSAFLUSH, clean)
             terminal.read(fd, .1)
-            with client(binary, models[slot], slave, resume, native_provider, catalog) as events:
+            with client(binary, models[slot], slave, resume, native_provider, catalog, external_home) as events:
                 if resume:
                     check_replay('MOCK_OK_' + str(index - 1))
                 else:
@@ -181,6 +204,10 @@ def run_picker(profile, native_models, external, policy, binary, app_server, rpc
                         break
                     slot = target
             if models[slot] in external:
+                if external_home:
+                    assert not (external_home / 'auth.json').exists()
+                    assert not list(external_home.rglob('rollout-*.jsonl'))
+                    print('external profile has no credential or persistent rollout copy')
                 probe = dict(model=models[slot], stream=True, input=[
                     dict(type='message', role='user', content=[dict(type='input_text', text='DENY')])])
                 bridge(payload=probe, thread_id=current, expected=403)

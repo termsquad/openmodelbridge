@@ -85,6 +85,7 @@ class FixedProbe:
         self.history = []
         self.tui = False
         self.remote = False
+        self.confined = False
         self.route = ROUTE
         self.tool = None
         self.blocked_titles = 0
@@ -158,6 +159,10 @@ class FixedProbe:
 
     def observe(self, slot, headers, body):
         with self.lock:
+            if self.confined:
+                # The namespace relay bypasses the Python HTTP fixture.
+                assert self.armed and headers.get('X-CI-Model-Lock') == ('1' if slot == 1 else None)
+                self.armed = False
             assert not self.armed and slot == self.slot
             if slot:
                 assert 'synthetic-only' not in str(headers) + str(body)
@@ -198,7 +203,7 @@ class FixedProbe:
         proxy = None
         binary = 'codex'
         if remote:
-            lab = Path.home().parent
+            lab = Path(__file__).parent
             binaries = [p for p in (lab / 'node_modules/@openai').rglob('codex') if p.is_file()]
             assert len(binaries) == 1
             binary = str(binaries[0])
@@ -248,7 +253,7 @@ class FixedProbe:
                     assert struct.unpack('3i', cred)[:2] == (pid, os.getuid())
                     os.unlink(path)
                     proxy = subprocess.Popen(['node', lab / 'codex_picker.mjs', str(peer.fileno()), binary,
-                                              self.models[self.first]],
+                                              self.models[self.first], *(['confined'] if self.confined else [])],
                                              pass_fds=(peer.fileno(),), start_new_session=True)
             wait_for('startup', 'Codex')
             terminal.read(fd, 1)

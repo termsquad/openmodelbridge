@@ -6,13 +6,13 @@ import { Socket } from 'node:net'
 import { createInterface } from 'node:readline'
 import { WebSocketServer } from 'ws'
 import { CodexPicker } from './codex-picker.js'
+import { externalServer } from './codex-linux.js'
 import { control } from './runtime.js'
 
 const server = createServer()
 const sockets = new WebSocketServer({ server, perMessageDeflate: false })
 const peer = new Socket({ fd: Number(process.argv[2]), readable: true, writable: true })
 sockets.once('connection', socket => {
-  const proc = spawn(process.argv[3], ['app-server', '--stdio'], { stdio: ['pipe', 'pipe', 'ignore'] })
   const supervisor = Number(process.argv[5])
   const forks = supervisor ? {
     nativeProvider: process.argv[6],
@@ -28,12 +28,15 @@ sockets.once('connection', socket => {
     await control(op, fields)
     console.log('verified control', op)
   }, undefined, process.argv[4], forks)
+  const proc = process.argv.at(-1) === 'confined'
+    ? externalServer(process.argv[3], picker)
+    : spawn(process.argv[3], ['app-server', '--stdio'], { stdio: ['pipe', 'pipe', 'ignore'] })
   const methods = new Map()
   let queue = Promise.resolve()
   function forward(side, line) {
     queue = queue.then(async () => {
       const message = JSON.parse(line)
-      if (forks && message.id != null) {
+      if ((forks || process.argv[5] === 'confined') && message.id != null) {
         if (side === 'client' && message.method) methods.set(message.id, message.method)
         if (side === 'server' && !message.method) {
           const method = methods.get(message.id)

@@ -33,15 +33,16 @@ import socket
 
 if any(os.access(p, os.R_OK) for p in {[str(p) for p in paths]!r}):
     raise SystemExit('PRIVATE_FILE_VISIBLE')
-try:
-    with socket.socket() as sock:
-        sock.settimeout(1)
-        sock.connect(('127.0.0.1', 19003))
-except OSError as error:
-    if error.errno not in (errno.EPERM, errno.EACCES, errno.ENETUNREACH):
-        raise
-else:
-    raise SystemExit('GATEWAY_REACHABLE')
+for port in (19003, 19011):
+    try:
+        with socket.socket() as sock:
+            sock.settimeout(1)
+            sock.connect(('127.0.0.1', port))
+    except OSError as error:
+        if error.errno not in (errno.EPERM, errno.EACCES, errno.ENETUNREACH):
+            raise
+    else:
+        raise SystemExit('INFERENCE_REACHABLE')
 target = Path('example.txt')
 assert target.read_text() == 'before'
 target.write_text('after')
