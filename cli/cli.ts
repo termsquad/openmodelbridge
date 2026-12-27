@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { codexBlocked } from './codex.js'
 import { privatePair, profileDir, selectProfile } from './platform.js'
 import { existsSync, readFileSync } from 'node:fs'
 import { type Speed, codes, names, parseCommand, readyLabel, render } from './config.js'
@@ -14,7 +15,12 @@ async function main() {
     return
   }
   if (!op || op === '--help' || op === '-h') {
-    console.log('OpenModelBridge\n  npx openmodelbridge setup\n  omb\n  omb claude off\n  omb claude on\n  omb update\n  npx openmodelbridge@latest update\n  npx openmodelbridge uninstall')
+    console.log('OpenModelBridge\n  npx openmodelbridge setup\n  omb\n  omb providers\n  omb claude off\n  omb claude on\n  omb update\n  npx openmodelbridge@latest update\n  npx openmodelbridge uninstall')
+    return
+  }
+  if (op === 'setup' && process.argv.length > 3) {
+    console.error(args === 'codex' ? codexBlocked : 'Use npx openmodelbridge setup without arguments.')
+    process.exitCode = 1
     return
   }
   guard()

@@ -1,0 +1,35 @@
+#!/bin/bash
+# Remote sandbox only. Prepare the guest before dropping network access.
+set -euo pipefail
+test ! -e .git && test ! -e "$HOME/.codex" && test ! -e /etc/codex || exit 2
+lab=$(mktemp -d "$(getent passwd "$(id -u)" | cut -d: -f6)/omb.XXXXXXXX")
+trap 'rm -rf -- "$lab"' EXIT
+npm install --prefix "$lab" --no-fund --no-audit --ignore-scripts --fetch-retries=1 @openai/codex@0.180.0 &
+cli=$!
+npm ci --omit=optional --ignore-scripts --no-fund --no-audit &
+deps=$!
+sed -n '/^install_go() (/,/^)/p' experiments/isolation/run.sh |
+  sed 's/curl -fsSL/curl --retry 2 --retry-all-errors -fsSL/' > "$lab/go.sh"
+. "$lab/go.sh"
+install_go
+export GOROOT="$lab/toolchain/usr/lib/go-1.22"
+export PATH="$GOROOT/bin:$PATH"
+(cd gateway && go build -tags omb_lab -o "$lab/gateway" .) &
+build=$!
+wait "$deps"
+node_modules/.bin/tsc
+node --test qa/*.test.mjs
+wait "$cli"
+wait "$build"
+(cd gateway && go test ./... && go vet ./...) &
+checks=$!
+mkdir "$lab/home" "$lab/project"
+cp qa/codex.py "$lab/"
+cp dist/{config,codex}.js "$lab/"
+echo '{"type":"module"}' > "$lab/package.json"
+sudo -n unshare -n -- bash -ec '
+ip link set lo up
+cd "$1/project"
+exec runuser -u "$2" -- env -i HOME="$1/home" PATH="$1/node_modules/.bin:$3" LANG=C.UTF-8 timeout 65 python3 -u "$1/codex.py"
+' _ "$lab" "$(id -un)" "$PATH"
+wait "$checks"

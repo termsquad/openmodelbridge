@@ -1,0 +1,186 @@
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+const prompt = `"stream":true,"input":[{"type":"message","role":"developer","content":[{"type":"input_text","text":"policy"}]},{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}]`
+
+func codexRequest(g *gateway, id, fields string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{"model":"`+id+`",`+fields+`}`))
+	r.Header.Set("Thread-Id", "s")
+	w := httptest.NewRecorder()
+	g.responses(w, r)
+	return w
+}
+
+func TestCodexAdmission(t *testing.T) {
+	g, hits := sessionFixture(t)
+	register(t, g, "s", cheaperID)
+	if codexRequest(g, cheaperID, prompt).Code != 403 {
+		t.Fatal("Claude enrollment authorized Codex")
+	}
+	if !g.codexStart("s", cheaperID) || g.codexStart("s", commandID) {
+		t.Fatal("duplicate startup")
+	}
+	if codexRequest(g, commandID, prompt).Code != 403 {
+		t.Fatal("unconfirmed switch")
+	}
+	for _, extra := range []string{`"previous_response_id":"private"`, `"provider":{}`, `"store":true`} {
+		if codexRequest(g, cheaperID, prompt+","+extra).Code != 400 {
+			t.Fatal("private or conflicting override")
+		}
+	}
+	for _, input := range []string{
+		`{"type":"reasoning","encrypted_content":"opaque"}`,
+		`{"type":"function_call_output","call_id":"x","output":"orphan"}`,
+		`{"type":"item_reference","id":"other"}`,
+		`{"type":"message","role":"user","status":"incomplete","content":[{"type":"input_text","text":"unfinished"}]}`,
+	} {
+		if codexRequest(g, cheaperID, prompt[:len(prompt)-1]+","+input+"]").Code != 400 {
+			t.Fatal("unsafe history")
+		}
+	}
+	g.Providers[cheaper].Disabled = true
+	if codexRequest(g, cheaperID, prompt).Code != 403 || *hits != 0 {
+		t.Fatal("blocked request dispatched")
+	}
+}
+
+func TestCodexProviders(t *testing.T) {
+	for slot := 1; slot < len(codes); slot++ {
+		g, _ := sessionFixture(t)
+		id := "omb/" + codes[slot] + "/shared"
+		if !g.codexStart("s", id) {
+			t.Fatal("start")
+		}
+		g.client.Transport = captureTransport(func(r *http.Request) (*http.Response, error) {
+			var b struct {
+				Model, System string
+				Messages      []json.RawMessage
+				Provider      map[string]bool
+			}
+			if r.URL.Path != "/v1/messages" || json.NewDecoder(r.Body).Decode(&b) != nil || b.Model != "shared" || b.System != "policy" || len(b.Messages) != 1 {
+				t.Fatal("request translation")
+			}
+			if fallback, set := b.Provider["allow_fallbacks"]; fallback || set != (slot == routerPlus) {
+				t.Fatal("unexpected fallback")
+			}
+			if (r.Header.Get("X-CI-Model-Lock") == "1") != (slot == cheaper) || (r.Header.Get("CommandCode-Session-Id") != "") != (slot == commandCode) {
+				t.Fatal("provider headers")
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(textStream))}, nil
+		})
+		w := codexRequest(g, id, prompt)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "response.output_text.delta") || !strings.Contains(w.Body.String(), "response.completed") {
+			t.Fatal("incomplete stream", w.Code)
+		}
+	}
+}
+
+const textStream = `data: {"type":"message_start","message":{"usage":{"input_tokens":3}}}
+
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}
+
+data: {"type":"content_block_stop","index":0}
+
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}
+
+data: {"type":"message_stop"}
+
+`
+
+func TestCodexToolRoundTrip(t *testing.T) {
+	var input responseRequest
+	raw := `{"tools":[{"type":"function","name":"exec_command","parameters":{"type":"object"}}],` + prompt[:len(prompt)-1] +
+		`,{"type":"function_call","call_id":"c","name":"exec_command","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":"ok"}]}`
+	if json.Unmarshal([]byte(raw), &input) != nil {
+		t.Fatal("fixture")
+	}
+	out, tools := input.messages()
+	if out == nil || len(out["messages"].([]obj)) != 3 {
+		t.Fatal("tool history")
+	}
+	stream := strings.NewReplacer(`"type":"text","text":""`, `"type":"tool_use","id":"c","name":"exec_command","input":{}`, `"type":"text_delta","text":"ok"`, `"type":"input_json_delta","partial_json":"{}"`, "end_turn", "tool_use").Replace(textStream)
+	start := strings.Index(stream, `data: {"type":"content_block_start"`)
+	end := strings.Index(stream, `data: {"type":"message_delta"`)
+	duplicate := stream[:end] + strings.ReplaceAll(stream[start:end], `"index":0`, `"index":1`) + stream[end:]
+	for _, s := range []string{stream, strings.Split(stream, "data: {\"type\":\"message_stop\"}")[0], strings.Replace(stream, "exec_command", "unknown", 1), duplicate, strings.Replace(stream, "tool_use\"}", "max_tokens\"}", 1)} {
+		w := httptest.NewRecorder()
+		respondSSE(w, strings.NewReader(s), tools)
+		raw := w.Body.String()
+		if s != stream && strings.Contains(raw, "response.output_item.done") {
+			t.Fatal("delivered a tool before validating the full stream")
+		}
+		if strings.Contains(raw, "response.completed") != (s == stream) || strings.Contains(raw, "response.failed") == (s == stream) ||
+			(s == stream && !strings.Contains(raw, "response.function_call_arguments.delta")) {
+			t.Fatal("bad tool stream")
+		}
+	}
+}
+
+func TestCodexInterleavedCalls(t *testing.T) {
+	var input responseRequest
+	if json.Unmarshal([]byte("{"+prompt+"}"), &input) != nil {
+		t.Fatal("fixture")
+	}
+	input.Tools = []responseTool{{Type: "function", Name: "test", Parameters: json.RawMessage("{}")}}
+	call := func(id string) responseItem {
+		return responseItem{Type: "function_call", Name: "test", Arguments: "{}", Call: id}
+	}
+	result := func(id string) responseItem {
+		return responseItem{Type: "function_call_output", Call: id, Output: &id}
+	}
+	input.Input = append(input.Input, call("a"), call("b"), result("a"), call("c"), result("b"), result("c"))
+	if out, _ := input.messages(); out != nil {
+		t.Fatal("opened another tool group before all results arrived")
+	}
+}
+
+func TestCodexResumedDeveloperInstructions(t *testing.T) {
+	raw := `{` + prompt[:len(prompt)-1] + `,
+		{"type":"message","role":"assistant","content":[{"type":"output_text","text":"prior"}]},
+		{"type":"message","role":"developer","content":[{"type":"input_text","text":"updated"}]},
+		{"type":"message","role":"user","content":[{"type":"input_text","text":"next"}]}]}`
+	var input responseRequest
+	if json.Unmarshal([]byte(raw), &input) != nil {
+		t.Fatal("fixture")
+	}
+	out, _ := input.messages()
+	if out["system"] != "policy\n\nupdated" || len(out["messages"].([]obj)) != 3 {
+		t.Fatal("lost instructions or visible history on resume")
+	}
+}
+
+func TestCodexSwitch(t *testing.T) {
+	g, _ := sessionFixture(t)
+	g.codexStart("s", cheaperID)
+	a := action{Op: "codex-prepare", Source: "terminal", Session: "s", From: cheaperID, Model: commandID, Requested: commandID}
+	if !g.codexControl(a) {
+		t.Fatal("prepare")
+	}
+	a.Op = "codex-selection"
+	a.Source = "resume"
+	if g.codexControl(a) {
+		t.Fatal("resume authorized")
+	}
+	a.Source = "terminal"
+	if g.codexControl(a) {
+		t.Fatal("replayed grant")
+	}
+	a.Op = "codex-prepare"
+	if !g.codexControl(a) {
+		t.Fatal("prepare")
+	}
+	a.Op = "codex-selection"
+	if !g.codexControl(a) || codexRequest(g, cheaperID, prompt).Code != 403 {
+		t.Fatal("switch")
+	}
+}

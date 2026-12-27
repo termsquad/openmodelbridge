@@ -1,0 +1,225 @@
+package main
+
+import (
+	"bufio"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+)
+
+// Stream text immediately. Hold the bounded group of tool calls until the
+// provider confirms the stop reason and ends the message successfully.
+func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionName) {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		reject(w, 500)
+		return
+	}
+	id := "resp_" + hex.EncodeToString(nonce[:])
+	w.Header().Set("Content-Type", "text/event-stream")
+	seq := 0
+	send := func(kind string, data obj) bool {
+		data["type"] = "response." + kind
+		data["sequence_number"] = seq
+		seq++
+		b, err := json.Marshal(data)
+		if err != nil {
+			return false
+		}
+		if _, err = fmt.Fprintf(w, "event: response.%s\ndata: %s\n\n", kind, b); err != nil {
+			return false
+		}
+		w.(http.Flusher).Flush()
+		return true
+	}
+	complete := false
+	defer func() {
+		if !complete {
+			send("failed", obj{"response": obj{"id": id, "status": "failed", "error": obj{"code": "server_error", "message": "Invalid provider stream."}}})
+		}
+	}()
+	scan := bufio.NewScanner(src)
+	scan.Buffer(nil, 1<<20)
+	var item obj
+	var calls []obj
+	callIDs := map[string]bool{}
+	callBytes := 0
+	var part strings.Builder
+	var event, data, kind, itemID string
+	var began, ended, hasTool bool
+	index, in, out := 0, 0, 0
+	for scan.Scan() {
+		line := scan.Text()
+		if strings.HasPrefix(line, "event:") {
+			event = strings.TrimSpace(line[6:])
+			continue
+		}
+		if strings.HasPrefix(line, "data:") {
+			if data != "" {
+				return
+			}
+			data = line[5:]
+			continue
+		}
+		if line != "" || data == "" {
+			continue
+		}
+		var e struct {
+			Type    string
+			Index   int
+			Message struct {
+				Usage struct {
+					Input int `json:"input_tokens"`
+				}
+			}
+			Block struct {
+				Type, Text, Name, ID string
+				Input                json.RawMessage
+			} `json:"content_block"`
+			Delta struct {
+				Type, Text string
+				JSON       string `json:"partial_json"`
+				Stop       string `json:"stop_reason"`
+			}
+			Usage struct {
+				Output int `json:"output_tokens"`
+			}
+		}
+		if json.Unmarshal([]byte(data), &e) != nil || (event != "" && event != e.Type) {
+			return
+		}
+		event, data = "", ""
+		if e.Type == "ping" {
+			continue
+		}
+		if (!began && e.Type != "message_start") || (ended && e.Type != "message_stop") {
+			return
+		}
+		switch e.Type {
+		case "message_start":
+			if began {
+				return
+			}
+			began = true
+			in = e.Message.Usage.Input
+			if !send("created", obj{"response": obj{"id": id, "status": "in_progress"}}) {
+				return
+			}
+		case "content_block_start":
+			if item != nil || e.Index != index {
+				return
+			}
+			kind = e.Block.Type
+			itemID = fmt.Sprintf("item_%s_%d", id, index)
+			part.Reset()
+			switch kind {
+			case "text":
+				if hasTool {
+					return
+				}
+				item = obj{"id": itemID, "type": "message", "role": "assistant", "content": []obj{}}
+				part.WriteString(e.Block.Text)
+			case "tool_use":
+				fn, ok := tools[e.Block.Name]
+				if !ok || !validID.MatchString(e.Block.ID) || callIDs[e.Block.ID] || len(calls) >= 128 ||
+					(len(e.Block.Input) > 0 && string(e.Block.Input) != "{}") {
+					return
+				}
+				callIDs[e.Block.ID] = true
+				item = obj{"id": itemID, "type": "function_call", "call_id": e.Block.ID, "name": fn.Name, "arguments": ""}
+				if fn.Namespace != "" {
+					item["namespace"] = fn.Namespace
+				}
+				hasTool = true
+				continue
+			default:
+				return
+			}
+			if !send("output_item.added", obj{"output_index": index, "item": item}) {
+				return
+			}
+			if part.Len() > 0 && !send("output_text.delta", obj{"item_id": itemID, "output_index": index, "content_index": 0, "delta": part.String()}) {
+				return
+			}
+		case "content_block_delta":
+			if item == nil || e.Index != index {
+				return
+			}
+			if kind == "tool_use" && e.Delta.Type == "input_json_delta" {
+				callBytes += len(e.Delta.JSON)
+				if callBytes > 4<<20 {
+					return
+				}
+				part.WriteString(e.Delta.JSON)
+				continue
+			}
+			if kind != "text" || e.Delta.Type != "text_delta" || part.Len()+len(e.Delta.Text) > 4<<20 {
+				return
+			}
+			part.WriteString(e.Delta.Text)
+			if !send("output_text.delta", obj{"item_id": itemID, "output_index": index, "content_index": 0, "delta": e.Delta.Text}) {
+				return
+			}
+		case "content_block_stop":
+			if item == nil || e.Index != index {
+				return
+			}
+			if kind == "text" {
+				item["content"] = []obj{{"type": "output_text", "text": part.String()}}
+			} else {
+				if part.Len() == 0 {
+					part.WriteString("{}")
+				}
+				if !json.Valid([]byte(part.String())) || !strings.HasPrefix(strings.TrimSpace(part.String()), "{") {
+					return
+				}
+				item["arguments"] = part.String()
+			}
+			if kind == "tool_use" {
+				calls = append(calls, item)
+			} else {
+				item["status"] = "completed"
+				if !send("output_item.done", obj{"output_index": index, "item": item}) {
+					return
+				}
+			}
+			index++
+			item = nil
+		case "message_delta":
+			if item != nil || index == 0 || (hasTool && e.Delta.Stop != "tool_use") || (!hasTool && e.Delta.Stop != "end_turn") {
+				return
+			}
+			out = e.Usage.Output
+			ended = true
+		case "message_stop":
+			if !ended {
+				return
+			}
+			for i, call := range calls {
+				pos := index - len(calls) + i
+				args := call["arguments"]
+				call["arguments"] = ""
+				if !send("output_item.added", obj{"output_index": pos, "item": call}) ||
+					!send("function_call_arguments.delta", obj{"item_id": call["id"], "output_index": pos, "delta": args}) {
+					return
+				}
+				call["status"], call["arguments"] = "completed", args
+				if !send("output_item.done", obj{"output_index": pos, "item": call}) {
+					return
+				}
+			}
+			resp := obj{"id": id, "status": "completed"}
+			if in > 0 && out > 0 {
+				resp["usage"] = obj{"input_tokens": in, "output_tokens": out, "total_tokens": in + out}
+			}
+			complete = send("completed", obj{"response": resp})
+			return
+		default:
+			return
+		}
+	}
+}

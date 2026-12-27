@@ -2,6 +2,8 @@
 
 **Your favorite models, in Claude Code.**
 
+**Codex CLI is still in the [offline laboratory](docs/validation/codex/README.md).** Codex 0.180.0 rejects changing an OpenAI thread to a different provider on resume. This build leaves the original `codex` command and profile untouched.
+
 [OpenModelBridge](https://github.com/termsquad/openmodelbridge) is an experimental local extension for the original Claude Code CLI. One Go process routes Messages requests. A TypeScript installer configures the native model picker, a local mod and a compact status line.
 
 **Private Linux x64 preview.** The npm package is unpublished. Use an isolated test account and a trusted local archive. The preview supports native Claude plus four external providers. Inference with Command Code, RouterPlus and Fireworks Nexus has been tested with mocks only. The [live test report](https://github.com/termsquad/openmodelbridge/blob/feat/linux-mvp/docs/validation/readiness/README.md) covers a separate validation build. Subscription support through a local gateway and contractual authorization remain unconfirmed.
@@ -105,7 +107,9 @@ Setup asks before replacing an existing status line.
 | `/providers disconnect ci` | Forget the credential and remove its rows |
 | `/status-line off` or `/status-line on` | Restore the previous status line or enable the compact display |
 
-In `/providers`, use the arrow keys and Enter. **Connect** and **Update API key** guide you to `omb` in a separate terminal. **Disable** keeps the key and removes the models from the picker. **Disconnect** asks before forgetting the key in the menu. The explicit `/providers disconnect ci` shortcut acts immediately. Press Esc to leave a prompt.
+In `/providers`, use the arrow keys and Enter. **Connect** and **Update API key** guide you to `omb` in a separate terminal. **Disable** keeps the key and removes the models from the picker. **Disconnect** forgets the key. Both actions ask for confirmation, including direct shortcuts. Press Esc to leave a prompt.
+
+In a private terminal, run `omb providers` to see status and model counts. Use `omb providers refresh ci`, `omb providers disable ci`, `omb providers enable ci` or `omb providers disconnect ci` to manage a provider. Replace `ci` with its short code. Provider changes apply to all enabled integrations. Type `yes` to confirm disabling or disconnecting. Run `omb` without arguments to enter a key at the hidden prompt.
 
 Each eligible catalog ID gets its own row in `/model`. For example, the offline pair fixture lists `CheaperInference · shared`, `CheaperInference · lab-coder` and `CheaperInference · lab-reasoner`. Duplicate IDs within a provider are collapsed. The same ID at two providers stays separate. Catalogs refresh on demand after 24 hours or immediately with **Refresh models**. Switching providers can share previous instructions, files, tool results and messages with the provider.
 

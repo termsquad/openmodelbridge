@@ -56,6 +56,7 @@ type gateway struct {
 	fresh   map[string]startup
 	grant   string
 	active  int
+	codex   map[string]*codexThread
 }
 
 func newGateway(dir string) *gateway {

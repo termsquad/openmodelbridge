@@ -1,0 +1,240 @@
+"""Pinned Codex app-server and real lab gateway, on isolated loopback only."""
+from contextlib import closing
+import http.client
+import json
+import os
+import signal
+import socket
+import ssl
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+assert os.getuid() and [n for _, n in socket.if_nameindex()] == ['lo']
+home = Path.home()
+lab = home.parent
+profile = home / '.local/share/openmodelbridge-codex'
+profile.mkdir(parents=True, mode=0o700)
+os.environ['CODEX_HOME'] = str(profile)
+runtime = home / '.local/share/openmodelbridge'
+runtime.mkdir(mode=0o700)
+calls = []
+ports = [19010, 19001, 19002, 19006, 19007]
+native, external = 'gpt-5.4', 'omb/ci/vendor/shared'
+
+
+def bridge(op=None, payload=None, **fields):
+    ctx = ssl.create_default_context(cafile=str(runtime / 'service.crt'))
+    name = 'control' if op else 'client'
+    ctx.load_cert_chain(runtime / (name + '.crt'), runtime / (name + '.key'))
+    with closing(http.client.HTTPSConnection('127.0.0.1', 19003, context=ctx, timeout=5)) as conn:
+        if op:
+            conn.request('POST', '/control', json.dumps(dict(Op=op, **fields)))
+        else:
+            conn.request('POST', '/v1/responses', json.dumps(payload), {'Thread-Id': thread})
+        res = conn.getresponse()
+        assert res.status == 200, (op, res.status)
+        return json.loads(res.read()) if op else res.read()
+
+
+class Mock(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        row = dict(id='vendor/shared', type='text', features=['tool-use'],
+                   supported_endpoints=['/v1/messages'])
+        if self.server.server_port == 19006:
+            row['type'] = 'model'
+        if self.server.server_port == 19007:
+            row = dict(name='auto')
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(dict(data=[row])).encode())
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        port = self.server.server_port
+        if port == 19011:
+            assert self.path == '/v1/responses' and 'authorization' not in self.headers
+            assert self.headers.get_all('thread-id') == [thread]
+            stream = bridge(payload=body)
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.end_headers()
+            self.wfile.write(stream)
+            return
+        slot = ports.index(port)
+        expected = 'synthetic-only' if not slot else 'fixture-' + str(slot)
+        if slot in [1, 3]:
+            assert self.headers.get('x-api-key') == expected and 'authorization' not in self.headers
+        else:
+            assert self.headers.get('authorization') == 'Bearer ' + expected and 'x-api-key' not in self.headers
+        if slot:
+            assert self.path.endswith('/v1/messages') and body['stream']
+            assert 'FIRST_MARKER' in str(body) and 'client_metadata' not in body
+            if slot > 1:
+                assert 'MOCK_OK' in str(body['messages']) and 'NEXT_MARKER' in str(body['messages'])
+            assert body['model'] == ('auto' if slot == 4 else 'vendor/shared')
+            assert any(t['name'] == 'exec_command' for t in body['tools'])
+        calls.append(slot)
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.end_headers()
+
+        def event(name, **fields):
+            row = json.dumps(dict(type=name, **fields))
+            self.wfile.write(('data: ' + row + '\n\n').encode())
+
+        if slot:
+            event('message_start', message=dict(usage=dict(input_tokens=20)))
+            event('content_block_start', index=0, content_block=dict(type='text', text=''))
+            event('content_block_delta', index=0, delta=dict(type='text_delta', text='MOCK_OK'))
+            event('content_block_stop', index=0)
+            event('message_delta', delta=dict(stop_reason='end_turn'), usage=dict(output_tokens=3))
+            event('message_stop')
+            return
+        event('response.created', response=dict(id='resp_native'))
+        item = dict(type='message', id='msg_native', role='assistant', phase='final_answer',
+                    content=[dict(type='output_text', text='MOCK_OK')])
+        event('response.output_item.added', output_index=0, item={**item, 'content': []})
+        event('response.output_text.delta', output_index=0, content_index=0, delta='MOCK_OK')
+        event('response.output_item.done', output_index=0, item=item)
+        event('response.completed', response=dict(id='resp_native', status='completed', output=[item]))
+
+
+for port in [19011, *ports]:
+    server = ThreadingHTTPServer(('127.0.0.1', port), Mock)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+(profile / 'auth.json').write_text(json.dumps({'OPENAI_API_KEY': 'synthetic-only'}))
+(profile / 'config.toml').write_text('''
+openai_base_url = "http://127.0.0.1:19010/v1"
+check_for_update_on_startup = false
+web_search = "disabled"
+[model_providers.omb]
+name = "OpenModelBridge"
+base_url = "http://127.0.0.1:19011/v1"
+wire_api = "responses"
+supports_websockets = false
+requires_openai_auth = false
+request_max_retries = 0
+stream_max_retries = 0
+''')
+
+
+class ProviderMismatch(Exception):
+    pass
+
+
+def rpc(proc, method, **params):
+    proc.stdin.write(json.dumps(dict(id=1, method=method, params=params)) + '\n')
+    proc.stdin.flush()
+    for line in proc.stdout:
+        msg = json.loads(line)
+        if 'error' in msg:
+            if (method == 'thread/resume' and msg['error']['code'] == -32600 and
+                    "Cannot change this thread's model provider" in msg['error']['message']):
+                raise ProviderMismatch()
+            raise RuntimeError((method, msg['error']['code']))
+        if msg.get('id') == 1:
+            return msg['result']
+    raise RuntimeError('app-server closed')
+
+
+def run(target, model, marker, tid=None, previous=None):
+    global thread
+    with subprocess.Popen(['codex', 'app-server'], text=True, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True) as proc:
+        try:
+            rpc(proc, 'initialize', clientInfo=dict(name='omb_qa', version='1.0'))
+            proc.stdin.write('{"method":"initialized"}\n')
+            result = rpc(proc, 'thread/resume' if tid else 'thread/start', modelProvider=target,
+                         model=model, approvalPolicy='never', sandbox='read-only',
+                         **({'threadId': tid} if tid else {}))
+            print('active', result['modelProvider'], result['model'])
+            thread = result['thread']['id']
+            assert (not tid or tid == thread) and result['modelProvider'] == target
+            if target == 'omb':
+                if not tid:
+                    bridge('codex-start', Source='startup', Session=thread, Model=model)
+                else:
+                    assert previous
+                    for op in ('codex-prepare', 'codex-selection'):
+                        bridge(op, Session=thread, From=previous, Model=model, Requested=model, Source='terminal')
+            rpc(proc, 'turn/start', threadId=thread, input=[dict(type='text', text=marker)])
+            answer = ''
+            for line in proc.stdout:
+                msg = json.loads(line)
+                if msg.get('method') == 'item/agentMessage/delta':
+                    answer += msg['params']['delta']
+                if msg.get('method') == 'turn/completed':
+                    turn = msg['params']['turn']
+                    print('turn', turn['status'], 'received text', answer == 'MOCK_OK')
+                    assert turn['status'] == 'completed' and answer == 'MOCK_OK'
+                    return thread
+            raise RuntimeError('missing completion')
+        finally:
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait(timeout=2)
+
+
+def check():
+    for _ in range(60):
+        try:
+            bridge('status')
+            break
+        except ConnectionRefusedError:
+            time.sleep(.05)
+    for slot in range(1, 5):
+        snapshot = bridge('connect', Slot=slot, Key='fixture-' + str(slot))
+    script = """
+import { codexVersion, codexModels } from './codex.js'
+import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+codexVersion(execFileSync('codex', ['--version'], {encoding:'utf8'}).trim())
+console.log(JSON.stringify(codexModels(JSON.parse(readFileSync(0,'utf8')))))
+"""
+    catalog = json.loads(subprocess.check_output(['node', '--input-type=module', '-e', script],
+                                                cwd=lab, input=json.dumps(snapshot).encode()))
+    models = [m['model'] for m in catalog]
+    assert models == [external, 'omb/cc/vendor/shared', 'omb/rp/vendor/shared', 'omb/fw/auto']
+    first = run('openai', native, 'NATIVE_MARKER')
+    try:
+        run('omb', external, 'NEVER_SEND', first)
+    except ProviderMismatch:
+        print('confirmed native cross-provider resume rejection')
+    else:
+        raise AssertionError('reassess cross-provider support')
+    assert calls == [0]
+    second = run('omb', external, 'FIRST_MARKER')
+    for prev, model in zip(models, models[1:]):
+        run('omb', model, 'NEXT_MARKER', second, prev)
+    assert calls == [0, 1, 2, 3, 4]
+    bridge('disable', Slot=4)
+    assert not bridge('status')['Available'][4]
+    bridge('enable', Slot=4)
+    assert bridge('status')['Available'][4]
+    bridge('disconnect', Slot=4)
+    assert not bridge('status')['Available'][4]
+    assert calls == [0, 1, 2, 3, 4]
+    assert not (home / '.codex/auth.json').exists()
+    print('PASS: external thread continuity, independent credentials and routing', calls)
+
+
+for name in ['client', 'control', 'service']:
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+                    '-nodes', '-days', '1', '-subj', '/CN=' + name, '-addext', 'subjectAltName=IP:127.0.0.1',
+                    '-keyout', name + '.key', '-out', name + '.crt'], check=True, cwd=runtime, stderr=subprocess.DEVNULL)
+(runtime / 'state.json').write_text('{"Sessions":{}}')
+with subprocess.Popen([lab / 'gateway', runtime]) as gateway:
+    try:
+        check()
+    finally:
+        gateway.terminate()

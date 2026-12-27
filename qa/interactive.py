@@ -372,6 +372,8 @@ try:
             return [item['model'] for item in json.loads(CONFIG.read_text())['modelPicker']['options']]
         available=picker_ids()
         enter(fd,'/providers disable ci',1.5)
+        press(b'\x1b[B')
+        press(b'\r')
         disabled=not picker_ids()
         enter(fd,'/providers enable ci',1.5)
         enabled=picker_ids()==available

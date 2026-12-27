@@ -102,6 +102,10 @@ func main() {
 			return
 		}
 		g.updates.touch()
+		if labBuild && r.URL.Path == "/v1/responses" {
+			g.responses(w, r)
+			return
+		}
 		g.messages(w, r)
 	}
 	server := http.Server{Addr: "127.0.0.1:19003", Handler: http.HandlerFunc(handler), ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second,
@@ -201,6 +205,13 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch a.Op {
+	case "codex-start", "codex-prepare", "codex-selection":
+		if !labBuild || !s.codexControl(a) {
+			reject(w, 403)
+			return
+		}
+		io.WriteString(w, "{}")
+		return
 	case "speed":
 		rec := s.Sessions[a.Session]
 		if rec.Model == a.Model {
@@ -223,6 +234,7 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 		s.grant = ""
 		clear(s.pending)
 		clear(s.fresh)
+		clear(s.codex)
 		if a.Op == "grant" {
 			v, ok := s.Sessions[a.Session]
 			if !s.Frozen || !ok || v.NativeOnly || !validSession.MatchString(a.Session) {

@@ -299,13 +299,7 @@ func (s *gateway) messages(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		auth(req, slot, key)
-		if slot == cheaper && !count {
-			req.Header.Set("X-CI-Model-Lock", "1")
-		}
-		if slot == commandCode {
-			req.Header.Set("CommandCode-Session-Id", session)
-		}
+		externalHeaders(req, slot, key, session, count)
 	}
 	res, err := s.client.Do(req)
 	if err != nil {
@@ -361,5 +355,15 @@ func (s *gateway) messages(w http.ResponseWriter, r *http.Request) {
 				s.Sessions[session] = v
 			}
 		}
+	}
+}
+
+func externalHeaders(req *http.Request, slot int, key, session string, count bool) {
+	auth(req, slot, key)
+	if slot == cheaper && !count {
+		req.Header.Set("X-CI-Model-Lock", "1")
+	}
+	if slot == commandCode {
+		req.Header.Set("CommandCode-Session-Id", session)
 	}
 }
