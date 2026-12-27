@@ -56,6 +56,9 @@ The [authentication check](auth.md) exercises the built-in provider with
 synthetic ChatGPT data and two native model IDs. In a separate disposable
 guest, the owner signed in through the official CLI. One authorized
 native turn and a model catalog check succeeded independently of OMB.
+The [confined transport checks](confinement.md) use the real `omb` menu
+with four synthetic keys and isolate the external app-server during a
+round trip through the native picker.
 
 ## Remaining activation criteria
 
@@ -64,9 +67,10 @@ native turn and a model catalog check succeeded independently of OMB.
 - Validate the consent and isolation boundaries outside the synthetic fixture,
   status fields, streaming latency and cancellation. The current model list
   is a projection of the Messages catalogs for the test controller.
-- Replace the fixture relay with an authenticated, confined client path.
-  Keep control credentials unreachable from tools. The lab registry is
-  independent of Claude and deliberately loses its grants on restart.
+- Validate the private transport beyond the single-conversation guest.
+  Keep control credentials unreachable from tools. Verify index isolation
+  and interrupted handoffs. The lab registry is independent of Claude
+  and deliberately loses its grants on restart.
 - Validate a reversible installer, persistent session bindings, updates and
   retirement for each client and both together. Until then, the account
   build exposes neither the Responses endpoint nor the Codex control actions.
