@@ -1,5 +1,5 @@
 """Pinned Codex app-server and real lab gateway, on isolated loopback only."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 import http.client
 import json
 import os
@@ -7,10 +7,12 @@ import signal
 import socket
 import ssl
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from codex_fixed import FixedProbe
 
 assert os.getuid() and [n for _, n in socket.if_nameindex()] == ['lo']
 home = Path.home()
@@ -23,9 +25,12 @@ runtime.mkdir(mode=0o700)
 calls = []
 ports = [19010, 19001, 19002, 19006, 19007]
 native, external = 'gpt-5.4', 'omb/ci/vendor/shared'
+mode = sys.argv[1] if len(sys.argv) > 1 else 'resume'
+assert mode in ('resume', 'fixed-rpc', 'fixed-tui')
+fixed = None
 
 
-def bridge(op=None, payload=None, **fields):
+def bridge(op=None, payload=None, thread_id=None, **fields):
     ctx = ssl.create_default_context(cafile=str(runtime / 'service.crt'))
     name = 'control' if op else 'client'
     ctx.load_cert_chain(runtime / (name + '.crt'), runtime / (name + '.key'))
@@ -33,7 +38,8 @@ def bridge(op=None, payload=None, **fields):
         if op:
             conn.request('POST', '/control', json.dumps(dict(Op=op, **fields)))
         else:
-            conn.request('POST', '/v1/responses', json.dumps(payload), {'Thread-Id': thread})
+            assert thread_id
+            conn.request('POST', '/v1/responses', json.dumps(payload), {'Thread-Id': thread_id})
         res = conn.getresponse()
         assert res.status == 200, (op, res.status)
         return json.loads(res.read()) if op else res.read()
@@ -55,12 +61,30 @@ class Mock(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(dict(data=[row])).encode())
 
     def do_POST(self):
+        try:
+            self.post()
+        except Exception as error:
+            if fixed is None:
+                raise
+            fixed.failed.set()
+            trace = error.__traceback__
+            while trace.tb_next:
+                trace = trace.tb_next
+            print('rejected mock request on port', self.server.server_port,
+                  type(error).__name__, trace.tb_frame.f_code.co_name, trace.tb_lineno)
+            self.send_error(400)
+
+    def post(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         port = self.server.server_port
         if port == 19011:
-            assert self.path == '/v1/responses' and 'authorization' not in self.headers
-            assert self.headers.get_all('thread-id') == [thread]
-            stream = bridge(payload=body)
+            assert self.path == '/v1/responses'
+            if fixed:
+                stream = fixed.relay(self.headers, body)
+            else:
+                assert 'authorization' not in self.headers
+                assert self.headers.get_all('thread-id') == [thread]
+                stream = bridge(payload=body, thread_id=thread)
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
             self.end_headers()
@@ -69,9 +93,11 @@ class Mock(BaseHTTPRequestHandler):
         slot = ports.index(port)
         expected = 'synthetic-only' if not slot else 'fixture-' + str(slot)
         if slot in [1, 3]:
-            assert self.headers.get('x-api-key') == expected and 'authorization' not in self.headers
+            assert self.headers.get_all('x-api-key') == [expected] and 'authorization' not in self.headers
         else:
-            assert self.headers.get('authorization') == 'Bearer ' + expected and 'x-api-key' not in self.headers
+            assert self.headers.get_all('authorization') == ['Bearer ' + expected] and 'x-api-key' not in self.headers
+        if fixed and not slot:
+            assert self.path == '/v1/responses' and self.headers.get_all('x-lab-relay') == ['fixed']
         if slot:
             assert self.path.endswith('/v1/messages') and body['stream']
             assert 'FIRST_MARKER' in str(body) and 'client_metadata' not in body
@@ -79,6 +105,7 @@ class Mock(BaseHTTPRequestHandler):
                 assert 'MOCK_OK' in str(body['messages']) and 'NEXT_MARKER' in str(body['messages'])
             assert body['model'] == ('auto' if slot == 4 else 'vendor/shared')
             assert any(t['name'] == 'exec_command' for t in body['tools'])
+        reply = fixed.observe(slot, self.headers, body) if fixed else 'MOCK_OK'
         calls.append(slot)
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
@@ -91,18 +118,19 @@ class Mock(BaseHTTPRequestHandler):
         if slot:
             event('message_start', message=dict(usage=dict(input_tokens=20)))
             event('content_block_start', index=0, content_block=dict(type='text', text=''))
-            event('content_block_delta', index=0, delta=dict(type='text_delta', text='MOCK_OK'))
+            event('content_block_delta', index=0, delta=dict(type='text_delta', text=reply))
             event('content_block_stop', index=0)
             event('message_delta', delta=dict(stop_reason='end_turn'), usage=dict(output_tokens=3))
             event('message_stop')
             return
-        event('response.created', response=dict(id='resp_native'))
-        item = dict(type='message', id='msg_native', role='assistant', phase='final_answer',
-                    content=[dict(type='output_text', text='MOCK_OK')])
+        rid = 'resp_native_' + str(len(calls))
+        event('response.created', response=dict(id=rid))
+        item = dict(type='message', id='msg_native_' + str(len(calls)), role='assistant', phase='final_answer',
+                    content=[dict(type='output_text', text=reply)])
         event('response.output_item.added', output_index=0, item={**item, 'content': []})
-        event('response.output_text.delta', output_index=0, content_index=0, delta='MOCK_OK')
+        event('response.output_text.delta', output_index=0, content_index=0, delta=reply)
         event('response.output_item.done', output_index=0, item=item)
-        event('response.completed', response=dict(id='resp_native', status='completed', output=[item]))
+        event('response.completed', response=dict(id=rid, status='completed', output=[item]))
 
 
 for port in [19011, *ports]:
@@ -144,38 +172,15 @@ def rpc(proc, method, **params):
     raise RuntimeError('app-server closed')
 
 
-def run(target, model, marker, tid=None, previous=None):
-    global thread
+@contextmanager
+def app_server():
     with subprocess.Popen(['codex', 'app-server'], text=True, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True) as proc:
         try:
             rpc(proc, 'initialize', clientInfo=dict(name='omb_qa', version='1.0'))
             proc.stdin.write('{"method":"initialized"}\n')
-            result = rpc(proc, 'thread/resume' if tid else 'thread/start', modelProvider=target,
-                         model=model, approvalPolicy='never', sandbox='read-only',
-                         **({'threadId': tid} if tid else {}))
-            print('active', result['modelProvider'], result['model'])
-            thread = result['thread']['id']
-            assert (not tid or tid == thread) and result['modelProvider'] == target
-            if target == 'omb':
-                if not tid:
-                    bridge('codex-start', Source='startup', Session=thread, Model=model)
-                else:
-                    assert previous
-                    for op in ('codex-prepare', 'codex-selection'):
-                        bridge(op, Session=thread, From=previous, Model=model, Requested=model, Source='terminal')
-            rpc(proc, 'turn/start', threadId=thread, input=[dict(type='text', text=marker)])
-            answer = ''
-            for line in proc.stdout:
-                msg = json.loads(line)
-                if msg.get('method') == 'item/agentMessage/delta':
-                    answer += msg['params']['delta']
-                if msg.get('method') == 'turn/completed':
-                    turn = msg['params']['turn']
-                    print('turn', turn['status'], 'received text', answer == 'MOCK_OK')
-                    assert turn['status'] == 'completed' and answer == 'MOCK_OK'
-                    return thread
-            raise RuntimeError('missing completion')
+            proc.stdin.flush()
+            yield proc
         finally:
             proc.stdin.close()
             try:
@@ -185,7 +190,45 @@ def run(target, model, marker, tid=None, previous=None):
                 proc.wait(timeout=2)
 
 
+def turn(proc, tid, marker, expected, **options):
+    started = rpc(proc, 'turn/start', threadId=tid, input=[dict(type='text', text=marker)], **options)
+    answer = ''
+    for line in proc.stdout:
+        msg = json.loads(line)
+        if msg.get('method') == 'item/agentMessage/delta':
+            assert msg['params']['threadId'] == tid and msg['params']['turnId'] == started['turn']['id']
+            answer += msg['params']['delta']
+        if msg.get('method') == 'turn/completed':
+            result = msg['params']['turn']
+            assert msg['params']['threadId'] == tid and result['id'] == started['turn']['id']
+            print('turn', result['status'], 'received text', answer == expected)
+            assert result['status'] == 'completed' and answer == expected
+            return
+    raise RuntimeError('missing completion')
+
+
+def run(target, model, marker, tid=None, previous=None):
+    global thread
+    with app_server() as proc:
+        result = rpc(proc, 'thread/resume' if tid else 'thread/start', modelProvider=target,
+                     model=model, approvalPolicy='never', sandbox='read-only',
+                     **({'threadId': tid} if tid else {}))
+        print('active', result['modelProvider'], result['model'])
+        thread = result['thread']['id']
+        assert (not tid or tid == thread) and result['modelProvider'] == target
+        if target == 'omb':
+            if not tid:
+                bridge('codex-start', Source='startup', Session=thread, Model=model)
+            else:
+                assert previous
+                for op in ('codex-prepare', 'codex-selection'):
+                    bridge(op, Session=thread, From=previous, Model=model, Requested=model, Source='terminal')
+        turn(proc, thread, marker, 'MOCK_OK')
+        return thread
+
+
 def check():
+    global fixed
     for _ in range(60):
         try:
             bridge('status')
@@ -205,6 +248,17 @@ console.log(JSON.stringify(codexModels(JSON.parse(readFileSync(0,'utf8')))))
                                                 cwd=lab, input=json.dumps(snapshot).encode()))
     models = [m['model'] for m in catalog]
     assert models == [external, 'omb/cc/vendor/shared', 'omb/rp/vendor/shared', 'omb/fw/auto']
+    if mode != 'resume':
+        fixed = FixedProbe(profile, [native, *models], bridge)
+        if mode == 'fixed-rpc':
+            with app_server() as proc:
+                fixed.run_rpc(proc, rpc, turn)
+        else:
+            fixed.run_tui()
+        assert not fixed.failed.is_set() and calls == [0, 1, 2, 3, 4, 0]
+        assert not (home / '.codex/auth.json').exists()
+        print('PASS', mode, 'single thread, visible history and synthetic credentials', calls)
+        return
     first = run('openai', native, 'NATIVE_MARKER')
     try:
         run('omb', external, 'NEVER_SEND', first)

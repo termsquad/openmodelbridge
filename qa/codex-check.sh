@@ -1,6 +1,12 @@
 #!/bin/bash
 # Remote sandbox only. Prepare the guest before dropping network access.
 set -euo pipefail
+probe=${1:-resume}
+case "$probe" in
+  resume|fixed-rpc|fixed-tui) ;;
+  *) exit 2 ;;
+esac
+test "$#" -le 1
 test ! -e .git && test ! -e "$HOME/.codex" && test ! -e /etc/codex || exit 2
 lab=$(mktemp -d "$(getent passwd "$(id -u)" | cut -d: -f6)/omb.XXXXXXXX")
 trap 'rm -rf -- "$lab"' EXIT
@@ -24,12 +30,12 @@ wait "$build"
 (cd gateway && go test ./... && go vet ./...) &
 checks=$!
 mkdir "$lab/home" "$lab/project"
-cp qa/codex.py "$lab/"
+cp qa/codex.py qa/codex_fixed.py experiments/local/terminal.py "$lab/"
 cp dist/{config,codex}.js "$lab/"
 echo '{"type":"module"}' > "$lab/package.json"
 sudo -n unshare -n -- bash -ec '
 ip link set lo up
 cd "$1/project"
-exec runuser -u "$2" -- env -i HOME="$1/home" PATH="$1/node_modules/.bin:$3" LANG=C.UTF-8 timeout 65 python3 -u "$1/codex.py"
-' _ "$lab" "$(id -un)" "$PATH"
+exec runuser -u "$2" -- env -i HOME="$1/home" PATH="$1/node_modules/.bin:$3" LANG=C.UTF-8 timeout 100 python3 -u "$1/codex.py" "$4"
+' _ "$lab" "$(id -un)" "$PATH" "$probe"
 wait "$checks"
