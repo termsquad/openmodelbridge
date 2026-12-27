@@ -12,7 +12,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from codex_fixed import FixedProbe
+from codex_fixed import FixedProbe, ROUTE
 
 assert os.getuid() and [n for _, n in socket.if_nameindex()] == ['lo']
 home = Path.home()
@@ -31,9 +31,12 @@ forking = mode in ('fork', 'fork-tui', 'fork-auth')
 account = None
 if mode == 'fork-auth':
     from codex_auth import AccountFixture
+    native = 'lab-native-a'
     account = AccountFixture(profile)
     os.environ['SSL_CERT_FILE'] = str(runtime / 'workspace.crt')
     os.environ['CODEX_CA_CERTIFICATE'] = os.environ['SSL_CERT_FILE']
+native_models = [native, 'lab-native-b'] if account else [native]
+fork_route = [*ROUTE, 0] if account else ROUTE
 fork_failed = threading.Event()
 external_only = mode in ('external', 'tools')
 fixed = None
@@ -133,7 +136,7 @@ class Mock(BaseHTTPRequestHandler):
                     body.get('text', {}).get('format', {}).get('schema', {}).get('required') == ['title']):
                 self.send_error(403)
                 return
-            assert (port == 19010) == (body['model'] == native)
+            assert (port == 19010) == (body['model'] in native_models)
         if external_only:
             assert port != 19010 and 'default-profile-only' not in str(self.headers) + str(body)
         if port == 19011:
@@ -154,7 +157,7 @@ class Mock(BaseHTTPRequestHandler):
                 assert 'authorization' not in self.headers and 'x-api-key' not in self.headers
             if mode == 'fork' or calls:
                 assert self.headers.get_all('thread-id') == [thread]
-            assert body['model'] == native
+            assert body['model'] == (native_models[-1] if len(calls) == len(ROUTE) - 1 else native)
         elif slot in [1, 3]:
             assert self.headers.get_all('x-api-key') == [expected] and 'authorization' not in self.headers
         else:
@@ -170,7 +173,7 @@ class Mock(BaseHTTPRequestHandler):
             assert any(t['name'] == 'exec_command' for t in body['tools'])
         reply = fixed.observe(slot, self.headers, body) if fixed else 'MOCK_OK'
         if forking:
-            assert slot == [0, 1, 2, 3, 4, 0][len(calls)]
+            assert slot == fork_route[len(calls)]
             messages = body['messages' if slot else 'input']
             actual = [(m['role'], c['text']) for m in messages for c in m.get('content', [])
                       if c.get('text', '').startswith(('FIRST_MARKER', 'NEXT_MARKER_', 'MOCK_OK_'))]
@@ -377,9 +380,9 @@ console.log(JSON.stringify({ rows: codexModels(JSON.parse(readFileSync(0,'utf8')
             def activate(tid):
                 global thread
                 thread = tid
-            run_picker(profile, [native, *models], catalog['policy'], str(binary[0]),
+            run_picker(profile, native_models, models, catalog['policy'], str(binary[0]),
                        app_server, rpc, activate, bridge, calls, fork_failed, 'openai' if account else 'labnative')
-        assert not fork_failed.is_set() and calls == [0, 1, 2, 3, 4, 0]
+        assert not fork_failed.is_set() and calls == fork_route
         if account:
             account.check_unchanged()
             print('synthetic ChatGPT profile unchanged, native credentials isolated')

@@ -3,6 +3,10 @@ import assert from 'node:assert/strict'
 import { CodexPicker } from '../dist/codex-picker.js'
 
 const gpt = 'gpt-5.4'
+const nativeCatalog = (...models) => ({
+  data: models.map((model, i) => ({ id: model, model, hidden: false, isDefault: i === 0 })),
+  nextCursor: null,
+})
 const next = 'omb/ci/vendor/shared'
 const threadId = 'single'
 const choice = model => ({ threadId, model, collaborationMode: { settings: { model } } })
@@ -234,7 +238,7 @@ test('a provider-only profile pins its first model and never admits GPT', async 
 test('a provider boundary requires consent and hands off once without routing OpenAI through OMB', async () => {
   const calls = []
   const picker = new CodexPicker(async op => calls.push(op), undefined, gpt, {
-    nativeProvider: 'openai',
+    nativeProvider: 'openai', nativeCatalog: nativeCatalog(gpt),
     handoff: async (id, model) => calls.push([id, model]),
   })
   const client = message => picker.receive('client', message)
@@ -261,7 +265,7 @@ test('only the exact approved child of the previous thread can resume', async ()
     [threadId, 'parent', 'openai'], [threadId, 'parent', 'omb']]) {
     const calls = []
     const picker = new CodexPicker(async op => calls.push(op), undefined, next, {
-      nativeProvider: 'openai',
+      nativeProvider: 'openai', nativeCatalog: nativeCatalog(gpt),
       resume: { id: threadId, parent: 'parent' }, handoff: async () => assert.fail(),
     })
     await picker.receive('client', { id: 1, method: 'thread/resume', params: { threadId } })
@@ -281,8 +285,82 @@ test('only the exact approved child of the previous thread can resume', async ()
 test('fork recovery rejects alternate sources before resuming the child', async () => {
   for (const extra of [{ threadId: 'other' }, { path: '/other' }, { history: [] }, { modelProvider: 'openai' }]) {
     const picker = new CodexPicker(async () => assert.fail(), undefined, next, {
-      nativeProvider: 'openai', resume: { id: threadId, parent: 'parent' }, handoff: async () => assert.fail(),
+      nativeProvider: 'openai', nativeCatalog: nativeCatalog(gpt),
+      resume: { id: threadId, parent: 'parent' }, handoff: async () => assert.fail(),
     })
     await assert.rejects(picker.receive('client', { id: 1, method: 'thread/resume', params: { threadId, ...extra } }))
+  }
+})
+
+async function nativeFixture(catalog, initial, provider, visible) {
+  const calls = []
+  const picker = new CodexPicker(async op => calls.push(op), undefined, initial, {
+    nativeProvider: 'openai', nativeCatalog: catalog,
+    handoff: async (id, model) => calls.push([id, model]),
+  })
+  const client = message => picker.receive('client', message)
+  const server = message => picker.receive('server', message)
+  await client({ id: 1, method: 'thread/start', params: { ephemeral: false } })
+  await server({ id: 1, result: { thread: { id: threadId, ephemeral: false, modelProvider: provider },
+    model: initial ?? catalog.data.find(row => row.isDefault).model, modelProvider: provider } })
+  const list = async () => {
+    await client({ id: 2, method: 'model/list' })
+    await server({ id: 2, result: { data: visible.map(model => ({ model, hidden: false })) } })
+  }
+  await list()
+  const select = async model => {
+    await client({ ...update, params: choice(model) })
+    await server(ok(3))
+    await server({ ...effective, params: { threadId, threadSettings: { modelProvider: provider, model } } })
+    await client({ ...save, params: { edits: [{ keyPath: 'model', value: model }, save.params.edits[1]] } })
+    return server(saved)
+  }
+  return { calls, client, list, select }
+}
+
+test('native model changes stay on OpenAI and the next transfer names the active model', async () => {
+  const models = Array.from({ length: 9 }, (_, i) => 'lab-model-' + i)
+  const catalog = nativeCatalog(...models)
+  catalog.data.reverse()
+  const f = await nativeFixture(catalog, undefined, 'openai', [...models, next])
+  assert.equal(await f.select(models[8]), undefined)
+  assert.deepEqual(f.calls, [])
+  await f.list()
+  const form = await f.select(next)
+  assert.match(form.params.message, /OpenAI \(lab-model-8\).*CheaperInference/)
+  assert.deepEqual(f.calls, [])
+  await f.client({ id: form.id, result: { action: 'accept', content: { share: 'Share context' } } })
+  assert.deepEqual(f.calls, [[threadId, next]])
+})
+
+test('returning to a non-default native model revokes OMB only after consent', async () => {
+  const f = await nativeFixture(nativeCatalog('lab-a', 'lab-b'), next, 'omb', ['lab-b'])
+  const form = await f.select('lab-b')
+  assert.match(form.params.message, /OpenAI \(lab-b\).*new thread/)
+  assert.deepEqual(f.calls, ['codex-start'])
+  await f.client({ id: form.id, result: { action: 'accept', content: { share: 'Share context' } } })
+  assert.deepEqual(f.calls, ['codex-start', 'codex-leave', [threadId, 'lab-b']])
+})
+
+test('a mixed picker cannot promote hidden, injected or stale IDs to native destinations', async () => {
+  for (const id of ['hidden', 'invented', gpt]) {
+    const catalog = nativeCatalog('lab-a', 'hidden')
+    catalog.data[1].hidden = true
+    const f = await nativeFixture(catalog, next, 'omb', [id])
+    catalog.data.push(...nativeCatalog(id).data)
+    await assert.rejects(f.select(id), /Unverified/)
+    assert.deepEqual(f.calls, ['codex-start'])
+  }
+})
+
+test('native discovery rejects incomplete, ambiguous or unsafe provider catalogs', () => {
+  const row = nativeCatalog('lab-a').data[0]
+  for (const catalog of [undefined, nativeCatalog(), nativeCatalog(next), nativeCatalog('bad\nname'),
+    nativeCatalog('duplicate', 'duplicate'), { data: [row], nextCursor: 'more' },
+    { data: [{ ...row, id: 'alias' }] }, { data: [{ ...row, hidden: true }] },
+    { data: [{ ...row, isDefault: false }] }, { data: [row, ...nativeCatalog('other').data] }]) {
+    assert.throws(() => new CodexPicker(async () => assert.fail(), undefined, next, {
+      nativeProvider: 'openai', nativeCatalog: catalog, handoff: async () => assert.fail(),
+    }), /Unverified/)
   }
 })

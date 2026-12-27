@@ -19,7 +19,7 @@ from codex_fixed import configure, LABELS, ROUTE
 
 
 @contextmanager
-def client(binary, model, slave, resume, native_provider):
+def client(binary, model, slave, resume, native_provider, native_catalog):
     lab = Path.home().parent
     path = str(lab / 'picker.sock')
     with socket.socket(socket.AF_UNIX) as listener:
@@ -42,7 +42,7 @@ def client(binary, model, slave, resume, native_provider):
                 reader, writer = os.pipe()
                 with os.fdopen(reader) as events:
                     proxy = subprocess.Popen(['node', lab / 'codex_picker.mjs', str(peer.fileno()),
-                                              binary, model, str(writer), native_provider, *resume],
+                                              binary, model, str(writer), native_provider, json.dumps(native_catalog), *resume],
                                              pass_fds=(peer.fileno(), writer), start_new_session=True)
                     os.close(writer)
                     yield events
@@ -60,13 +60,28 @@ def client(binary, model, slave, resume, native_provider):
                 os.waitpid(pid, 0)
 
 
-def run_picker(profile, models, policy, binary, app_server, rpc, activate, bridge, calls, failed, native_provider):
+def run_picker(profile, native_models, external, policy, binary, app_server, rpc, activate, bridge, calls,
+               failed, native_provider):
     os.environ['TERM'] = 'xterm-256color'
     fd, slave = os.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 44, 120, 0, 0))
     clean = termios.tcgetattr(slave)
     if native_provider == 'openai':
         policy = 'features.enable_request_compression = false\n' + policy
+    policy = 'approval_policy = "never"\n' + policy
+    # Discover native IDs before the mixed picker can contribute any rows.
+    native_labels = ['LabGPT', 'LabAlt'][:len(native_models)]
+    configure(profile, native_models, 0, policy, selected=0, native_provider=native_provider, labels=native_labels)
+    with app_server() as proc:
+        catalog = rpc(proc, 'model/list')
+    assert not catalog.get('nextCursor')
+    visible = [row['model'] for row in catalog['data'] if not row['hidden']]
+    assert visible == native_models
+    assert [row['model'] for row in catalog['data'] if row['isDefault']] == [visible[0]]
+    print('native catalog verified before projection', len(visible))
+    models = [visible[0], *external, *visible[1:]]
+    labels = [*LABELS, *native_labels[1:]]
+    route = [*ROUTE[:-1], models.index(visible[-1]), 0] if len(visible) > 1 else ROUTE
 
     def check_replay(previous):
         # A PTY has no terminal emulator to answer the initial position
@@ -109,9 +124,8 @@ def run_picker(profile, models, policy, binary, app_server, rpc, activate, bridg
     index = 0
     slot = 0
     try:
-        while index < len(ROUTE):
-            configure(profile, models, 0, 'approval_policy = "never"\n' + policy,
-                      selected=slot, native_provider=native_provider)
+        while index < len(route):
+            configure(profile, models, 0, policy, selected=slot, native_provider=native_provider, labels=labels)
             if native_provider == 'openai':
                 auth_file = profile / 'auth.json'
                 assert auth_file.is_file()
@@ -121,14 +135,14 @@ def run_picker(profile, models, policy, binary, app_server, rpc, activate, bridg
                 print('profile credential file hidden from sandbox')
             termios.tcsetattr(slave, termios.TCSAFLUSH, clean)
             terminal.read(fd, .1)
-            with client(binary, models[slot], slave, resume, native_provider) as events:
+            with client(binary, models[slot], slave, resume, native_provider, catalog) as events:
                 if resume:
                     check_replay('MOCK_OK_' + str(index - 1))
                 else:
                     wait_for('startup', 'Codex')
                 terminal.read(fd, .8)
                 while True:
-                    print('turn', index, LABELS[slot])
+                    print('turn', index, labels[slot])
                     submit('FIRST_MARKER' if not index else 'NEXT_MARKER_' + str(index))
                     wait_for('reply', 'MOCK_OK_' + str(index))
                     terminal.read(fd, .5)
@@ -139,15 +153,20 @@ def run_picker(profile, models, policy, binary, app_server, rpc, activate, bridg
                         ids.add(current)
                     index += 1
                     assert len(calls) == index
-                    if index == len(ROUTE):
+                    if index == len(route):
                         assert len(ids) == 3
                         return
                     submit('/model')
-                    menu = wait_for('picker', 'SelectModel', *LABELS).split('SelectModel', 1)[1]
-                    order = sorted(LABELS, key=menu.index)
-                    target = ROUTE[index]
-                    os.write(fd, str(order.index(LABELS[target]) + 1).encode())
-                    crossing = (slot == 0) != (target == 0)
+                    menu = wait_for('picker', 'SelectModel', *labels).split('SelectModel', 1)[1]
+                    order = sorted(labels, key=menu.index)
+                    target = route[index]
+                    os.write(fd, str(order.index(labels[target]) + 1).encode())
+                    if models[slot] in visible and models[target] in visible:
+                        screen = terminal.read(fd, 1)
+                        assert 'OpenModelBridge' not in screen and len(calls) == index
+                        slot = target
+                        continue
+                    crossing = (models[slot] in visible) != (models[target] in visible)
                     wait_for('consent', 'OpenModelBridge', 'Donotshare', 'Sharecontext',
                              *(['newthread'] if crossing else []))
                     assert len(calls) == index
@@ -161,14 +180,14 @@ def run_picker(profile, models, policy, binary, app_server, rpc, activate, bridg
                         assert choice['thread'] == current and choice['model'] == models[target]
                         break
                     slot = target
-            if slot:
+            if models[slot] in external:
                 probe = dict(model=models[slot], stream=True, input=[
                     dict(type='message', role='user', content=[dict(type='input_text', text='DENY')])])
                 bridge(payload=probe, thread_id=current, expected=403)
                 print('previous OMB thread revoked')
             slot = models.index(choice['model'])
             with app_server() as proc:
-                provider = native_provider if slot == 0 else 'omb'
+                provider = native_provider if models[slot] in visible else 'omb'
                 result = rpc(proc, 'thread/fork', threadId=current, modelProvider=provider,
                              model=choice['model'], approvalPolicy='never')
                 child = result['thread']

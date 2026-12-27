@@ -16,7 +16,8 @@ sockets.once('connection', socket => {
   const supervisor = Number(process.argv[5])
   const forks = supervisor ? {
     nativeProvider: process.argv[6],
-    resume: process.argv[7] ? { id: process.argv[7], parent: process.argv[8] } : undefined,
+    nativeCatalog: JSON.parse(process.argv[7]),
+    resume: process.argv[8] ? { id: process.argv[8], parent: process.argv[9] } : undefined,
     handoff: async (thread, model) => {
       writeSync(supervisor, JSON.stringify({ thread, model }) + '\n')
       // The parent retires this guest client. Never forward another turn.

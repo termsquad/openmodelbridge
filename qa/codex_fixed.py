@@ -18,13 +18,13 @@ LABELS = ['LabGPT', 'LabCI', 'LabCC', 'LabRP', 'LabFW']
 ROUTE = [0, 1, 2, 3, 4, 0]
 
 
-def configure(profile, models, first, policy, selected=None, native_provider='labnative'):
+def configure(profile, models, first, policy, selected=None, native_provider='labnative', labels=LABELS):
     rows = []
     for i, slug in enumerate(models):
         if i < first:
             continue
         rows.append(dict(
-            slug=slug, display_name=LABELS[i], priority=i, description='Loopback mock',
+            slug=slug, display_name=labels[i], priority=i, description='Loopback mock',
             visibility='list', supported_in_api=True, shell_type='unified_exec',
             base_instructions='Respond with text only.', input_modalities=['text'],
             default_reasoning_level='medium', supported_reasoning_levels=[
@@ -34,7 +34,7 @@ def configure(profile, models, first, policy, selected=None, native_provider='la
     catalog = profile / 'models.json'
     catalog.write_text(json.dumps(dict(models=rows)))
     (profile / 'config.toml').write_text(f'''
-model_provider = "{native_provider if selected == 0 else 'omb'}"
+model_provider = "{native_provider if selected is not None and not models[selected].startswith('omb/') else 'omb'}"
 model = "{models[first if selected is None else selected]}"
 model_catalog_json = {json.dumps(str(catalog))}
 openai_base_url = "http://127.0.0.1:{19010 if native_provider == 'openai' else 19012}/v1"

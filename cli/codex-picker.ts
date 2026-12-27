@@ -12,6 +12,8 @@ type Control = (op: string, fields: Record<string, string>) => Promise<unknown>
 type Id = string | number
 type ForkController = {
   nativeProvider: 'openai' | 'labnative'
+  // Captured by the supervisor before projecting any OMB rows.
+  nativeCatalog: unknown
   resume?: { id: string, parent: string }
   handoff: (thread: string, model: string) => Promise<void>
 }
@@ -27,8 +29,28 @@ type Pending = {
   consent?: string
 }
 
-function destination(id: string) {
-  if (id === 'gpt-5.4') return 'OpenAI (gpt-5.4)'
+function nativeModels(result: unknown) {
+  const { data, nextCursor } = fields(result)
+  check(Array.isArray(data) && nextCursor == null)
+  const models = new Set<string>()
+  const seen = new Set<string>()
+  let defaultModel: string | undefined
+  for (const { id, model, hidden, isDefault } of data.map(fields)) {
+    check(typeof model === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,139}$/.test(model))
+    check(id === model && !seen.has(model) && typeof hidden === 'boolean' && typeof isDefault === 'boolean')
+    seen.add(model)
+    if (isDefault) {
+      check(!hidden && !defaultModel)
+      defaultModel = model
+    }
+    if (!hidden) models.add(model)
+  }
+  check(defaultModel)
+  return { models, defaultModel }
+}
+
+function destination(id: string, native: ReadonlySet<string>) {
+  if (native.has(id)) return 'OpenAI (' + id + ')'
   const match = /^omb\/(ci|cc|rp|fw)\/([a-zA-Z0-9._:/-]{1,140})$/.exec(id)
   check(match)
   return names[codes.indexOf(match[1])] + ' (' + match[2] + ')'
@@ -39,7 +61,7 @@ function confirmation(id: string, threadId: string, from: string, to: string, fo
     id, method: 'mcpServer/elicitation/request',
     params: {
       threadId, turnId: null, serverName: 'OpenModelBridge', environmentId: null, mode: 'form', _meta: null,
-      message: 'Switch from ' + destination(from) + ' to ' + destination(to) +
+      message: 'Switch from ' + from + ' to ' + to +
         '? ' + (fork ? 'Codex will continue in a new thread with this history. ' : '') +
         'Future turns may send earlier messages, instructions, files and tool results to the new provider. ' +
         'If you decline, use /model to reselect the previous model.',
@@ -76,23 +98,31 @@ export class CodexPicker {
   private catalogDeadline = 0
   private catalog = new Set<string>()
   private pending?: Pending
+  private readonly native: ReadonlySet<string>
+  private readonly initialModel: string
 
   constructor(
     private control: Control,
     private now = () => performance.now(),
-    private readonly initialModel = 'gpt-5.4',
+    initialModel?: string,
     private readonly forks?: ForkController,
   ) {
-    destination(initialModel)
+    // The original fixed-provider probe uses the gateway's single loopback mock.
+    const snapshot = forks ? nativeModels(forks.nativeCatalog) : {
+      models: new Set(['gpt-5.4']), defaultModel: 'gpt-5.4',
+    }
+    this.native = snapshot.models
+    this.initialModel = initialModel ?? snapshot.defaultModel
+    destination(this.initialModel, this.native)
     if (forks?.resume) check(forks.resume.id && forks.resume.parent && forks.resume.id !== forks.resume.parent)
   }
 
   private get provider() {
-    return this.forks && this.initialModel === 'gpt-5.4' ? this.forks.nativeProvider : 'omb'
+    return this.forks && this.native.has(this.initialModel) ? this.forks.nativeProvider : 'omb'
   }
 
   private crossesProvider(model: string) {
-    return !!this.forks && (model === 'gpt-5.4') !== (this.provider !== 'omb')
+    return !!this.forks && this.native.has(model) !== (this.provider !== 'omb')
   }
 
   // Private form replies are consumed locally. A local error replaces a
@@ -125,7 +155,7 @@ export class CodexPicker {
         fields(m.params).threadId === this.thread) {
         return { id: requestId(m.id), error: {
           code: -32600, message: 'OpenModelBridge did not send this turn. Use /model to reselect ' +
-            destination(this.current) + ' or choose another model.',
+            destination(this.current, this.native) + ' or choose another model.',
         } }
       }
       if (p && !p.consent) check(this.now() < p.deadline)
@@ -133,8 +163,15 @@ export class CodexPicker {
       else await this.server(m)
       if (p?.effective && p.saved && p.waiting === undefined && !p.consent) {
         check(this.now() < p.deadline)
+        if (this.provider !== 'omb' && this.native.has(p.model)) {
+          this.current = p.model
+          this.declined = false
+          this.pending = undefined
+          return
+        }
         p.consent = consentPrefix + randomUUID()
-        return confirmation(p.consent, this.thread, this.current, p.model, this.crossesProvider(p.model))
+        return confirmation(p.consent, this.thread, destination(this.current, this.native),
+          destination(p.model, this.native), this.crossesProvider(p.model))
       }
     } catch (error) {
       this.failed = true
@@ -143,7 +180,7 @@ export class CodexPicker {
   }
 
   private change(op: string, model: string) {
-    if (this.crossesProvider(model)) return
+    if (this.provider !== 'omb' || this.crossesProvider(model)) return
     return this.control(op, {
       Session: this.thread, From: this.current, Model: model, Requested: model, Source: 'terminal',
     })
@@ -187,8 +224,8 @@ export class CodexPicker {
       } else if (p.model != null && p.model !== this.current) {
         check(this.activeTurn === undefined && this.now() < this.catalogDeadline)
         check(typeof p.model === 'string' && nested === p.model && this.catalog.has(p.model))
-        check(this.forks || this.initialModel === 'gpt-5.4' || p.model !== 'gpt-5.4')
-        destination(p.model)
+        check(this.forks || this.native.has(this.initialModel) || !this.native.has(p.model))
+        destination(p.model, this.native)
         this.catalog.clear()
         const request = requestId(id)
         this.pending = {
