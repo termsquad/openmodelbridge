@@ -14,10 +14,26 @@ the same account, without a `CODEX_HOME` override, confirmed ChatGPT as the
 login method. The check required no OpenAI API key, OMB gateway, launcher
 or external provider. Only the result of the status check was reported.
 
-This verifies the local login method. It does not establish access to a
-particular model or authorize sharing account credentials with OMB. Keep
-the login terminal private and destroy the guest after the check. Never
-export the profile or use it in the mock tests below.
+Keep the login terminal private. Never export the profile or use it in
+the mock tests below. Destroy the guest after the authorized checks.
+
+## One native turn and model discovery
+
+After separate authorization, the original CLI completed one ephemeral
+turn using its built-in OpenAI provider. The guest used an empty working
+directory, a clean environment and the read-only sandbox. A private mount
+hid the guest image's user instructions for this process. User configuration,
+project instructions, shell tools, search, plugins and hooks were disabled
+for the check. The verifier compared the reply in memory. It observed one
+completed turn, one matching answer, no tool items and no workspace files.
+The CLI still reported a ChatGPT login afterward.
+
+The official app-server then answered `model/list` without starting a
+turn. This account returned nine distinct visible model IDs, one default
+and no additional page. The fixed lab ID `gpt-5.4` was absent. The
+observation is specific to this account and run. It does not establish
+access to every listed model. OMB never received the real account profile
+or handled that turn. No external provider took part.
 
 ## Optional private device sign-in
 
@@ -77,11 +93,18 @@ It also checks file readability under `codex sandbox` before each client
 launch. These checks cover the tested paths and do not establish that
 arbitrary tools or plugins are safe.
 
-The driver selects all five destinations in `/model` and verifies the six
-visible turns in order. Each automatic resume must display the previous
-answer before the next marker is entered. The PTY driver answers the
-cursor-position query and handles both terminal string terminators.
-The CLI manages the three related thread IDs.
+The current `fork-auth` driver first queries `model/list` with two synthetic
+native models. The supervisor supplies that snapshot separately from the
+mixed catalog. The picker requires distinct, unambiguous IDs, a complete
+page and one visible default. A mixed row cannot grant native access on its
+own. The single fixed-model gateway control remains a separate experiment.
+
+The driver selects six rows across five providers in `/model`. Seven
+turns exercise native A, four external routes, native B and finally
+native A again. Each automatic resume must display the previous answer
+before the next marker is entered. The CLI manages three related thread
+IDs. The final change stays on the same OpenAI child with no transfer
+form. Both native destinations are loopback mocks.
 
 The test uses HTTP streaming, explicitly turns off request compression and
 declines WebSocket upgrades on the native mock. The mock provides workspace
@@ -98,7 +121,29 @@ The owner sign-in check used stock Codex CLI 0.180.0 independently of
 the checkout at `3a5d816`. Guest `f8f37d8f-30d5-4124-85b6-3be0d81f5103`
 reported a signed-out default profile first. After the owner signed in,
 the CLI status command exited 0 and matched the ChatGPT login method.
-The check used no model requests and exported no profile.
+The status check itself made no model requests. The separately authorized
+native turn and catalog checks used the same guest at checkout `749f46e`.
+All three checks ran independently of the integration harness. The guest
+finished with exit 0 and confirmed deletion. No profile was exported.
+
+### Native catalog regression
+
+The following disposable guests used the working tree based on `749f46e`.
+The last three exercised the code committed as `bd7ee68`. Each confirmed
+cleanup. The full cases ran 43 Node tests, the default Go suite, the
+Codex lab tests and Go vet. No owner credentials or catalog files were
+transferred into these guests.
+
+| Guest | Exit | Observation |
+| --- | ---: | --- |
+| `6666e415-0a25-46b9-987c-b3e36dcde782` | 1 | Original picker passed 15 tests and failed all four new native catalog cases |
+| `af65ef1c-afe8-4799-a53f-432872f3c6f9` | 0 | All 19 picker tests passed, including a nine-model catalog and rejection of ambiguous rows |
+| `3d38e7eb-69c9-4f56-834b-eb277d7790e5` | 0 | Six-turn rehearsal returned to the second native model |
+| `641287ec-b291-43f4-bb82-f40190f574c9` | 0 | `fork-auth` completed seven turns with both native models, two visible resumes and unchanged synthetic credentials |
+| `4830d95e-4ada-48eb-9a21-44e170a25faa` | 0 | `fork-tui` retained the single native model and six-turn signed-out control |
+| `8985f7ec-2775-40be-9e33-2f3dcf15e1e8` | 0 | `tools` kept the external profile independent, including cancellation, workspace editing and rejection of the old route |
+
+### Earlier login and synthetic account checks
 
 The login rehearsal started from `d4502b2` and is committed as `4f5eb3c`.
 The PTY cancellation case reaches the local confirmation prompt, types

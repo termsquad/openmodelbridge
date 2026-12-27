@@ -2,7 +2,7 @@
 
 **Your favorite models, in Claude Code.**
 
-**Codex CLI remains experimental and disabled for accounts.** In [isolated tests](docs/validation/codex/forks.md), Codex 0.180.0 displayed five simulated destinations in `/model` in one terminal. The four external providers shared one OMB thread. Crossing to or from the native provider required a [confirmation](docs/validation/codex/consent.md), a new child thread and an automatic client restart. The [authentication test](docs/validation/codex/auth.md) used synthetic ChatGPT data and local servers. This build leaves the original `codex` command and profile untouched.
+**Codex CLI integration remains experimental and disabled for accounts.** In [isolated tests](docs/validation/codex/auth.md), Codex 0.180.0 displayed two native models and four external providers together in `/model`. All six destinations used local mocks. The four external providers shared one OMB thread. Crossing to or from OpenAI required a [confirmation](docs/validation/codex/consent.md), a new child thread and an automatic client restart. A separate live check verified ChatGPT sign-in, one native turn and model discovery with the unmodified CLI. This build leaves the original `codex` command and profile untouched.
 
 [OpenModelBridge](https://github.com/termsquad/openmodelbridge) is an experimental local extension for the original Claude Code CLI. One Go process routes Messages requests. A TypeScript installer configures the native model picker, a local mod and a compact status line.
 

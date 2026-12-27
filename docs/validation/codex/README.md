@@ -53,9 +53,9 @@ an external-only profile and a restricted workspace edit.
 The [fork experiment](forks.md) keeps the native and OMB routes separate
 and checks an automatic transition between related threads in one terminal.
 The [authentication check](auth.md) exercises the built-in provider with
-synthetic ChatGPT data. In a separate disposable guest, the owner signed
-in through the official CLI and confirmed ChatGPT as the login method
-without routing through OMB.
+synthetic ChatGPT data and two native model IDs. In a separate disposable
+guest, the owner signed in through the official CLI. One authorized
+native turn and a model catalog check succeeded independently of OMB.
 
 ## Remaining activation criteria
 
