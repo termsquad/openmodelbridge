@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { codexVersion, codexModels, codexBlocked } from '../dist/codex.js'
+import { codexVersion, codexModels, codexBlocked, codexWorkspacePolicy } from '../dist/codex.js'
 import { manageProvider } from '../dist/providers.js'
 
 test('Codex pin, catalog isolation and launch guard', () => {
@@ -10,6 +10,16 @@ test('Codex pin, catalog isolation and launch guard', () => {
   const state = { Available: [true,true,false,true], Providers: [{},{ Models: ['a/b'] },{ Models: ['x'] },{ Models: ['a/b'] }] }
   assert.deepEqual(codexModels(state).map(x => x.model), ['omb/ci/a/b','omb/rp/a/b'])
   assert.match(codexBlocked, /blocked/)
+})
+
+test('Codex workspace policy admits the pinned executable without exposing the profile', () => {
+  const file = '/home/guest/node_modules/@openai/codex-linux-x64/vendor/linux/bin/codex'
+  const config = codexWorkspacePolicy(file)
+  assert.ok(config.includes(JSON.stringify(file) + ' = "read"'))
+  assert.ok(config.includes('":root" = "deny"'))
+  assert.ok(config.includes('[permissions.omb-workspace.network]\nenabled = false'))
+  for (const invalid of ['codex', '/home/../codex', '/tmp/a"/codex', '/home/user/.codex/auth.json'])
+    assert.throws(() => codexWorkspacePolicy(invalid))
 })
 
 test('shared provider administration confirms destructive changes before dispatch', async () => {

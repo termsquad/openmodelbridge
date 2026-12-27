@@ -18,7 +18,7 @@ LABELS = ['LabGPT', 'LabCI', 'LabCC', 'LabRP', 'LabFW']
 ROUTE = [0, 1, 2, 3, 4, 0]
 
 
-def configure(profile, models, first):
+def configure(profile, models, first, policy):
     rows = []
     for i, slug in enumerate(models):
         if i < first:
@@ -40,6 +40,7 @@ model_catalog_json = {json.dumps(str(catalog))}
 openai_base_url = "http://127.0.0.1:19012/v1"
 check_for_update_on_startup = false
 web_search = "disabled"
+{policy}
 [projects.{json.dumps(str(Path.cwd()))}]
 trust_level = "trusted"
 [model_providers.omb]
@@ -54,9 +55,9 @@ stream_max_retries = 0
 
 
 class FixedProbe:
-    def __init__(self, profile, models, bridge, external_only=False):
+    def __init__(self, profile, models, bridge, external_only=False, policy=''):
         self.first = 1 if external_only else 0
-        configure(profile, models, self.first)
+        configure(profile, models, self.first, policy)
         self.profile = profile
         self.models = models
         self.bridge = bridge
@@ -69,6 +70,7 @@ class FixedProbe:
         self.tui = False
         self.remote = False
         self.route = ROUTE
+        self.tool = None
         self.blocked_titles = 0
 
     def enroll(self, thread):
@@ -90,11 +92,14 @@ class FixedProbe:
             self.slot = slot
             self.marker = 'FIRST_MARKER' if not index else f'NEXT_MARKER_{index}'
             self.reply = f'MOCK_OK_{index}'
+            if self.tool and index == 0:
+                self.reply += '\n\nSTREAM_END'
             self.armed = True
         return model
 
-    def relay(self, headers, body):
+    def relay(self, sink, body):
         # Consume exactly one prearranged request. No grant is issued here.
+        headers = sink.headers
         assert self.enrolled.wait(5)
         with self.lock:
             # The TUI requests a structured title on a temporary thread.
@@ -109,7 +114,7 @@ class FixedProbe:
                     and schema.get('required') == ['title']):
                 self.blocked_titles += 1
                 print('blocked separate title request')
-                return None
+                return False
             assert self.armed and not self.failed.is_set()
             self.armed = False
             if not self.first:
@@ -121,7 +126,8 @@ class FixedProbe:
             assert self.marker in str(body['input'])
             assert ids == [self.thread]
             auth = headers['authorization'] if body['model'] == self.models[0] else None
-        return self.bridge(payload=body, thread_id=self.thread, auth=auth)
+        self.bridge(payload=body, thread_id=self.thread, auth=auth, sink=sink)
+        return True
 
     def check_denied(self, slot):
         probe = dict(model=self.models[slot], stream=True, input=[
@@ -150,6 +156,9 @@ class FixedProbe:
             actual = [(m['role'], c['text']) for m in messages for c in m.get('content', [])
                       if c.get('text', '').startswith(('FIRST_MARKER', 'NEXT_MARKER_', 'MOCK_OK_'))]
             assert actual == expected
+            if self.tool and not self.tool.observe(messages):
+                self.armed = True
+                return None
             self.history = expected + [('assistant', self.reply)]
             return self.reply
 
@@ -167,7 +176,9 @@ class FixedProbe:
         self.remote = remote
         self.tui = True
         os.environ['TERM'] = 'xterm-256color'
-        args = ['--no-alt-screen', '-a', 'never', '-s', 'read-only']
+        args = ['--no-alt-screen', '-a', 'never']
+        if not remote:
+            args.extend(['-s', 'read-only'])
         proxy = None
         binary = 'codex'
         if remote:
@@ -242,6 +253,13 @@ class FixedProbe:
                             terminal.read(fd, .6)
                             self.check_denied(target)
                             print('default refusal preserved the previous route')
+                            submit('DENIED_MARKER')
+                            wait_for('local refusal', 'OpenModelBridge', 'reselect')
+                            print('unapproved turn stopped locally')
+                            # The TUI restores the rejected draft to the composer.
+                            terminal.read(fd, .5)
+                            os.write(fd, b'\x05\x15')
+                            terminal.read(fd, .3)
                             pick(menu_order(), self.first)
                         else:
                             os.write(fd, b'\x1b[B')
@@ -275,7 +293,12 @@ class FixedProbe:
                             break
                         time.sleep(.05)
                     assert self.enrolled.is_set()
-                wait_for('reply', self.reply)
+                if self.tool and not i:
+                    wait_for('first streamed text', 'MOCK_OK_0')
+                    self.tool.text_seen.set()
+                    wait_for('second streamed text', 'STREAM_END')
+                else:
+                    wait_for('reply', self.reply)
                 terminal.read(fd, .4)
             if remote:
                 assert proxy.poll() is None

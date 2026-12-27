@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 const prompt = `"stream":true,"input":[{"type":"message","role":"developer","content":[{"type":"input_text","text":"policy"}]},{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}]`
@@ -49,6 +50,62 @@ func TestCodexAdmission(t *testing.T) {
 	g.Providers[cheaper].Disabled = true
 	if codexRequest(g, cheaperID, prompt).Code != 403 || *hits != 0 {
 		t.Fatal("blocked request dispatched")
+	}
+}
+
+func TestCodexAndClaudeShareProvider(t *testing.T) {
+	g, _ := sessionFixture(t)
+	g.keys[commandCode] = ""
+	key := "shared-key"
+	var sessions []string
+	g.client.Transport = captureTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Authorization") != "Bearer "+key || r.Header.Get("X-Api-Key") != "" {
+			t.Fatal("wrong provider credential")
+		}
+		mime := "application/json"
+		body := `{"data":[{"id":"shared","supported_endpoints":["/messages"]}]}`
+		if r.Method == "POST" {
+			id := r.Header.Get("CommandCode-Session-Id")
+			sessions = append(sessions, id)
+			body = "{}"
+			if id == "codex-s" {
+				mime, body = "text/event-stream", textStream
+			}
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {mime}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	control := func(op, value string) {
+		t.Helper()
+		b, _ := json.Marshal(action{Op: op, Slot: commandCode, Key: value})
+		w := httptest.NewRecorder()
+		g.control(w, httptest.NewRequest("POST", "/control", strings.NewReader(string(b))))
+		if w.Code != 200 || strings.Contains(w.Body.String(), key) {
+			t.Fatal(op, w.Code)
+		}
+	}
+	both := func(status int) {
+		t.Helper()
+		if send(g, "s", commandID, "") != status || codexRequest(g, commandID, prompt).Code != status {
+			t.Fatal("expected shared provider status", status)
+		}
+	}
+	control("connect", key)
+	register(t, g, "s", commandID)
+	if !g.codexStart("s", commandID) {
+		t.Fatal("Codex registration failed")
+	}
+	both(200)
+	control("disable", "")
+	both(403)
+	control("enable", "")
+	both(200)
+	key = "rotated-key"
+	control("connect", key)
+	both(200)
+	control("disconnect", "")
+	both(403)
+	if g.keys[commandCode] != "" || strings.Join(sessions, ",") != "s,codex-s,s,codex-s,s,codex-s" {
+		t.Fatal("unexpected session affinity, inference count or retained key")
 	}
 }
 
@@ -199,6 +256,16 @@ func TestCodexCancel(t *testing.T) {
 	change.Op = "codex-selection"
 	if g.codexControl(change) || g.codex["s"].model != cheaperID || codexRequest(g, commandID, prompt).Code != 403 {
 		t.Fatal("revived canceled model")
+	}
+	change.Op = "codex-prepare"
+	if !g.codexControl(change) {
+		t.Fatal("second prepare")
+	}
+	g.codex["s"].pending.until = time.Now().Add(-time.Second)
+	g.Providers[commandCode].Disabled = true
+	change.Op = "codex-cancel"
+	if !g.codexControl(change) || g.codex["s"].model != cheaperID {
+		t.Fatal("unable to clear expired proposal for unavailable destination")
 	}
 }
 

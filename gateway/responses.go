@@ -62,6 +62,11 @@ func (s *gateway) codexControl(a action) bool {
 	}
 	p := t.pending
 	t.pending = proposal{}
+	if a.Op == "codex-cancel" {
+		// Revocation remains possible after expiration or catalog changes.
+		return p.to != "" && a.Source == "terminal" && a.From == t.model && p.from == t.model &&
+			p.to == a.Model && a.Requested == a.Model && p.revision == t.revision
+	}
 	slot, _, _ := s.codexRoute(a.Model)
 	now := time.Now()
 	if s.Frozen || t.busy || slot < 0 ||
@@ -73,11 +78,8 @@ func (s *gateway) codexControl(a action) bool {
 		t.pending = proposal{from: t.model, to: a.Model, revision: t.revision, until: now.Add(30 * time.Second)}
 		return true
 	}
-	if !now.Before(p.until) || p.from != t.model || p.to != a.Model || p.revision != t.revision {
+	if a.Op != "codex-selection" || !now.Before(p.until) || p.from != t.model || p.to != a.Model || p.revision != t.revision {
 		return false
-	}
-	if a.Op != "codex-selection" {
-		return a.Op == "codex-cancel"
 	}
 	t.model = a.Model
 	t.revision++

@@ -26,11 +26,12 @@ calls = []
 ports = [19010, 19001, 19002, 19006, 19007]
 native, external = 'gpt-5.4', 'omb/ci/vendor/shared'
 mode = sys.argv[1] if len(sys.argv) > 1 else 'resume'
-assert mode in ('resume', 'fixed-rpc', 'fixed-tui', 'picker', 'external')
+assert mode in ('resume', 'fixed-rpc', 'fixed-tui', 'picker', 'external', 'tools')
+external_only = mode in ('external', 'tools')
 fixed = None
 
 
-def bridge(op=None, payload=None, thread_id=None, auth=None, expected=200, **fields):
+def bridge(op=None, payload=None, thread_id=None, auth=None, expected=200, sink=None, **fields):
     ctx = ssl.create_default_context(cafile=str(runtime / 'service.crt'))
     name = 'control' if op else 'client'
     ctx.load_cert_chain(runtime / (name + '.crt'), runtime / (name + '.key'))
@@ -45,6 +46,14 @@ def bridge(op=None, payload=None, thread_id=None, auth=None, expected=200, **fie
             conn.request('POST', '/v1/responses', json.dumps(payload), headers)
         res = conn.getresponse()
         assert res.status == expected, (op, res.status)
+        if sink:
+            assert not op and res.getheader('Content-Type') == 'text/event-stream'
+            sink.send_response(200)
+            sink.send_header('Content-Type', 'text/event-stream')
+            sink.end_headers()
+            while chunk := res.read1(16384):
+                sink.wfile.write(chunk)
+            return
         return json.loads(res.read()) if op else res.read()
 
 
@@ -53,9 +62,10 @@ class Mock(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if mode == 'external':
-            assert 'default-profile-only' not in str(self.headers)
-            assert self.server.server_port != 19010
+        if external_only and ('default-profile-only' in str(self.headers) or self.server.server_port == 19010):
+            fixed.failed.set()
+            self.send_error(403)
+            return
         row = dict(id='vendor/shared', type='text', features=['tool-use'],
                    supported_endpoints=['/v1/messages'])
         if self.server.server_port == 19006:
@@ -83,23 +93,18 @@ class Mock(BaseHTTPRequestHandler):
     def post(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         port = self.server.server_port
-        if mode == 'external':
+        assert 'DENIED_MARKER' not in str(body)
+        if external_only:
             assert port != 19010 and 'default-profile-only' not in str(self.headers) + str(body)
         if port == 19011:
             assert self.path == '/v1/responses'
             if fixed:
-                stream = fixed.relay(self.headers, body)
-                if stream is None:
+                if not fixed.relay(self, body):
                     self.send_error(403)
-                    return
             else:
                 assert 'authorization' not in self.headers
                 assert self.headers.get_all('thread-id') == [thread]
-                stream = bridge(payload=body, thread_id=thread)
-            self.send_response(200)
-            self.send_header('Content-Type', 'text/event-stream')
-            self.end_headers()
-            self.wfile.write(stream)
+                bridge(payload=body, thread_id=thread, sink=self)
             return
         slot = ports.index(port)
         expected = 'synthetic-only' if not slot else 'fixture-' + str(slot)
@@ -128,7 +133,18 @@ class Mock(BaseHTTPRequestHandler):
 
         if slot:
             event('message_start', message=dict(usage=dict(input_tokens=20)))
+            if reply is None:
+                from codex_tools import send_tool
+                send_tool(event)
+                return
             event('content_block_start', index=0, content_block=dict(type='text', text=''))
+            if fixed and fixed.tool and not fixed.tool.text_seen.is_set():
+                # The TUI must display the first paragraph while the mock is
+                # still waiting to send the second one and the stop events.
+                event('content_block_delta', index=0, delta=dict(type='text_delta', text='MOCK_OK_0\n\n'))
+                assert fixed.tool.text_seen.wait(4)
+                print('terminal displayed text before stream completion')
+                reply = 'STREAM_END'
             event('content_block_delta', index=0, delta=dict(type='text_delta', text=reply))
             event('content_block_stop', index=0)
             event('message_delta', delta=dict(stop_reason='end_turn'), usage=dict(output_tokens=3))
@@ -148,7 +164,7 @@ for port in [19011, *ports]:
     server = ThreadingHTTPServer(('127.0.0.1', port), Mock)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
-if mode == 'external':
+if external_only:
     default_auth = home / '.codex/auth.json'
     default_auth.parent.mkdir(mode=0o700)
     sentinel = json.dumps({'OPENAI_API_KEY': 'default-profile-only'})
@@ -255,26 +271,38 @@ def check():
     for slot in range(1, 5):
         snapshot = bridge('connect', Slot=slot, Key='fixture-' + str(slot))
     script = """
-import { codexVersion, codexModels } from './codex.js'
+import { codexVersion, codexModels, codexWorkspacePolicy } from './codex.js'
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 codexVersion(execFileSync('codex', ['--version'], {encoding:'utf8'}).trim())
-console.log(JSON.stringify(codexModels(JSON.parse(readFileSync(0,'utf8')))))
+console.log(JSON.stringify({ rows: codexModels(JSON.parse(readFileSync(0,'utf8'))),
+  policy: process.argv[1] ? codexWorkspacePolicy(process.argv[1]) : '' }))
 """
-    catalog = json.loads(subprocess.check_output(['node', '--input-type=module', '-e', script],
+    binary = []
+    if mode == 'picker' or external_only:
+        binary = list((lab / 'node_modules/@openai/codex-linux-x64/vendor').glob('*/bin/codex'))
+        assert len(binary) == 1 and binary[0].is_file()
+    catalog = json.loads(subprocess.check_output(['node', '--input-type=module', '-e', script, *binary],
                                                 cwd=lab, input=json.dumps(snapshot).encode()))
-    models = [m['model'] for m in catalog]
+    models = [m['model'] for m in catalog['rows']]
     assert models == [external, 'omb/cc/vendor/shared', 'omb/rp/vendor/shared', 'omb/fw/auto']
     if mode != 'resume':
-        fixed = FixedProbe(profile, [native, *models], bridge, mode == 'external')
+        fixed = FixedProbe(profile, [native, *models], bridge, external_only, catalog['policy'])
+        if mode == 'tools':
+            from codex_tools import ToolProbe
+            fixed.tool = ToolProbe(runtime, profile)
         if mode == 'fixed-rpc':
             with app_server() as proc:
                 fixed.run_rpc(proc, rpc, turn)
         else:
-            fixed.run_tui(mode in ('picker', 'external'))
+            fixed.run_tui(mode == 'picker' or external_only)
         fixed.check_revocation()
-        assert not fixed.failed.is_set() and calls == fixed.route
-        if mode == 'external':
+        expected = fixed.route
+        if fixed.tool:
+            assert fixed.tool.complete
+            expected = [fixed.first, *expected]
+        assert not fixed.failed.is_set() and calls == expected
+        if external_only:
             assert not (profile / 'auth.json').exists() and default_auth.read_text() == sentinel
             print('independent profile ran without OpenAI credentials')
         else:

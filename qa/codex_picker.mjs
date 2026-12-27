@@ -22,6 +22,7 @@ sockets.once('connection', socket => {
       const message = JSON.parse(line)
       const local = await picker.receive(side, message)
       if (local === false) return
+      if (local && 'error' in local) return socket.send(JSON.stringify(local))
       if (side === 'server') socket.send(line)
       else proc.stdin.write(line + '\n')
       if (local) socket.send(JSON.stringify(local))

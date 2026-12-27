@@ -74,6 +74,9 @@ test('declining, escaping or leaving the default denies transfer, then allows re
     const f = await prompted()
     assert.equal(await f.client({ id: f.prompt.id, result }), false)
     assert.deepEqual(f.calls.map(c => c[0]), ['codex-prepare', 'codex-cancel'])
+    const reply = await f.client(turn(next))
+    assert.equal(reply.id, 6)
+    assert.match(reply.error.message, /\/model/)
     await f.client({ ...update, id: 8, params: choice(gpt) })
     await f.server({ ...effective, params: { threadId, threadSettings: { modelProvider: 'omb', model: gpt } } })
     await f.client(turn(gpt))
@@ -81,17 +84,26 @@ test('declining, escaping or leaving the default denies transfer, then allows re
   }
 })
 
-test('wrong, replayed and expired consent cannot authorize an inference', async () => {
-  for (const kind of ['wrong', 'replay', 'expired', 'early', 'collision']) {
+test('wrong, replayed and early consent cannot authorize an inference', async () => {
+  for (const kind of ['wrong', 'replay', 'early', 'collision']) {
     const f = await prompted()
     const reply = { id: f.prompt.id, result: { action: 'accept', content: { share: 'Share context' } } }
-    if (kind === 'expired') f.expire()
     if (kind === 'wrong') reply.id += 'wrong'
     if (kind === 'replay') await f.client({ id: f.prompt.id, result: { action: 'cancel' } })
     await assert.rejects(kind === 'early' ? f.client(turn(next)) :
       kind === 'collision' ? f.server(f.prompt) : f.client(reply))
     assert.ok(!f.calls.some(c => c[0] === 'codex-selection'))
   }
+})
+
+test('a late approval expires without tearing down the conversation', async () => {
+  const f = await prompted()
+  f.expire()
+  assert.equal(await f.client({ id: f.prompt.id, result: { action: 'accept', content: { share: 'Share context' } } }), false)
+  assert.deepEqual(f.calls.map(c => c[0]), ['codex-prepare', 'codex-cancel'])
+  const reply = await f.client(turn(next))
+  assert.equal(reply.error.code, -32600)
+  await f.client({ id: 8, method: 'model/list' })
 })
 
 test('cancel, settings-only writes and title threads cannot grant a switch', async () => {

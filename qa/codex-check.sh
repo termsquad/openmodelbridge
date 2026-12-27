@@ -3,17 +3,19 @@
 set -euo pipefail
 probe=${1:-resume}
 case "$probe" in
-  resume|fixed-rpc|fixed-tui|picker|external) ;;
+  resume|fixed-rpc|fixed-tui|picker|external|tools) ;;
   *) exit 2 ;;
 esac
 test "$#" -le 1
 test ! -e .git && test ! -e "$HOME/.codex" && test ! -e /etc/codex || exit 2
 lab=$(mktemp -d "$(getent passwd "$(id -u)" | cut -d: -f6)/omb.XXXXXXXX")
-trap 'rm -rf -- "$lab"' EXIT
+trap 'wait || true; rm -rf -- "$lab"' EXIT
 extras=()
-if [[ $probe == picker || $probe == external ]]; then
+if [[ $probe == picker || $probe == external || $probe == tools ]]; then
   extras+=(ws@8.18.3)
-  cp qa/codex_picker.mjs "$lab/"
+  cp qa/codex_picker.mjs qa/codex_tools.py "$lab/"
+  sed -n '/^($/,/^)/p' experiments/isolation/run.sh | sed '/^npm install/,$d' | sed '$ { /^($/d; }' > "$lab/deps.sh"
+  . "$lab/deps.sh"
 fi
 npm install --prefix "$lab" --no-fund --no-audit --ignore-scripts --fetch-retries=1 @openai/codex@0.180.0 "${extras[@]}" &
 cli=$!

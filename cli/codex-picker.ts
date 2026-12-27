@@ -79,8 +79,8 @@ export class CodexPicker {
     destination(initialModel)
   }
 
-  // Forward unchanged unless false consumes a private response, or a new
-  // message needs to be delivered to the TUI after the original frame.
+  // Private form replies are consumed locally. A local error replaces a
+  // refused request, while a form follows the original server response.
   async receive(side: 'client' | 'server', message: unknown) {
     check(!this.failed)
     try {
@@ -89,16 +89,22 @@ export class CodexPicker {
       if (typeof m.id === 'string' && m.id.startsWith(consentPrefix)) {
         check(side === 'client' && p?.consent === m.id && m.method == null && !m.error)
         const answer = fields(m.result)
-        const accepted = answer.action === 'accept' && answer.content != null &&
+        const accepted = this.now() < p.deadline && answer.action === 'accept' && answer.content != null &&
           fields(answer.content).share === allow
-        check(this.now() < p.deadline)
         await this.change(accepted ? 'codex-selection' : 'codex-cancel', p.model)
         if (accepted) this.current = p.model
         this.declined = !accepted
         this.pending = undefined
         return false
       }
-      if (p) check(this.now() < p.deadline)
+      if (side === 'client' && m.method === 'turn/start' && this.declined && !p &&
+        fields(m.params).threadId === this.thread) {
+        return { id: requestId(m.id), error: {
+          code: -32600, message: 'OpenModelBridge did not send this turn. Use /model to reselect ' +
+            destination(this.current) + ' or choose another model.',
+        } }
+      }
+      if (p && !p.consent) check(this.now() < p.deadline)
       if (side === 'client') await this.client(m)
       else await this.server(m)
       if (p?.effective && p.saved && p.waiting === undefined && !p.consent) {
