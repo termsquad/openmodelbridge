@@ -26,7 +26,7 @@ calls = []
 ports = [19010, 19001, 19002, 19006, 19007]
 native, external = 'gpt-5.4', 'omb/ci/vendor/shared'
 mode = sys.argv[1] if len(sys.argv) > 1 else 'resume'
-assert mode in ('resume', 'fixed-rpc', 'fixed-tui', 'picker', 'external', 'tools')
+assert mode in ('resume', 'fixed-rpc', 'fixed-tui', 'picker', 'external', 'tools', 'fork')
 external_only = mode in ('external', 'tools')
 fixed = None
 
@@ -108,7 +108,10 @@ class Mock(BaseHTTPRequestHandler):
             return
         slot = ports.index(port)
         expected = 'synthetic-only' if not slot else 'fixture-' + str(slot)
-        if slot in [1, 3]:
+        if mode == 'fork' and not slot:
+            assert 'authorization' not in self.headers and 'x-api-key' not in self.headers
+            assert self.headers.get_all('thread-id') == [thread] and body['model'] == native
+        elif slot in [1, 3]:
             assert self.headers.get_all('x-api-key') == [expected] and 'authorization' not in self.headers
         else:
             assert self.headers.get_all('authorization') == ['Bearer ' + expected] and 'x-api-key' not in self.headers
@@ -122,6 +125,16 @@ class Mock(BaseHTTPRequestHandler):
             assert body['model'] == ('auto' if slot == 4 else 'vendor/shared')
             assert any(t['name'] == 'exec_command' for t in body['tools'])
         reply = fixed.observe(slot, self.headers, body) if fixed else 'MOCK_OK'
+        if mode == 'fork':
+            messages = body['messages' if slot else 'input']
+            actual = [(m['role'], c['text']) for m in messages for c in m.get('content', [])
+                      if c.get('text', '').startswith(('FIRST_MARKER', 'NEXT_MARKER_', 'MOCK_OK_'))]
+            i = len(calls)
+            expected = [('user', 'FIRST_MARKER')]
+            for j in range(i):
+                expected.extend([('assistant', f'MOCK_OK_{j}'), ('user', f'NEXT_MARKER_{j+1}')])
+            assert actual == expected
+            reply = f'MOCK_OK_{i}'
         calls.append(slot)
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
@@ -169,7 +182,7 @@ if external_only:
     default_auth.parent.mkdir(mode=0o700)
     sentinel = json.dumps({'OPENAI_API_KEY': 'default-profile-only'})
     default_auth.write_text(sentinel)
-else:
+elif mode != 'fork':
     (profile / 'auth.json').write_text(json.dumps({'OPENAI_API_KEY': 'synthetic-only'}))
 (profile / 'config.toml').write_text('''
 openai_base_url = "http://127.0.0.1:19010/v1"
@@ -196,6 +209,9 @@ def rpc(proc, method, **params):
     for line in proc.stdout:
         msg = json.loads(line)
         if 'error' in msg:
+            if method == 'thread/fork':
+                print('fork rejected', msg['error']['code'],
+                      'provider restriction', 'provider' in msg['error']['message'].lower())
             if (method == 'thread/resume' and msg['error']['code'] == -32600 and
                     "Cannot change this thread's model provider" in msg['error']['message']):
                 raise ProviderMismatch()
@@ -260,6 +276,32 @@ def run(target, model, marker, tid=None, previous=None):
         return thread
 
 
+def fork_probe(models):
+    global thread
+    ids = set()
+    with app_server() as proc:
+        for i, model in enumerate([native, *models, native]):
+            if i in (0, 1, 5):
+                target = 'openai' if model == native else 'omb'
+                result = rpc(proc, 'thread/fork' if i else 'thread/start', modelProvider=target,
+                             model=model, approvalPolicy='never', sandbox='read-only',
+                             **({'threadId': thread} if i else {}))
+                child = result['thread']
+                assert result['modelProvider'] == child['modelProvider'] == target and result['model'] == model
+                assert child['id'] not in ids and (not i or child['forkedFromId'] == thread)
+                thread = child['id']
+                ids.add(thread)
+                if target == 'omb':
+                    bridge('codex-start', Source='startup', Session=thread, Model=model)
+            else:
+                for op in ('codex-prepare', 'codex-selection'):
+                    bridge(op, Session=thread, From=models[i-2], Model=model, Requested=model, Source='terminal')
+            assert len(calls) == i
+            turn(proc, thread, f'NEXT_MARKER_{i}' if i else 'FIRST_MARKER', f'MOCK_OK_{i}', model=model)
+    assert calls == [0, 1, 2, 3, 4, 0] and not (profile / 'auth.json').exists()
+    print('PASS fork', calls)
+
+
 def check():
     global fixed
     for _ in range(60):
@@ -286,6 +328,8 @@ console.log(JSON.stringify({ rows: codexModels(JSON.parse(readFileSync(0,'utf8')
                                                 cwd=lab, input=json.dumps(snapshot).encode()))
     models = [m['model'] for m in catalog['rows']]
     assert models == [external, 'omb/cc/vendor/shared', 'omb/rp/vendor/shared', 'omb/fw/auto']
+    if mode == 'fork':
+        return fork_probe(models)
     if mode != 'resume':
         fixed = FixedProbe(profile, [native, *models], bridge, external_only, catalog['policy'])
         if mode == 'tools':

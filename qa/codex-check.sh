@@ -3,7 +3,7 @@
 set -euo pipefail
 probe=${1:-resume}
 case "$probe" in
-  resume|fixed-rpc|fixed-tui|picker|external|tools) ;;
+  resume|fixed-rpc|fixed-tui|picker|external|tools|fork) ;;
   *) exit 2 ;;
 esac
 test "$#" -le 1
