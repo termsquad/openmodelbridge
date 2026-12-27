@@ -26,8 +26,14 @@ calls = []
 ports = [19010, 19001, 19002, 19006, 19007]
 native, external = 'gpt-5.4', 'omb/ci/vendor/shared'
 mode = sys.argv[1] if len(sys.argv) > 1 else 'resume'
-assert mode in ('resume', 'fixed-rpc', 'fixed-tui', 'picker', 'external', 'tools', 'fork', 'fork-tui')
-forking = mode in ('fork', 'fork-tui')
+assert mode in ('resume', 'fixed-rpc', 'fixed-tui', 'picker', 'external', 'tools', 'fork', 'fork-tui', 'fork-auth')
+forking = mode in ('fork', 'fork-tui', 'fork-auth')
+account = None
+if mode == 'fork-auth':
+    from codex_auth import AccountFixture
+    account = AccountFixture(profile)
+    os.environ['SSL_CERT_FILE'] = str(runtime / 'workspace.crt')
+    os.environ['CODEX_CA_CERTIFICATE'] = os.environ['SSL_CERT_FILE']
 fork_failed = threading.Event()
 external_only = mode in ('external', 'tools')
 fixed = None
@@ -64,6 +70,21 @@ class Mock(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if account:
+            try:
+                account.verify(self.server.server_port, self.headers, self.path)
+            except AssertionError:
+                fork_failed.set()
+                self.send_error(403)
+                return
+            if self.server.server_port == 19012:
+                return account.workspace(self)
+            if self.server.server_port == 19010:
+                if self.headers.get('Upgrade') == 'websocket':
+                    self.send_error(426)
+                    return
+                self.send_error(404)
+                return
         if external_only and ('default-profile-only' in str(self.headers) or self.server.server_port == 19010):
             fixed.failed.set()
             self.send_error(403)
@@ -96,11 +117,18 @@ class Mock(BaseHTTPRequestHandler):
             self.send_error(400)
 
     def post(self):
-        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         port = self.server.server_port
+        raw = self.rfile.read(int(self.headers.get('Content-Length', '0')))
+        if account:
+            account.verify(port, self.headers, self.path, raw)
+            if port == 19012:
+                return account.workspace(self)
+            assert 'content-encoding' not in self.headers
+        body = json.loads(raw)
         assert 'DENIED_MARKER' not in str(body)
         if forking and port in (19010, 19011):
-            assert all(h not in self.headers for h in ('authorization', 'x-api-key', 'chatgpt-account-id'))
+            if not account or port == 19011:
+                assert all(h not in self.headers for h in ('authorization', 'x-api-key', 'chatgpt-account-id'))
             if (not body.get('tools') and
                     body.get('text', {}).get('format', {}).get('schema', {}).get('required') == ['title']):
                 self.send_error(403)
@@ -121,8 +149,10 @@ class Mock(BaseHTTPRequestHandler):
         slot = ports.index(port)
         expected = 'synthetic-only' if not slot else 'fixture-' + str(slot)
         if forking and not slot:
-            assert 'authorization' not in self.headers and 'x-api-key' not in self.headers
-            if mode != 'fork-tui' or calls:
+            assert self.path == '/v1/responses'
+            if not account:
+                assert 'authorization' not in self.headers and 'x-api-key' not in self.headers
+            if mode == 'fork' or calls:
                 assert self.headers.get_all('thread-id') == [thread]
             assert body['model'] == native
         elif slot in [1, 3]:
@@ -187,10 +217,6 @@ class Mock(BaseHTTPRequestHandler):
         event('response.output_item.done', output_index=0, item=item)
         event('response.completed', response=dict(id=rid, status='completed', output=[item]))
 
-
-for port in [19011, *ports]:
-    server = ThreadingHTTPServer(('127.0.0.1', port), Mock)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
 
 if external_only:
     default_auth = home / '.codex/auth.json'
@@ -336,7 +362,7 @@ console.log(JSON.stringify({ rows: codexModels(JSON.parse(readFileSync(0,'utf8')
   policy: process.argv[1] ? codexWorkspacePolicy(process.argv[1]) : '' }))
 """
     binary = []
-    if mode in ('picker', 'fork-tui') or external_only:
+    if mode in ('picker', 'fork-tui', 'fork-auth') or external_only:
         binary = list((lab / 'node_modules/@openai/codex-linux-x64/vendor').glob('*/bin/codex'))
         assert len(binary) == 1 and binary[0].is_file()
     catalog = json.loads(subprocess.check_output(['node', '--input-type=module', '-e', script, *binary],
@@ -352,9 +378,13 @@ console.log(JSON.stringify({ rows: codexModels(JSON.parse(readFileSync(0,'utf8')
                 global thread
                 thread = tid
             run_picker(profile, [native, *models], catalog['policy'], str(binary[0]),
-                       app_server, rpc, activate, bridge, calls, fork_failed)
+                       app_server, rpc, activate, bridge, calls, fork_failed, 'openai' if account else 'labnative')
         assert not fork_failed.is_set() and calls == [0, 1, 2, 3, 4, 0]
-        assert not (profile / 'auth.json').exists()
+        if account:
+            account.check_unchanged()
+            print('synthetic ChatGPT profile unchanged, native credentials isolated')
+        else:
+            assert not (profile / 'auth.json').exists()
         print('PASS', mode, calls)
         return
     if mode != 'resume':
@@ -403,11 +433,19 @@ console.log(JSON.stringify({ rows: codexModels(JSON.parse(readFileSync(0,'utf8')
     print('PASS: external thread continuity, independent credentials and routing', calls)
 
 
-for name in ['client', 'control', 'service']:
+for name in ['client', 'control', 'service', *(['workspace'] if account else [])]:
     subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
                     '-nodes', '-days', '1', '-subj', '/CN=' + name, '-addext', 'subjectAltName=IP:127.0.0.1',
+                    *(['-addext', 'basicConstraints=critical,CA:FALSE'] if name == 'workspace' else []),
                     '-keyout', name + '.key', '-out', name + '.crt'], check=True, cwd=runtime, stderr=subprocess.DEVNULL)
 (runtime / 'state.json').write_text('{"Sessions":{}}')
+for port in [19011, *ports, *([19012] if account else [])]:
+    server = ThreadingHTTPServer(('127.0.0.1', port), Mock)
+    if port == 19012:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(runtime / 'workspace.crt', runtime / 'workspace.key')
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
 with subprocess.Popen([lab / 'gateway', runtime]) as gateway:
     try:
         check()

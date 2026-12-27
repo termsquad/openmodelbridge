@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import select
 import signal
 import socket
@@ -18,7 +19,7 @@ from codex_fixed import configure, LABELS, ROUTE
 
 
 @contextmanager
-def client(binary, model, slave, resume):
+def client(binary, model, slave, resume, native_provider):
     lab = Path.home().parent
     path = str(lab / 'picker.sock')
     with socket.socket(socket.AF_UNIX) as listener:
@@ -41,7 +42,7 @@ def client(binary, model, slave, resume):
                 reader, writer = os.pipe()
                 with os.fdopen(reader) as events:
                     proxy = subprocess.Popen(['node', lab / 'codex_picker.mjs', str(peer.fileno()),
-                                              binary, model, str(writer), *resume],
+                                              binary, model, str(writer), native_provider, *resume],
                                              pass_fds=(peer.fileno(), writer), start_new_session=True)
                     os.close(writer)
                     yield events
@@ -59,15 +60,37 @@ def client(binary, model, slave, resume):
                 os.waitpid(pid, 0)
 
 
-def run_picker(profile, models, policy, binary, app_server, rpc, activate, bridge, calls, failed):
+def run_picker(profile, models, policy, binary, app_server, rpc, activate, bridge, calls, failed, native_provider):
     os.environ['TERM'] = 'xterm-256color'
     fd, slave = os.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 44, 120, 0, 0))
     clean = termios.tcgetattr(slave)
+    if native_provider == 'openai':
+        policy = 'features.enable_request_compression = false\n' + policy
+
+    def check_replay(previous):
+        # A PTY has no terminal emulator to answer the initial position
+        # probe. Keep control sequences intact across reads and strip both
+        # BEL- and ST-terminated OSCs before checking visible text.
+        data = b''
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and not failed.is_set():
+            if not select.select([fd], [], [], .1)[0]:
+                continue
+            chunk = os.read(fd, 65536)
+            if b'\x1b[6n' in data[-3:] + chunk:
+                os.write(fd, b'\x1b[1;1R')
+            data += chunk
+            assert len(data) <= 2 * 1024 * 1024
+            text = re.sub(rb'\x1b(?:\[[0-?]*[ -/]*[@-~]|\].*?(?:\x07|\x1b\\))', b'', data)
+            if b'Codex' in text and previous.encode() in text:
+                print('previous response visible on resume')
+                return
+        raise RuntimeError('missing previous reply after resume')
 
     def wait_for(stage, *tokens):
         screen = ''
-        deadline = time.monotonic() + 8
+        deadline = time.monotonic() + 10
         while time.monotonic() < deadline and not failed.is_set():
             screen += ''.join(terminal.read(fd, .2).split())
             if all(token in screen for token in tokens):
@@ -87,13 +110,22 @@ def run_picker(profile, models, policy, binary, app_server, rpc, activate, bridg
     slot = 0
     try:
         while index < len(ROUTE):
-            configure(profile, models, 0, 'approval_policy = "never"\n' + policy, selected=slot)
+            configure(profile, models, 0, 'approval_policy = "never"\n' + policy,
+                      selected=slot, native_provider=native_provider)
+            if native_provider == 'openai':
+                auth_file = profile / 'auth.json'
+                assert auth_file.is_file()
+                probe = subprocess.run([binary, 'sandbox', '--', '/usr/bin/test', '!', '-r', auth_file],
+                                       capture_output=True, timeout=10)
+                assert probe.returncode == 0
+                print('profile credential file hidden from sandbox')
             termios.tcsetattr(slave, termios.TCSAFLUSH, clean)
             terminal.read(fd, .1)
-            with client(binary, models[slot], slave, resume) as events:
-                wait_for('startup', 'Codex', *(['MOCK_OK_' + str(index - 1)] if index else []))
+            with client(binary, models[slot], slave, resume, native_provider) as events:
                 if resume:
-                    print('previous response visible on resume')
+                    check_replay('MOCK_OK_' + str(index - 1))
+                else:
+                    wait_for('startup', 'Codex')
                 terminal.read(fd, .8)
                 while True:
                     print('turn', index, LABELS[slot])
@@ -136,7 +168,7 @@ def run_picker(profile, models, policy, binary, app_server, rpc, activate, bridg
                 print('previous OMB thread revoked')
             slot = models.index(choice['model'])
             with app_server() as proc:
-                provider = 'labnative' if slot == 0 else 'omb'
+                provider = native_provider if slot == 0 else 'omb'
                 result = rpc(proc, 'thread/fork', threadId=current, modelProvider=provider,
                              model=choice['model'], approvalPolicy='never')
                 child = result['thread']

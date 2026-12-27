@@ -18,7 +18,7 @@ LABELS = ['LabGPT', 'LabCI', 'LabCC', 'LabRP', 'LabFW']
 ROUTE = [0, 1, 2, 3, 4, 0]
 
 
-def configure(profile, models, first, policy, selected=None):
+def configure(profile, models, first, policy, selected=None, native_provider='labnative'):
     rows = []
     for i, slug in enumerate(models):
         if i < first:
@@ -34,10 +34,11 @@ def configure(profile, models, first, policy, selected=None):
     catalog = profile / 'models.json'
     catalog.write_text(json.dumps(dict(models=rows)))
     (profile / 'config.toml').write_text(f'''
-model_provider = "{'labnative' if selected == 0 else 'omb'}"
+model_provider = "{native_provider if selected == 0 else 'omb'}"
 model = "{models[first if selected is None else selected]}"
 model_catalog_json = {json.dumps(str(catalog))}
-openai_base_url = "http://127.0.0.1:19012/v1"
+openai_base_url = "http://127.0.0.1:{19010 if native_provider == 'openai' else 19012}/v1"
+chatgpt_base_url = "https://127.0.0.1:19012/backend-api"
 check_for_update_on_startup = false
 web_search = "disabled"
 {policy}
@@ -51,7 +52,7 @@ supports_websockets = false
 requires_openai_auth = {str(first == 0 and selected is None).lower()}
 request_max_retries = 0
 stream_max_retries = 0
-{'' if selected is None else NATIVE_MOCK}
+{NATIVE_MOCK if selected is not None and native_provider == 'labnative' else ''}
 ''')
 
 

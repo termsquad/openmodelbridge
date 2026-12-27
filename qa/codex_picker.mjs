@@ -15,8 +15,8 @@ sockets.once('connection', socket => {
   const proc = spawn(process.argv[3], ['app-server', '--stdio'], { stdio: ['pipe', 'pipe', 'ignore'] })
   const supervisor = Number(process.argv[5])
   const forks = supervisor ? {
-    nativeProvider: 'labnative',
-    resume: process.argv[6] ? { id: process.argv[6], parent: process.argv[7] } : undefined,
+    nativeProvider: process.argv[6],
+    resume: process.argv[7] ? { id: process.argv[7], parent: process.argv[8] } : undefined,
     handoff: async (thread, model) => {
       writeSync(supervisor, JSON.stringify({ thread, model }) + '\n')
       // The parent retires this guest client. Never forward another turn.
