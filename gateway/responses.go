@@ -57,8 +57,16 @@ func (s *gateway) codexControl(a action) bool {
 		return a.Source == "startup" && s.codexStart(a.Session, a.Model)
 	}
 	t := s.codex[a.Session]
-	if t == nil {
+	if t == nil || t.model == "" {
 		return false
+	}
+	if a.Op == "codex-leave" {
+		if t.busy || a.Source != "terminal" || a.From != t.model || a.Model != "" || a.Requested != "" {
+			return false
+		}
+		// Keep the ID reserved so a stale client cannot restart the parent.
+		*t = codexThread{}
+		return true
 	}
 	p := t.pending
 	t.pending = proposal{}

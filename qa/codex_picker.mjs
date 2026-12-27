@@ -1,5 +1,6 @@
 // Guest only. The parent passes one connected, peer-checked Unix socket.
 import { spawn } from 'node:child_process'
+import { writeSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { Socket } from 'node:net'
 import { createInterface } from 'node:readline'
@@ -12,14 +13,33 @@ const sockets = new WebSocketServer({ server, perMessageDeflate: false })
 const peer = new Socket({ fd: Number(process.argv[2]), readable: true, writable: true })
 sockets.once('connection', socket => {
   const proc = spawn(process.argv[3], ['app-server', '--stdio'], { stdio: ['pipe', 'pipe', 'ignore'] })
+  const supervisor = Number(process.argv[5])
+  const forks = supervisor ? {
+    nativeProvider: 'labnative',
+    resume: process.argv[6] ? { id: process.argv[6], parent: process.argv[7] } : undefined,
+    handoff: async (thread, model) => {
+      writeSync(supervisor, JSON.stringify({ thread, model }) + '\n')
+      // The parent retires this guest client. Never forward another turn.
+      await new Promise(() => {})
+    },
+  } : undefined
   const picker = new CodexPicker(async (op, fields) => {
     await control(op, fields)
     console.log('verified control', op)
-  }, undefined, process.argv[4])
+  }, undefined, process.argv[4], forks)
+  const methods = new Map()
   let queue = Promise.resolve()
   function forward(side, line) {
     queue = queue.then(async () => {
       const message = JSON.parse(line)
+      if (forks && message.id != null) {
+        if (side === 'client' && message.method) methods.set(message.id, message.method)
+        if (side === 'server' && !message.method) {
+          const method = methods.get(message.id)
+          methods.delete(message.id)
+          if (message.error && /^[a-zA-Z/]+$/.test(method)) console.log('RPC error', method, message.error.code)
+        }
+      }
       const local = await picker.receive(side, message)
       if (local === false) return
       if (local && 'error' in local) return socket.send(JSON.stringify(local))

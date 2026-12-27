@@ -18,7 +18,7 @@ LABELS = ['LabGPT', 'LabCI', 'LabCC', 'LabRP', 'LabFW']
 ROUTE = [0, 1, 2, 3, 4, 0]
 
 
-def configure(profile, models, first, policy):
+def configure(profile, models, first, policy, selected=None):
     rows = []
     for i, slug in enumerate(models):
         if i < first:
@@ -34,8 +34,8 @@ def configure(profile, models, first, policy):
     catalog = profile / 'models.json'
     catalog.write_text(json.dumps(dict(models=rows)))
     (profile / 'config.toml').write_text(f'''
-model_provider = "omb"
-model = "{models[first]}"
+model_provider = "{'labnative' if selected == 0 else 'omb'}"
+model = "{models[first if selected is None else selected]}"
 model_catalog_json = {json.dumps(str(catalog))}
 openai_base_url = "http://127.0.0.1:19012/v1"
 check_for_update_on_startup = false
@@ -48,10 +48,25 @@ name = "OpenModelBridge"
 base_url = "http://127.0.0.1:19011/v1"
 wire_api = "responses"
 supports_websockets = false
-requires_openai_auth = {str(first == 0).lower()}
+requires_openai_auth = {str(first == 0 and selected is None).lower()}
 request_max_retries = 0
 stream_max_retries = 0
+{'' if selected is None else NATIVE_MOCK}
 ''')
+
+
+# The interactive OpenAI provider requires sign-in. Exercise two separate
+# provider identities on loopback without signing in or emulating a login.
+NATIVE_MOCK = '''
+[model_providers.labnative]
+name = "Native mock"
+base_url = "http://127.0.0.1:19010/v1"
+wire_api = "responses"
+supports_websockets = false
+requires_openai_auth = false
+request_max_retries = 0
+stream_max_retries = 0
+'''
 
 
 class FixedProbe:

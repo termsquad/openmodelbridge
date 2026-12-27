@@ -3,7 +3,7 @@
 set -euo pipefail
 probe=${1:-resume}
 case "$probe" in
-  resume|fixed-rpc|fixed-tui|picker|external|tools|fork) ;;
+  resume|fixed-rpc|fixed-tui|picker|external|tools|fork|fork-tui) ;;
   *) exit 2 ;;
 esac
 test "$#" -le 1
@@ -11,9 +11,9 @@ test ! -e .git && test ! -e "$HOME/.codex" && test ! -e /etc/codex || exit 2
 lab=$(mktemp -d "$(getent passwd "$(id -u)" | cut -d: -f6)/omb.XXXXXXXX")
 trap 'wait || true; rm -rf -- "$lab"' EXIT
 extras=()
-if [[ $probe == picker || $probe == external || $probe == tools ]]; then
+if [[ $probe == picker || $probe == external || $probe == tools || $probe == fork-tui ]]; then
   extras+=(ws@8.18.3)
-  cp qa/codex_picker.mjs qa/codex_tools.py "$lab/"
+  cp qa/codex_picker.mjs qa/codex_tools.py qa/codex_fork.py "$lab/"
   sed -n '/^($/,/^)/p' experiments/isolation/run.sh | sed '/^npm install/,$d' | sed '$ { /^($/d; }' > "$lab/deps.sh"
   . "$lab/deps.sh"
 fi

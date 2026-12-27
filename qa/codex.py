@@ -26,7 +26,9 @@ calls = []
 ports = [19010, 19001, 19002, 19006, 19007]
 native, external = 'gpt-5.4', 'omb/ci/vendor/shared'
 mode = sys.argv[1] if len(sys.argv) > 1 else 'resume'
-assert mode in ('resume', 'fixed-rpc', 'fixed-tui', 'picker', 'external', 'tools', 'fork')
+assert mode in ('resume', 'fixed-rpc', 'fixed-tui', 'picker', 'external', 'tools', 'fork', 'fork-tui')
+forking = mode in ('fork', 'fork-tui')
+fork_failed = threading.Event()
 external_only = mode in ('external', 'tools')
 fixed = None
 
@@ -80,9 +82,12 @@ class Mock(BaseHTTPRequestHandler):
         try:
             self.post()
         except Exception as error:
-            if fixed is None:
+            if forking:
+                fork_failed.set()
+            elif fixed is None:
                 raise
-            fixed.failed.set()
+            else:
+                fixed.failed.set()
             trace = error.__traceback__
             while trace.tb_next:
                 trace = trace.tb_next
@@ -94,6 +99,13 @@ class Mock(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         port = self.server.server_port
         assert 'DENIED_MARKER' not in str(body)
+        if forking and port in (19010, 19011):
+            assert all(h not in self.headers for h in ('authorization', 'x-api-key', 'chatgpt-account-id'))
+            if (not body.get('tools') and
+                    body.get('text', {}).get('format', {}).get('schema', {}).get('required') == ['title']):
+                self.send_error(403)
+                return
+            assert (port == 19010) == (body['model'] == native)
         if external_only:
             assert port != 19010 and 'default-profile-only' not in str(self.headers) + str(body)
         if port == 19011:
@@ -108,9 +120,11 @@ class Mock(BaseHTTPRequestHandler):
             return
         slot = ports.index(port)
         expected = 'synthetic-only' if not slot else 'fixture-' + str(slot)
-        if mode == 'fork' and not slot:
+        if forking and not slot:
             assert 'authorization' not in self.headers and 'x-api-key' not in self.headers
-            assert self.headers.get_all('thread-id') == [thread] and body['model'] == native
+            if mode != 'fork-tui' or calls:
+                assert self.headers.get_all('thread-id') == [thread]
+            assert body['model'] == native
         elif slot in [1, 3]:
             assert self.headers.get_all('x-api-key') == [expected] and 'authorization' not in self.headers
         else:
@@ -125,7 +139,8 @@ class Mock(BaseHTTPRequestHandler):
             assert body['model'] == ('auto' if slot == 4 else 'vendor/shared')
             assert any(t['name'] == 'exec_command' for t in body['tools'])
         reply = fixed.observe(slot, self.headers, body) if fixed else 'MOCK_OK'
-        if mode == 'fork':
+        if forking:
+            assert slot == [0, 1, 2, 3, 4, 0][len(calls)]
             messages = body['messages' if slot else 'input']
             actual = [(m['role'], c['text']) for m in messages for c in m.get('content', [])
                       if c.get('text', '').startswith(('FIRST_MARKER', 'NEXT_MARKER_', 'MOCK_OK_'))]
@@ -182,7 +197,7 @@ if external_only:
     default_auth.parent.mkdir(mode=0o700)
     sentinel = json.dumps({'OPENAI_API_KEY': 'default-profile-only'})
     default_auth.write_text(sentinel)
-elif mode != 'fork':
+elif not forking:
     (profile / 'auth.json').write_text(json.dumps({'OPENAI_API_KEY': 'synthetic-only'}))
 (profile / 'config.toml').write_text('''
 openai_base_url = "http://127.0.0.1:19010/v1"
@@ -283,6 +298,8 @@ def fork_probe(models):
         for i, model in enumerate([native, *models, native]):
             if i in (0, 1, 5):
                 target = 'openai' if model == native else 'omb'
+                if i == 5:
+                    bridge('codex-leave', Source='terminal', Session=thread, From=models[-1])
                 result = rpc(proc, 'thread/fork' if i else 'thread/start', modelProvider=target,
                              model=model, approvalPolicy='never', sandbox='read-only',
                              **({'threadId': thread} if i else {}))
@@ -298,8 +315,6 @@ def fork_probe(models):
                     bridge(op, Session=thread, From=models[i-2], Model=model, Requested=model, Source='terminal')
             assert len(calls) == i
             turn(proc, thread, f'NEXT_MARKER_{i}' if i else 'FIRST_MARKER', f'MOCK_OK_{i}', model=model)
-    assert calls == [0, 1, 2, 3, 4, 0] and not (profile / 'auth.json').exists()
-    print('PASS fork', calls)
 
 
 def check():
@@ -321,15 +336,27 @@ console.log(JSON.stringify({ rows: codexModels(JSON.parse(readFileSync(0,'utf8')
   policy: process.argv[1] ? codexWorkspacePolicy(process.argv[1]) : '' }))
 """
     binary = []
-    if mode == 'picker' or external_only:
+    if mode in ('picker', 'fork-tui') or external_only:
         binary = list((lab / 'node_modules/@openai/codex-linux-x64/vendor').glob('*/bin/codex'))
         assert len(binary) == 1 and binary[0].is_file()
     catalog = json.loads(subprocess.check_output(['node', '--input-type=module', '-e', script, *binary],
                                                 cwd=lab, input=json.dumps(snapshot).encode()))
     models = [m['model'] for m in catalog['rows']]
     assert models == [external, 'omb/cc/vendor/shared', 'omb/rp/vendor/shared', 'omb/fw/auto']
-    if mode == 'fork':
-        return fork_probe(models)
+    if forking:
+        if mode == 'fork':
+            fork_probe(models)
+        else:
+            from codex_fork import run_picker
+            def activate(tid):
+                global thread
+                thread = tid
+            run_picker(profile, [native, *models], catalog['policy'], str(binary[0]),
+                       app_server, rpc, activate, bridge, calls, fork_failed)
+        assert not fork_failed.is_set() and calls == [0, 1, 2, 3, 4, 0]
+        assert not (profile / 'auth.json').exists()
+        print('PASS', mode, calls)
+        return
     if mode != 'resume':
         fixed = FixedProbe(profile, [native, *models], bridge, external_only, catalog['policy'])
         if mode == 'tools':

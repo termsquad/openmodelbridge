@@ -230,3 +230,59 @@ test('a provider-only profile pins its first model and never admits GPT', async 
     assert.deepEqual(calls, ['codex-start'])
   }
 })
+
+test('a provider boundary requires consent and hands off once without routing OpenAI through OMB', async () => {
+  const calls = []
+  const picker = new CodexPicker(async op => calls.push(op), undefined, gpt, {
+    nativeProvider: 'openai',
+    handoff: async (id, model) => calls.push([id, model]),
+  })
+  const client = message => picker.receive('client', message)
+  const server = message => picker.receive('server', message)
+  await client({ id: 1, method: 'thread/start', params: { ephemeral: false } })
+  await server({ id: 1, result: { thread: { id: threadId, ephemeral: false, modelProvider: 'openai' },
+    model: gpt, modelProvider: 'openai' } })
+  await client({ id: 2, method: 'model/list' })
+  await server({ id: 2, result: { data: [{ model: next }] } })
+  await client(update)
+  await server(ok(3))
+  await server({ ...effective, params: { threadId, threadSettings: { modelProvider: 'openai', model: next } } })
+  await client(save)
+  const form = await server(saved)
+  assert.match(form.params.message, /new thread/)
+  assert.deepEqual(calls, [])
+  await client({ id: form.id, result: { action: 'accept', content: { share: 'Share context' } } })
+  assert.deepEqual(calls, [[threadId, next]])
+  await assert.rejects(client(turn(next)))
+})
+
+test('only the exact approved child of the previous thread can resume', async () => {
+  for (const [id, forkedFromId, modelProvider] of [['wrong', 'parent', 'omb'], [threadId, 'wrong', 'omb'],
+    [threadId, 'parent', 'openai'], [threadId, 'parent', 'omb']]) {
+    const calls = []
+    const picker = new CodexPicker(async op => calls.push(op), undefined, next, {
+      nativeProvider: 'openai',
+      resume: { id: threadId, parent: 'parent' }, handoff: async () => assert.fail(),
+    })
+    await picker.receive('client', { id: 1, method: 'thread/resume', params: { threadId } })
+    const reply = picker.receive('server', { id: 1, result: {
+      model: next, modelProvider, thread: { id, forkedFromId, ephemeral: false, modelProvider },
+    } })
+    if (id === threadId && forkedFromId === 'parent' && modelProvider === 'omb') {
+      await reply
+      assert.deepEqual(calls, ['codex-start'])
+    } else {
+      await assert.rejects(reply)
+      assert.deepEqual(calls, [])
+    }
+  }
+})
+
+test('fork recovery rejects alternate sources before resuming the child', async () => {
+  for (const extra of [{ threadId: 'other' }, { path: '/other' }, { history: [] }, { modelProvider: 'openai' }]) {
+    const picker = new CodexPicker(async () => assert.fail(), undefined, next, {
+      nativeProvider: 'openai', resume: { id: threadId, parent: 'parent' }, handoff: async () => assert.fail(),
+    })
+    await assert.rejects(picker.receive('client', { id: 1, method: 'thread/resume', params: { threadId, ...extra } }))
+  }
+})

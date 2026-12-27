@@ -242,6 +242,27 @@ func TestCodexSwitch(t *testing.T) {
 	}
 }
 
+func TestCodexLeave(t *testing.T) {
+	g, hits := sessionFixture(t)
+	if !g.codexStart("s", cheaperID) {
+		t.Fatal("startup")
+	}
+	leave := action{Op: "codex-leave", Session: "s", From: commandID, Source: "terminal"}
+	if g.codexControl(leave) {
+		t.Fatal("wrong model")
+	}
+	leave.From = cheaperID
+	g.codex["s"].busy = true
+	if g.codexControl(leave) {
+		t.Fatal("active thread")
+	}
+	g.codex["s"].busy = false
+	if !g.codexControl(leave) || g.codexControl(leave) || g.codexStart("s", commandID) ||
+		codexRequest(g, cheaperID, prompt).Code != 403 || *hits != 0 {
+		t.Fatal("previous thread still authorized after handoff")
+	}
+}
+
 func TestCodexCancel(t *testing.T) {
 	g, _ := sessionFixture(t)
 	g.codexStart("s", cheaperID)

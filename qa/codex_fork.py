@@ -1,0 +1,158 @@
+"""One disposable PTY. Exercise a confirmed, supervised switch of Codex threads."""
+from contextlib import contextmanager
+import fcntl
+import json
+import os
+from pathlib import Path
+import select
+import signal
+import socket
+import struct
+import subprocess
+import termios
+import time
+import uuid
+
+import terminal
+from codex_fixed import configure, LABELS, ROUTE
+
+
+@contextmanager
+def client(binary, model, slave, resume):
+    lab = Path.home().parent
+    path = str(lab / 'picker.sock')
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(path)
+        listener.listen(1)
+        listener.settimeout(8)
+        args = [binary, '--no-alt-screen', '--remote', 'unix://' + path]
+        if resume:
+            args.extend(['resume', resume[0]])
+        pid = os.fork()
+        if not pid:
+            os.login_tty(slave)
+            os.execv(binary, args)
+        proxy = None
+        try:
+            with listener.accept()[0] as peer:
+                cred = peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
+                assert struct.unpack('3i', cred)[:2] == (pid, os.getuid())
+                os.unlink(path)
+                reader, writer = os.pipe()
+                with os.fdopen(reader) as events:
+                    proxy = subprocess.Popen(['node', lab / 'codex_picker.mjs', str(peer.fileno()),
+                                              binary, model, str(writer), *resume],
+                                             pass_fds=(peer.fileno(), writer), start_new_session=True)
+                    os.close(writer)
+                    yield events
+                    assert proxy.poll() is None
+        finally:
+            # Only these idle, synthetic guest clients share this test PTY.
+            if proxy:
+                try:
+                    os.killpg(proxy.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                proxy.wait(timeout=3)
+            if not os.waitpid(pid, os.WNOHANG)[0]:
+                os.kill(pid, signal.SIGTERM)
+                os.waitpid(pid, 0)
+
+
+def run_picker(profile, models, policy, binary, app_server, rpc, activate, bridge, calls, failed):
+    os.environ['TERM'] = 'xterm-256color'
+    fd, slave = os.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 44, 120, 0, 0))
+    clean = termios.tcgetattr(slave)
+
+    def wait_for(stage, *tokens):
+        screen = ''
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and not failed.is_set():
+            screen += ''.join(terminal.read(fd, .2).split())
+            if all(token in screen for token in tokens):
+                return screen
+        raise RuntimeError('missing terminal output during ' + stage)
+
+    def submit(value):
+        for char in value:
+            os.write(fd, char.encode())
+            time.sleep(.04)
+        terminal.read(fd, .3)
+        os.write(fd, b'\r')
+
+    resume = []
+    ids = set()
+    index = 0
+    slot = 0
+    try:
+        while index < len(ROUTE):
+            configure(profile, models, 0, 'approval_policy = "never"\n' + policy, selected=slot)
+            termios.tcsetattr(slave, termios.TCSAFLUSH, clean)
+            terminal.read(fd, .1)
+            with client(binary, models[slot], slave, resume) as events:
+                wait_for('startup', 'Codex', *(['MOCK_OK_' + str(index - 1)] if index else []))
+                if resume:
+                    print('previous response visible on resume')
+                terminal.read(fd, .8)
+                while True:
+                    print('turn', index, LABELS[slot])
+                    submit('FIRST_MARKER' if not index else 'NEXT_MARKER_' + str(index))
+                    wait_for('reply', 'MOCK_OK_' + str(index))
+                    terminal.read(fd, .5)
+                    if not index:
+                        files = list((profile / 'sessions').rglob('rollout-*.jsonl'))
+                        assert len(files) == 1
+                        current = str(uuid.UUID(files[0].stem[-36:]))
+                        ids.add(current)
+                    index += 1
+                    assert len(calls) == index
+                    if index == len(ROUTE):
+                        assert len(ids) == 3
+                        return
+                    submit('/model')
+                    menu = wait_for('picker', 'SelectModel', *LABELS).split('SelectModel', 1)[1]
+                    order = sorted(LABELS, key=menu.index)
+                    target = ROUTE[index]
+                    os.write(fd, str(order.index(LABELS[target]) + 1).encode())
+                    crossing = (slot == 0) != (target == 0)
+                    wait_for('consent', 'OpenModelBridge', 'Donotshare', 'Sharecontext',
+                             *(['newthread'] if crossing else []))
+                    assert len(calls) == index
+                    os.write(fd, b'\x1b[B')
+                    terminal.read(fd, .2)
+                    os.write(fd, b'\r')
+                    terminal.read(fd, .6)
+                    if crossing:
+                        assert select.select([events], [], [], 5)[0]
+                        choice = json.loads(events.readline())
+                        assert choice['thread'] == current and choice['model'] == models[target]
+                        break
+                    slot = target
+            if slot:
+                probe = dict(model=models[slot], stream=True, input=[
+                    dict(type='message', role='user', content=[dict(type='input_text', text='DENY')])])
+                bridge(payload=probe, thread_id=current, expected=403)
+                print('previous OMB thread revoked')
+            slot = models.index(choice['model'])
+            with app_server() as proc:
+                provider = 'labnative' if slot == 0 else 'omb'
+                result = rpc(proc, 'thread/fork', threadId=current, modelProvider=provider,
+                             model=choice['model'], approvalPolicy='never')
+                child = result['thread']
+                assert child['forkedFromId'] == current and child['id'] not in ids
+                assert child['modelProvider'] == result['modelProvider'] == provider
+                assert result['model'] == choice['model'] and len(calls) == index
+                resume = [child['id'], current]
+                current = child['id']
+                ids.add(current)
+                activate(current)
+                print('verified child for', provider)
+            with app_server() as proc:
+                saved = rpc(proc, 'thread/read', threadId=current, includeTurns=False)['thread']
+                assert saved['id'] == current and saved['forkedFromId'] == resume[1]
+                assert saved['modelProvider'] == provider
+                print('verified child on disk')
+    finally:
+        os.close(fd)
+        os.close(slave)
