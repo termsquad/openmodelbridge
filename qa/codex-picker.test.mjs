@@ -1,0 +1,157 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { CodexPicker } from '../dist/codex-picker.js'
+
+const gpt = 'gpt-5.4'
+const next = 'omb/ci/vendor/shared'
+const threadId = 'single'
+const choice = model => ({ threadId, model, collaborationMode: { settings: { model } } })
+const update = { id: 3, method: 'thread/settings/update', params: choice(next) }
+const effective = {
+  method: 'thread/settings/updated',
+  params: { threadId, threadSettings: { modelProvider: 'omb', model: next } },
+}
+const save = {
+  id: 5, method: 'config/batchWrite', params: { edits: [
+    { keyPath: 'model', value: next }, { keyPath: 'model_reasoning_effort', value: 'medium' },
+  ] },
+}
+const ok = id => ({ id, result: {} })
+const saved = { id: 5, result: { status: 'ok' } }
+const turn = model => ({ id: 6, method: 'turn/start', params: choice(model) })
+
+async function fixture() {
+  const calls = []
+  let time = 0
+  const picker = new CodexPicker(async (op, fields) => { calls.push([op, fields]) }, () => time)
+  const client = message => picker.receive('client', message)
+  const server = message => picker.receive('server', message)
+  await client({ id: 1, method: 'thread/start', params: { ephemeral: false } })
+  await server({ id: 1, result: { thread: { id: threadId, ephemeral: false }, modelProvider: 'omb', model: gpt } })
+  assert.deepEqual(calls.shift(), ['codex-start', { Source: 'startup', Model: gpt, Session: threadId }])
+  await client({ id: 2, method: 'model/list', params: {} })
+  await server({ id: 2, result: { data: [{ model: gpt }, { model: next }] } })
+  return { calls, client, server, expire() { time += 30001 } }
+}
+
+test('only a correlated effective change and successful save complete selection', async () => {
+  for (const notificationFirst of [true, false]) {
+    const { client, server, calls } = await fixture()
+    await client(update)
+    if (notificationFirst) await server(effective)
+    await server(ok(3))
+    await client({ id: 4, method: update.method, params: { ...choice(next), model: null } })
+    if (!notificationFirst) await server(effective)
+    await server(ok(4))
+    await client(save)
+    assert.deepEqual(calls.map(c => c[0]), ['codex-prepare'])
+    await server(saved)
+    await client(turn(next))
+    const fields = { Session: threadId, From: gpt, Requested: next, Model: next, Source: 'terminal' }
+    assert.deepEqual(calls, [['codex-prepare', fields], ['codex-selection', fields]])
+  }
+})
+
+test('cancel, settings-only writes and title threads cannot grant a switch', async () => {
+  const { client, server, calls } = await fixture()
+  await client(save)
+  await server(saved)
+  await client({ id: 7, method: 'thread/start', params: { ephemeral: true } })
+  await server({ id: 7, result: { thread: { id: 'temporary', ephemeral: true }, model: next } })
+  await client(turn(gpt))
+  assert.deepEqual(calls, [])
+  await assert.rejects(client(turn(next)))
+})
+
+test('a failed or ambiguous transaction never authorizes or recovers by replay', async () => {
+  for (const fault of [
+    async f => f.server({ id: 3, error: { code: -32600 } }),
+    async f => f.client(update),
+    async f => f.client({ ...update, id: 7, params: choice(gpt) }),
+    async f => f.server({ ...effective, params: { ...effective.params, threadId: 'other' } }),
+    async f => f.server({ ...effective, params: { threadId, threadSettings: { model: next, modelProvider: 'other' } } }),
+    async f => f.client(turn(next)),
+    async f => f.client({ method: 'thread/resume', id: 8, params: { threadId } }),
+    async f => { f.expire(); await f.server(ok(3)) },
+    async f => { await f.server(ok(3)); await f.server(effective); await f.client(save); await f.server({ id: 5, error: {} }) },
+  ]) {
+    const f = await fixture()
+    await f.client(update)
+    await assert.rejects(fault(f))
+    await assert.rejects(f.server(saved))
+    assert.deepEqual(f.calls.map(c => c[0]), ['codex-prepare'])
+  }
+})
+
+test('a stale model list or an active turn cannot start a proposal', async () => {
+  for (const active of [true, false]) {
+    const f = await fixture()
+    if (active) {
+      await f.client(turn(gpt))
+      await f.server({ method: 'turn/started', params: { threadId, turn: { id: 'busy' } } })
+      await f.client({ id: 8, method: 'model/list' })
+      await f.server({ id: 8, result: { data: [{ model: next }] } })
+    } else {
+      f.expire()
+    }
+    await assert.rejects(f.client(update))
+    assert.deepEqual(f.calls, [])
+  }
+})
+
+test('reject replayed settings receipts and reused RPC ids', async () => {
+  for (const replay of [
+    f => f.server(ok(3)),
+    f => f.client({ ...save, id: 3 }),
+    f => f.client({ ...update, params: { ...choice(next), model: null } }),
+  ]) {
+    const f = await fixture()
+    await f.client(update)
+    await f.server(ok(3))
+    await f.server(effective)
+    await assert.rejects(replay(f))
+    assert.deepEqual(f.calls.map(c => c[0]), ['codex-prepare'])
+  }
+})
+
+test('mismatched and overridden saves cannot complete a transaction', async () => {
+  for (const mismatch of [true, false]) {
+    const f = await fixture()
+    await f.client(update)
+    await f.server(ok(3))
+    await f.server(effective)
+    if (mismatch) {
+      const wrong = structuredClone(save)
+      wrong.params.edits[0].value = gpt
+      await assert.rejects(f.client(wrong))
+    } else {
+      await f.client(save)
+      await assert.rejects(f.server({ id: 5, result: { status: 'okOverridden' } }))
+    }
+    assert.deepEqual(f.calls.map(c => c[0]), ['codex-prepare'])
+  }
+})
+
+test('a settings acknowledgment and save without an effective change are insufficient', async () => {
+  const f = await fixture()
+  await f.client(update)
+  await f.server(ok(3))
+  await f.client(save)
+  await f.server(saved)
+  await assert.rejects(f.client(turn(next)))
+  assert.deepEqual(f.calls.map(c => c[0]), ['codex-prepare'])
+})
+
+test('catalog exclusions and foreign startup responses cannot grant access', async () => {
+  const f = await fixture()
+  await f.client({ id: 8, method: 'model/list' })
+  await f.server({ id: 8, result: { data: [{ model: next, hidden: true }] } })
+  await assert.rejects(f.client(update))
+  assert.deepEqual(f.calls, [])
+  const picker = new CodexPicker(async () => { f.calls.push('unexpected') })
+  await picker.receive('client', { id: 1, method: 'thread/start', params: { ephemeral: false } })
+  await assert.rejects(picker.receive('server', { id: 1, result: {
+    thread: { id: threadId, ephemeral: false }, modelProvider: 'openai', model: gpt,
+  } }))
+  assert.deepEqual(f.calls, [])
+})

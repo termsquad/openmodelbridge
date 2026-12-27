@@ -2,6 +2,11 @@
 import json
 import os
 from pathlib import Path
+import random
+import signal
+import socket
+import struct
+import subprocess
 import threading
 import time
 import uuid
@@ -59,6 +64,8 @@ class FixedProbe:
         self.armed = False
         self.history = []
         self.tui = False
+        self.remote = False
+        self.route = ROUTE
         self.blocked_titles = 0
 
     def enroll(self, thread):
@@ -68,11 +75,11 @@ class FixedProbe:
         self.enrolled.set()
 
     def prepare(self, index):
-        slot = ROUTE[index]
+        slot = self.route[index]
         model = self.models[slot]
         assert not self.failed.is_set() and len(self.history) == index * 2
         print('selecting', LABELS[slot], 'for turn', index + 1)
-        if index:
+        if index and not self.remote:
             for op in ('codex-prepare', 'codex-selection'):
                 self.bridge(op, Session=self.thread, From=self.models[ROUTE[index - 1]],
                             Model=model, Requested=model, Source='terminal')
@@ -106,14 +113,17 @@ class FixedProbe:
             assert not body.get('previous_response_id') and not body.get('store')
             assert self.marker in str(body['input'])
             assert ids == [self.thread]
-            auth = None if self.slot else headers['authorization']
+            auth = headers['authorization'] if body['model'] == self.models[0] else None
         return self.bridge(payload=body, thread_id=self.thread, auth=auth)
 
-    def check_revocation(self):
-        assert not self.armed and len(self.history) == len(ROUTE) * 2
-        probe = dict(model=self.models[ROUTE[-2]], stream=True, input=[
+    def check_denied(self, slot):
+        probe = dict(model=self.models[slot], stream=True, input=[
             dict(type='message', role='user', content=[dict(type='input_text', text='DENY')])])
         self.bridge(payload=probe, thread_id=self.thread, expected=403)
+
+    def check_revocation(self):
+        assert not self.armed and len(self.history) == len(self.route) * 2
+        self.check_denied(self.route[-2])
         print('previous external route rejected after return')
 
     def observe(self, slot, headers, body):
@@ -145,10 +155,26 @@ class FixedProbe:
             model = self.prepare(i)
             turn(proc, self.thread, self.marker, self.reply, **({'model': model} if i else {}))
 
-    def run_tui(self):
+    def run_tui(self, remote=False):
+        self.remote = remote
         self.tui = True
         os.environ['TERM'] = 'xterm-256color'
-        pid, fd = terminal.start('codex', '--no-alt-screen', '-a', 'never', '-s', 'read-only')
+        args = ['--no-alt-screen', '-a', 'never', '-s', 'read-only']
+        proxy = None
+        binary = 'codex'
+        if remote:
+            lab = Path.home().parent
+            binaries = [p for p in (lab / 'node_modules/@openai').rglob('codex') if p.is_file()]
+            assert len(binaries) == 1
+            binary = str(binaries[0])
+            listener = socket.socket(socket.AF_UNIX)
+            path = str(lab / 'picker.sock')
+            listener.bind(path)
+            listener.listen(1)
+            listener.settimeout(8)
+            args.extend(['--remote', 'unix://' + path])
+            self.route = [0, 0, *random.SystemRandom().sample(range(1, 5), 4), 0]
+        pid, fd = terminal.start(binary, *args)
 
         def wait_for(stage, *tokens):
             screen = ''
@@ -168,16 +194,31 @@ class FixedProbe:
             os.write(fd, b'\r')
 
         try:
+            if remote:
+                with listener, listener.accept()[0] as peer:
+                    cred = peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
+                    assert struct.unpack('3i', cred)[:2] == (pid, os.getuid())
+                    os.unlink(path)
+                    proxy = subprocess.Popen(['node', lab / 'codex_picker.mjs', str(peer.fileno()), binary],
+                                             pass_fds=(peer.fileno(),), start_new_session=True)
             wait_for('startup', 'Codex')
             terminal.read(fd, 1)
-            for i, slot in enumerate(ROUTE):
+            for i, slot in enumerate(self.route):
                 if i:
                     print('opening picker')
                     submit('/model')
                     menu = wait_for('picker', 'SelectModel', *LABELS).split('SelectModel', 1)[1]
                     order = sorted(LABELS, key=menu.index)
-                    os.write(fd, str(order.index(LABELS[slot]) + 1).encode())
+                    if remote and i == 1:
+                        print('canceling picker')
+                        os.write(fd, b'\x1b')
+                    else:
+                        os.write(fd, str(order.index(LABELS[slot]) + 1).encode())
                     terminal.read(fd, .6)
+                    if remote and i == 1:
+                        for external in range(1, 5):
+                            self.check_denied(external)
+                        print('all external routes rejected after cancellation')
                 self.prepare(i)
                 submit(self.marker)
                 if not i:
@@ -188,11 +229,25 @@ class FixedProbe:
                         files = list((self.profile / 'sessions').rglob('rollout-*.jsonl'))
                         if files:
                             assert len(files) == 1
-                            self.enroll(str(uuid.UUID(files[0].stem[-36:])))
+                            tid = str(uuid.UUID(files[0].stem[-36:]))
+                            if remote:
+                                # Independent assertion only. Admission belongs to the socket observer.
+                                self.thread = tid
+                                self.enrolled.set()
+                            else:
+                                self.enroll(tid)
                             break
                         time.sleep(.05)
                     assert self.enrolled.is_set()
                 wait_for('reply', self.reply)
                 terminal.read(fd, .4)
+            if remote:
+                assert proxy.poll() is None
         finally:
             terminal.stop(pid, fd)
+            if proxy:
+                try:
+                    os.killpg(proxy.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                proxy.wait(timeout=3)

@@ -26,7 +26,7 @@ calls = []
 ports = [19010, 19001, 19002, 19006, 19007]
 native, external = 'gpt-5.4', 'omb/ci/vendor/shared'
 mode = sys.argv[1] if len(sys.argv) > 1 else 'resume'
-assert mode in ('resume', 'fixed-rpc', 'fixed-tui')
+assert mode in ('resume', 'fixed-rpc', 'fixed-tui', 'picker')
 fixed = None
 
 
@@ -260,9 +260,9 @@ console.log(JSON.stringify(codexModels(JSON.parse(readFileSync(0,'utf8')))))
             with app_server() as proc:
                 fixed.run_rpc(proc, rpc, turn)
         else:
-            fixed.run_tui()
+            fixed.run_tui(mode == 'picker')
         fixed.check_revocation()
-        assert not fixed.failed.is_set() and calls == [0, 1, 2, 3, 4, 0]
+        assert not fixed.failed.is_set() and calls == fixed.route
         assert not (home / '.codex/auth.json').exists()
         print('PASS', mode, 'single thread, visible history and synthetic credentials', calls)
         return

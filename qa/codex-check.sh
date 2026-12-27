@@ -3,14 +3,19 @@
 set -euo pipefail
 probe=${1:-resume}
 case "$probe" in
-  resume|fixed-rpc|fixed-tui) ;;
+  resume|fixed-rpc|fixed-tui|picker) ;;
   *) exit 2 ;;
 esac
 test "$#" -le 1
 test ! -e .git && test ! -e "$HOME/.codex" && test ! -e /etc/codex || exit 2
 lab=$(mktemp -d "$(getent passwd "$(id -u)" | cut -d: -f6)/omb.XXXXXXXX")
 trap 'rm -rf -- "$lab"' EXIT
-npm install --prefix "$lab" --no-fund --no-audit --ignore-scripts --fetch-retries=1 @openai/codex@0.180.0 &
+extras=()
+if [[ $probe == picker ]]; then
+  extras+=(ws@8.18.3)
+  cp qa/codex_picker.mjs "$lab/"
+fi
+npm install --prefix "$lab" --no-fund --no-audit --ignore-scripts --fetch-retries=1 @openai/codex@0.180.0 "${extras[@]}" &
 cli=$!
 npm ci --omit=optional --ignore-scripts --no-fund --no-audit &
 deps=$!
@@ -31,7 +36,7 @@ wait "$build"
 checks=$!
 mkdir "$lab/home" "$lab/project"
 cp qa/codex.py qa/codex_fixed.py experiments/local/terminal.py "$lab/"
-cp dist/{config,codex}.js "$lab/"
+cp dist/{config,codex,codex-picker,runtime,platform,linux,target}.js "$lab/"
 echo '{"type":"module"}' > "$lab/package.json"
 sudo -n unshare -n -- bash -ec '
 ip link set lo up
