@@ -31,6 +31,7 @@ import { control, dir, ensure, json, run, settings, write } from './runtime.js'
 
 import {
   checkPairShell,
+  codexGuest,
   lockFile,
   privatePair,
   profileDir,
@@ -188,7 +189,7 @@ async function configure() {
 }
 
 // The dedicated two-provider validation build keeps its original scope.
-export const slots = privatePair && !accountBuild ? [1] : externalSlots
+export const slots = privatePair && !accountBuild && !codexGuest ? [1] : externalSlots
 
 export async function providerMenu(state: Snapshot) {
   if (state.Frozen) throw Error('Removal pending. Run uninstall to continue or cancel.')
@@ -208,7 +209,8 @@ export async function providerMenu(state: Snapshot) {
     if (!answer) return
     const Slot = providerSlot(answer, slots)
     if (!Slot) {
-      console.log('Choose a listed external provider. Claude Code manages Anthropic sign-in.')
+      console.log(codexGuest ? 'Choose a listed external provider.' :
+        'Choose a listed external provider. Claude Code manages Anthropic sign-in.')
       continue
     }
     if (Slot === 1) console.log('CheaperInference may route internally for the same model.')
@@ -225,7 +227,7 @@ export async function providerMenu(state: Snapshot) {
     if (result.status === 2) return
     if (result.status !== 0) throw Error('Request refused by the gateway.')
     const connected = await control('status')
-    await syncPicker()
+    if (!codexGuest) await syncPicker()
     const count = connected.Providers[Slot].Models?.length ?? 0
     console.log(
       names[Slot] + ' ' + readyLabel(Slot).toLowerCase() + ' · ' + count + (count === 1 ? ' model' : ' models') + ' in /model.',

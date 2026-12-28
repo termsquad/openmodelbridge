@@ -4,7 +4,7 @@ import { manageProvider } from './providers.js'
 import { codexBlocked } from './codex.js'
 import { names, codes, parseCommand } from './config.js'
 import { syncPicker, removing } from './preferences.js'
-import { checkLauncher, checkPairShell, guard, selectProfile, lockFile } from './platform.js'
+import { checkLauncher, checkPairShell, codexGuest, guard, selectProfile, lockFile } from './platform.js'
 import { control, ensure } from './runtime.js'
 import { providerMenu, slots, ask } from './install.js'
 import { update } from './update.js'
@@ -40,9 +40,10 @@ async function main() {
     if (command !== 'update') release = lockFile('sessions', true)
     if (existsSync(removing)) throw Error()
     checkPairShell()
-    selectProfile()
+    if (!codexGuest) selectProfile()
+    else if (command && !providers) throw Error()
     if (providers) {
-      installation()
+      if (!codexGuest) installation()
       const state = await ensure()
       if (state.Frozen) throw Error()
       if (mode) {
@@ -51,7 +52,7 @@ async function main() {
         if (!await manageProvider(input, ask, control)) return
       }
       const current = await control(mode ? 'status' : 'catalog')
-      await syncPicker()
+      if (!codexGuest) await syncPicker()
       for (const i of slots) {
         const item = current.Providers[i]
         const status = item.Disabled ? 'Disabled' : current.Available[i] ? 'Key configured' : 'Not connected'

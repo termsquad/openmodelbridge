@@ -7,12 +7,12 @@ import { fileURLToPath } from 'node:url'
 import { codexVersion } from './codex.js'
 import { relayCodex } from './codex-relay.js'
 import type { CodexPicker } from './codex-picker.js'
-import { checkPairShell, dir, guard, home, lab, privatePair, run } from './linux.js'
+import { checkPairShell, codexGuest, dir, guard, home, lab, privatePair, run } from './linux.js'
 import { accountBuild } from './target.js'
 
 const namespace = () => readlinkSync('/proc/self/ns/net')
 const helper = fileURLToPath(import.meta.url)
-const privateProbe = privatePair && !accountBuild
+const privateProbe = codexGuest && privatePair && !accountBuild
 
 // A fork can reference earlier ancestors. Resolve only IDs verified by
 // the supervisor at each handoff. Never mount the native profile.

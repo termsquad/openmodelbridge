@@ -184,6 +184,13 @@ export class CodexPicker {
           this.pending = undefined
           return
         }
+        if (this.current.startsWith('omb/') && p.model.startsWith('omb/' + this.current.split('/')[1] + '/')) {
+          await this.change('codex-selection', p.model)
+          this.current = p.model
+          this.declined = false
+          this.pending = undefined
+          return
+        }
         p.consent = consentPrefix + randomUUID()
         return confirmation(p.consent, this.thread, destination(this.current, this.native),
           destination(p.model, this.native), this.crossesProvider(p.model))

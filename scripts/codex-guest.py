@@ -1,0 +1,51 @@
+"""Bind a single verified Codex TUI to its private app-server observer."""
+import os
+from pathlib import Path
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+
+
+def main():
+    root = Path(__file__).resolve().parent.parent
+    binary = str(root / 'bin/codex')
+    driver = str(root / 'scripts/codex-guest.mjs')
+    setup = subprocess.run(['node', driver, 'catalog', binary], stdout=subprocess.PIPE)
+    if setup.returncode:
+        return setup.returncode
+    with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as listener:
+        path = tmp + '/server.sock'
+        listener.bind(path)
+        listener.listen(1)
+        listener.settimeout(12)
+        tui = subprocess.Popen([binary, '--remote', 'unix://' + path])
+        observer = None
+        try:
+            with listener.accept()[0] as peer:
+                cred = peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
+                if struct.unpack('3i', cred)[:2] != (tui.pid, os.getuid()):
+                    raise RuntimeError()
+                os.unlink(path)
+                observer = subprocess.Popen(['node', driver, 'observe', binary, str(peer.fileno()),
+                                             setup.stdout.decode()], pass_fds=(peer.fileno(),),
+                                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                            stderr=subprocess.DEVNULL, start_new_session=True)
+            return tui.wait()
+        finally:
+            for proc in (observer, tui):
+                if proc and proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, RuntimeError, KeyboardInterrupt):
+        sys.exit('Codex terminal closed.')

@@ -58,7 +58,7 @@ type gateway struct {
 	active  int
 	codex   map[string]*codexThread
 
-	codexProbe bool
+	codexGuest bool
 }
 
 func newGateway(dir string) *gateway {

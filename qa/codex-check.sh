@@ -3,7 +3,7 @@
 set -euo pipefail
 probe=${1:-resume}
 case "$probe" in
-  resume|fixed-rpc|fixed-tui|picker|external|tools|confined|fork|fork-tui|fork-auth|confined-fork|confined-repeat|confined-probe) ;;
+  resume|fixed-rpc|fixed-tui|picker|external|tools|confined|fork|fork-tui|fork-auth|confined-fork|confined-repeat|confined-guest) ;;
   *) exit 2 ;;
 esac
 test "$#" -le 1
@@ -54,18 +54,19 @@ cp qa/codex.py qa/codex_fixed.py experiments/local/terminal.py "$lab/"
 cp dist/{config,codex,codex-picker,codex-linux,codex-relay,runtime,platform,linux,target}.js "$lab/"
 if [[ $probe == confined* ]]; then cp "$lab/stage/linux.js" "$lab/"; fi
 echo '{"type":"module"}' > "$lab/package.json"
-if [[ $probe == confined-probe ]]; then
+if [[ $probe == confined-guest ]]; then
   mkdir "$lab/bin" "$lab/scripts"
   mv "$lab/stage" "$lab/dist"
   cp "$lab/gateway" "$lab/dist/"
   cp "$lab"/node_modules/@openai/codex-linux-x64/vendor/*/bin/codex "$lab/bin/codex"
-  cp scripts/codex-probe.{mjs,sh} "$lab/scripts/"
-  cp qa/codex_probe.py "$lab/"
+  cp scripts/codex-{guest.mjs,guest.py,launch.sh,stage.sh} "$lab/scripts/"
+  cp qa/codex_guest.py "$lab/"
   rmdir "$guest"
   sudo -n unshare -n -- bash -ec '
   ip link set lo up
   cd "$1"
-  exec runuser -u "$2" -- env -i HOME="$3" PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 TERM=xterm-256color timeout 90 python3 -u codex_probe.py
+  runuser -u "$2" -- env -i HOME="$3" PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 TERM=xterm-256color bash scripts/codex-stage.sh
+  exec runuser -u "$2" -- env -i HOME="$3" PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 TERM=xterm-256color timeout 90 python3 -u codex_guest.py
   ' _ "$lab" "$(id -un)" "$guest"
   wait "$checks"
   exit

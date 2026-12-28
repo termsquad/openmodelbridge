@@ -21,12 +21,15 @@ import (
 // Empty builds stay disabled. Only the staged package binds to the OS account.
 var pairHome string
 
-// The account package and ordinary source builds cannot start a probe.
-func allowCodexProbe(bound string) bool {
+// Set separately from pairHome so neither the account package nor a
+// Claude-only validation build can expose the Codex guest endpoint.
+var codexHome string
+
+func allowCodexGuest(bound, target string) bool {
 	if labBuild {
-		return bound == ""
+		return bound == "" && target == ""
 	}
-	return regexp.MustCompile("^/tmp/omb[.][a-zA-Z0-9]+/home$").MatchString(bound)
+	return bound == target && regexp.MustCompile("^/tmp/omb[.][a-zA-Z0-9]+/home$").MatchString(bound)
 }
 
 func main() {
@@ -37,13 +40,16 @@ func main() {
 		return
 	}
 	inherited := len(os.Args) == 3 && os.Args[2] == "--handoff-v2" && pairHome == "@account"
-	probe := len(os.Args) == 3 && os.Args[2] == "--codex-probe" && allowCodexProbe(pairHome)
+	guest := len(os.Args) == 3 && os.Args[2] == "--codex-guest" && allowCodexGuest(pairHome, codexHome)
 	connecting := len(os.Args) == 4 && (os.Args[2] == "--connect" || os.Args[2] == "--store")
-	if !platformReady() || (!inherited && !connecting && !probe && len(os.Args) != 2) || os.Chdir(os.Args[1]) != nil {
+	if codexHome != "" && (!allowCodexGuest(pairHome, codexHome) || (!guest && !connecting)) {
+		os.Exit(1)
+	}
+	if !platformReady() || (!inherited && !connecting && !guest && len(os.Args) != 2) || os.Chdir(os.Args[1]) != nil {
 		os.Exit(1)
 	}
 	g := newGateway(".")
-	g.codexProbe = probe
+	g.codexGuest = guest
 	switch {
 	case labBuild && pairHome == "":
 		interfaces, err := net.Interfaces()
@@ -67,7 +73,7 @@ func main() {
 			os.Getenv("HOME") != home || cwd != home+"/.local/share/openmodelbridge" {
 			os.Exit(1)
 		}
-		if pairHome != "@account" {
+		if pairHome != "@account" && !guest {
 			g.restrictPair()
 		}
 	default:
@@ -112,11 +118,11 @@ func main() {
 			return
 		}
 		g.updates.touch()
-		if (labBuild || probe) && r.URL.Path == "/v1/responses" {
+		if (labBuild || guest) && r.URL.Path == "/v1/responses" {
 			g.responses(w, r)
 			return
 		}
-		if probe {
+		if guest {
 			reject(w, 403)
 			return
 		}
@@ -210,10 +216,14 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	i := a.Slot
-	if s.codexProbe && a.Op != "status" && a.Op != "codex-start" &&
-		!(a.Op == "connect" && i == cheaper && len(s.codex) == 0) {
-		reject(w, 403)
-		return
+	if s.codexGuest {
+		switch a.Op {
+		case "status", "catalog", "connect", "refresh", "disable", "enable", "disconnect",
+			"codex-start", "codex-prepare", "codex-selection", "codex-cancel", "codex-leave":
+		default:
+			reject(w, 403)
+			return
+		}
 	}
 	if i < 0 || i >= len(codes) || ((labBuild || pairHome != "" || s.origins[commandCode] == "") && a.Keyring) || s.origins[i] == "" {
 		reject(w, 400)
@@ -225,7 +235,7 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 	}
 	switch a.Op {
 	case "codex-start", "codex-prepare", "codex-selection", "codex-cancel", "codex-leave":
-		if (!labBuild && !s.codexProbe) || !s.codexControl(a) {
+		if (!labBuild && !s.codexGuest) || !s.codexControl(a) {
 			reject(w, 403)
 			return
 		}

@@ -38,6 +38,24 @@ async function fixture() {
   return { calls, client, server, picker, expire() { time += 30001 } }
 }
 
+test('switching models at one external provider completes in the picker without a transfer form', async () => {
+  const first = 'omb/ci/vendor/first'
+  const calls = []
+  const picker = new CodexPicker(async op => calls.push(op), undefined, first)
+  await picker.receive('client', { id: 1, method: 'thread/start', params: { ephemeral: false } })
+  await picker.receive('server', { id: 1, result: { thread: { id: threadId, ephemeral: false }, modelProvider: 'omb', model: first } })
+  await picker.receive('client', { id: 2, method: 'model/list' })
+  await picker.receive('server', { id: 2, result: { data: [{ model: first }, { model: next }] } })
+  await picker.receive('client', update)
+  await picker.receive('server', ok(3))
+  await picker.receive('server', effective)
+  await picker.receive('client', save)
+  assert.equal(await picker.receive('server', saved), undefined)
+  assert.deepEqual(calls, ['codex-start', 'codex-prepare', 'codex-selection'])
+  await picker.receive('client', turn(next))
+  assert.equal(picker.externalThread, threadId)
+})
+
 test('only an active external turn exposes its exact thread to the private transport', async () => {
   const { picker, client, server } = await fixture()
   await client(turn(gpt))

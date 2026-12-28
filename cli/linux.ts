@@ -29,6 +29,8 @@ export const cli = dir + '/dist/cli.js'
 export const systemctl = '/usr/bin/systemctl'
 export const node = process.execPath
 export const lab = false
+// Only staged for a standalone Codex guest. Never set in the account package.
+export const codexGuest = false
 // Bound at build time to a single fresh home, never read from an environment override.
 const pairHome: string = ''
 export const privatePair = accountBuild || Boolean(pairHome)
@@ -245,7 +247,7 @@ export function provisionService() {
 export function startGateway(managed: boolean) {
   if (managed) run(systemctl, '--user', 'start', 'openmodelbridge.service')
   else {
-    const child = spawn(dir + '/dist/gateway', [dir], {
+    const child = spawn(dir + '/dist/gateway', [dir, ...(codexGuest ? ['--codex-guest'] : [])], {
       detached: true,
       cwd: dir,
       stdio: 'ignore',
