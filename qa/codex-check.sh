@@ -3,7 +3,7 @@
 set -euo pipefail
 probe=${1:-resume}
 case "$probe" in
-  resume|fixed-rpc|fixed-tui|picker|external|tools|confined|fork|fork-tui|fork-auth|confined-fork|confined-repeat|confined-guest) ;;
+  resume|fixed-rpc|fixed-tui|picker|external|tools|confined|fork|fork-tui|fork-auth|paired|confined-fork|confined-repeat|confined-guest) ;;
   *) exit 2 ;;
 esac
 test "$#" -le 1
@@ -50,6 +50,7 @@ if [[ $probe == confined* ]]; then
   grep -q 'export const lab = true' "$lab/stage/linux.js"
 fi
 mkdir "$guest" "$lab/project"
+if [[ $probe == paired ]]; then cp qa/codex_auth.py "$lab/"; fi
 cp qa/codex.py qa/codex_fixed.py experiments/local/terminal.py "$lab/"
 cp dist/{config,codex,codex-picker,codex-linux,codex-relay,runtime,platform,linux,target}.js "$lab/"
 if [[ $probe == confined* ]]; then cp "$lab/stage/linux.js" "$lab/"; fi

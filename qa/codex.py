@@ -28,10 +28,10 @@ runtime.mkdir(mode=0o700)
 calls = []
 ports = [19010, 19001, 19002, 19006, 19007]
 native, external = 'gpt-5.4', 'omb/ci/vendor/shared'
-forking = mode in ('fork', 'fork-tui', 'fork-auth') or mixed
-assert forking or mode in ('resume', 'fixed-rpc', 'fixed-tui', 'picker', 'external', 'tools', 'confined')
+ordered_history = mode in ('fork', 'fork-tui', 'fork-auth', 'paired') or mixed
+assert ordered_history or mode in ('resume', 'fixed-rpc', 'fixed-tui', 'picker', 'external', 'tools', 'confined')
 account = None
-if mode == 'fork-auth' or mixed:
+if mode in ('fork-auth', 'paired') or mixed:
     from codex_auth import AccountFixture
     native = 'lab-native-a'
     account = AccountFixture(profile)
@@ -39,6 +39,8 @@ if mode == 'fork-auth' or mixed:
     os.environ['CODEX_CA_CERTIFICATE'] = os.environ['SSL_CERT_FILE']
 native_models = [native, 'lab-native-b'] if account else [native]
 fork_route = [*ROUTE, 0] if account else ROUTE
+if mode == 'paired':
+    fork_route = [0, 1, 0, 1, 0]
 if mode == 'confined-repeat':
     fork_route.extend([1, 0])
 fork_failed = threading.Event()
@@ -110,7 +112,7 @@ class Mock(BaseHTTPRequestHandler):
         try:
             self.post()
         except Exception as error:
-            if forking:
+            if ordered_history:
                 fork_failed.set()
             elif fixed is None:
                 raise
@@ -135,7 +137,7 @@ class Mock(BaseHTTPRequestHandler):
             assert 'content-encoding' not in self.headers
         body = json.loads(raw)
         assert 'DENIED_MARKER' not in str(body)
-        if forking and port in (19010, 19011):
+        if ordered_history and port in (19010, 19011):
             if not account or port == 19011:
                 assert all(h not in self.headers for h in ('authorization', 'x-api-key', 'chatgpt-account-id'))
             if (not body.get('tools') and
@@ -157,11 +159,11 @@ class Mock(BaseHTTPRequestHandler):
             return
         slot = ports.index(port)
         expected = 'synthetic-only' if not slot else 'fixture-' + str(slot)
-        if forking and not slot:
+        if ordered_history and not slot:
             assert self.path == '/v1/responses'
             if not account:
                 assert 'authorization' not in self.headers and 'x-api-key' not in self.headers
-            if mode == 'fork' or calls:
+            if mode in ('fork', 'paired') or calls:
                 assert self.headers.get_all('thread-id') == [thread]
             assert body['model'] == (native_models[-1] if len(calls) == len(ROUTE) - 1 else native)
         elif slot in [1, 3]:
@@ -178,7 +180,7 @@ class Mock(BaseHTTPRequestHandler):
             assert body['model'] == ('auto' if slot == 4 else 'vendor/shared')
             assert any(t['name'] == 'exec_command' for t in body['tools'])
         reply = fixed.observe(slot, self.headers, body) if fixed else 'MOCK_OK'
-        if forking:
+        if ordered_history:
             assert slot == fork_route[len(calls)]
             messages = body['messages' if slot else 'input']
             actual = [(m['role'], c['text']) for m in messages for c in m.get('content', [])
@@ -232,7 +234,7 @@ if external_only:
     default_auth.parent.mkdir(mode=0o700)
     sentinel = json.dumps({'OPENAI_API_KEY': 'default-profile-only'})
     default_auth.write_text(sentinel)
-elif not forking:
+elif not ordered_history:
     (profile / 'auth.json').write_text(json.dumps({'OPENAI_API_KEY': 'synthetic-only'}))
 (profile / 'config.toml').write_text('''
 openai_base_url = "http://127.0.0.1:19010/v1"
@@ -272,8 +274,9 @@ def rpc(proc, method, **params):
 
 
 @contextmanager
-def app_server():
+def app_server(profile_dir=None):
     with subprocess.Popen(['codex', 'app-server'], text=True, stdin=subprocess.PIPE,
+                          env=dict(os.environ, CODEX_HOME=str(profile_dir or profile)),
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True) as proc:
         try:
             rpc(proc, 'initialize', clientInfo=dict(name='omb_qa', version='1.0'))
@@ -302,7 +305,7 @@ def turn(proc, tid, marker, expected, **options):
             assert msg['params']['threadId'] == tid and result['id'] == started['turn']['id']
             print('turn', result['status'], 'received text', answer == expected)
             assert result['status'] == 'completed' and answer == expected
-            return
+            return answer
     raise RuntimeError('missing completion')
 
 
@@ -352,6 +355,41 @@ def fork_probe(models):
             turn(proc, thread, f'NEXT_MARKER_{i}' if i else 'FIRST_MARKER', f'MOCK_OK_{i}', model=model)
 
 
+def paired_probe():
+    """Keep two provider-bound threads and transfer each completed text pair once."""
+    from codex_fixed import configure
+    global thread
+    companion = profile.parent / 'companion'
+    companion.mkdir(mode=0o700)
+    for folder, model in ((profile, native), (companion, external)):
+        configure(folder, [model], 0, 'features.enable_request_compression = false',
+                  selected=0, native_provider='openai')
+    with app_server() as direct, app_server(companion) as other:
+        servers = [direct, other]
+        ids = []
+        for proc, model, provider in ((direct, native, 'openai'), (other, external, 'omb')):
+            result = rpc(proc, 'thread/start', modelProvider=provider, model=model,
+                         approvalPolicy='never', sandbox='read-only', ephemeral=proc is direct)
+            assert result['modelProvider'] == provider and result['model'] == model
+            ids.append(result['thread']['id'])
+        assert ids[0] != ids[1] and not calls
+        bridge('codex-start', Source='startup', Session=ids[1], Model=external)
+        for i, slot in enumerate(fork_route):
+            thread = ids[slot]
+            user = f'NEXT_MARKER_{i}' if i else 'FIRST_MARKER'
+            answer = turn(servers[slot], thread, user, f'MOCK_OK_{i}')
+            if i + 1 < len(fork_route):
+                dst = fork_route[i+1]
+                rpc(servers[dst], 'thread/inject_items', threadId=ids[dst], items=[
+                    dict(type='message', role='user', content=[dict(type='input_text', text=user)]),
+                    dict(type='message', role='assistant', content=[dict(type='output_text', text=answer)]),
+                ])
+            assert calls == fork_route[:i+1]
+        bridge('codex-leave', Source='terminal', Session=ids[1], From=external)
+        assert not (companion / 'auth.json').exists()
+        print('PASS two stable thread IDs, five ordered turns, four text transfers')
+
+
 def check():
     global fixed
     for _ in range(60):
@@ -384,8 +422,10 @@ console.log(JSON.stringify({ rows: codexModels(JSON.parse(readFileSync(0,'utf8')
                                                 cwd=lab, input=json.dumps(snapshot).encode()))
     models = [m['model'] for m in catalog['rows']]
     assert models == [external, 'omb/cc/vendor/shared', 'omb/rp/vendor/shared', 'omb/fw/auto']
-    if forking:
-        if mode == 'fork':
+    if ordered_history:
+        if mode == 'paired':
+            paired_probe()
+        elif mode == 'fork':
             fork_probe(models)
         else:
             from codex_fork import run_picker

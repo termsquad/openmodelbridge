@@ -62,6 +62,9 @@ round trip through the native picker.
 The [repeated handoff](private-check.md) covers a second round trip.
 The [interactive guest](guest.md) replaces the earlier single-request
 check with the regular `omb` provider menu and the official Codex TUI.
+The [paired thread trial](paired.md) kept one terminal open across
+live CheaperInference and ChatGPT turns using two separate threads.
+The mixed terminal driver was experimental and is outside the package.
 
 ## Remaining activation criteria
 
