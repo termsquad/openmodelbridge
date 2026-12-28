@@ -46,7 +46,8 @@ export function codexBinary(command: string) {
     binary = realpathSync(installed)
   }
   checkCodex(binary)
-  run('/usr/bin/python3', '--version')
+  try { run('/usr/bin/python3', '--version') }
+  catch { throw Error('Unsupported platform. Codex requires Python 3 at /usr/bin/python3.') }
   return binary
 }
 

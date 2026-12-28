@@ -46,13 +46,18 @@ def connect(lab, runtime, bridge):
     profile.mkdir(mode=0o700)
     (profile / '.openmodelbridge-profile').write_text('1\n')
     (profile / 'settings.json').write_text('{}')
-    (runtime / 'install.json').write_text('{"installed":{},"before":{}}')
+    (runtime / 'install.json').write_text(json.dumps(dict(original=str(lab / 'claude'), installed={}, before={})))
     (runtime / 'package.json').write_text('{"protocol":"2","type":"module"}')
     dist = runtime / 'dist'
     shutil.copytree(lab / 'stage', dist)
     shutil.copy2(lab / 'gateway', dist / 'gateway')
     (dist / 'omb.js').chmod(0o700)
-    (lab / 'node_modules/.bin/omb').symlink_to(dist / 'omb.js')
+    # Mirror the verified launcher layout. The fixture never launches Claude.
+    commands = home / '.local/bin'
+    commands.mkdir()
+    (commands / 'claude').symlink_to(dist / 'launch.js')
+    (commands / 'omb').symlink_to(dist / 'omb.js')
+    os.environ['PATH'] = str(commands) + ':' + os.environ['PATH']
     def rows():
         settings = json.loads((profile / 'settings.json').read_text())
         return [item['model'] for item in settings['modelPicker']['options']]

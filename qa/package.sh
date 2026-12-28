@@ -35,6 +35,9 @@ elif [[ ${2:-package} == package || ${2:-package} == codex-package ]]; then
     echo 'npx = ["npx", "--yes", "--package=" + str(next(original.parent.glob("*.tgz"))), "openmodelbridge"]' >> "$lab/package.py"
   fi
   cat qa/codex_package.py >> "$lab/package.py"
+  if [[ ${2:-package} == codex-package && ! -e "$lab/keyring_fixture.py" ]]; then
+    cat qa/setup.py >> "$lab/package.py"
+  fi
 fi
 if [[ ${2:-package} == update ]]; then
   sed -i '/^assert .CheaperInference. in dialog/i exec(open("../update.py").read())' "$lab/package.py"

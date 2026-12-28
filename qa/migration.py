@@ -22,7 +22,7 @@ assert installed_version() == manifest['version']
 tools = home / 'tools'
 shutil.copytree(original.parent / 'codex-cli', tools, symlinks=True)
 os.environ['PATH'] = str(home / '.local/bin') + ':' + str(tools / 'node_modules/.bin') + ':' + os.environ['PATH']
-assert 'Ready.' in dialog(['npx', 'openmodelbridge', 'setup', 'codex'], 'Provider number or name', '')
+assert 'Ready.' in dialog(['npx', 'openmodelbridge', 'setup', 'codex'], 'Ready.', '')
 assert '2.1.354' in run('claude', '--version').stdout
 assert '0.180.0' in run('codex', '--version').stdout
 assert sentinel.read_text() == 'keep' and stock.read_bytes() == before

@@ -2,7 +2,7 @@ import { rows, type Snapshot } from './config.js'
 
 // The picker and app-server protocol are version specific.
 export function codexVersion(banner: string) {
-  if (banner !== 'codex-cli 0.180.0') throw Error('Unsupported Codex CLI.')
+  if (banner !== 'codex-cli 0.180.0') throw Error('Unsupported Codex CLI. OpenModelBridge requires 0.180.0.')
   return '0.180.0'
 }
 

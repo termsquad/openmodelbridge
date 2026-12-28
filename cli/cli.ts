@@ -14,11 +14,12 @@ async function main() {
     return
   }
   if (!op || op === '--help' || op === '-h') {
-    console.log('OpenModelBridge\n  npx openmodelbridge setup\n  npx openmodelbridge setup codex\n  omb\n  omb providers\n  omb claude off\n  omb claude on\n  omb codex off\n  omb codex on\n  omb update\n  npx openmodelbridge@latest update\n  npx openmodelbridge uninstall')
+    console.log('OpenModelBridge\n  npx openmodelbridge setup\n    Detect Claude Code and Codex CLI. Choose one or both and connect providers once.\n  npx openmodelbridge setup claude\n  npx openmodelbridge setup codex\n  omb\n  omb providers\n  omb claude off\n  omb claude on\n  omb codex off\n  omb codex on\n  omb update\n  npx openmodelbridge@latest update\n  npx openmodelbridge uninstall')
     return
   }
-  if (op === 'setup' && process.argv.length > 3 && !(process.argv.length === 4 && args === 'codex')) {
-    console.error('Use npx openmodelbridge setup or npx openmodelbridge setup codex.')
+  if (op === 'setup' && process.argv.length > 3 &&
+      !(process.argv.length === 4 && (args === 'claude' || args === 'codex'))) {
+    console.error('Use npx openmodelbridge setup [claude|codex].')
     process.exitCode = 1
     return
   }
@@ -27,7 +28,7 @@ async function main() {
   if (op !== 'setup' && op !== 'uninstall' && existsSync(dir + '/install.json')) selectProfile()
   switch (op) {
     case 'setup':
-      return setup(args === 'codex')
+      return setup(args === 'claude' || args === 'codex' ? args : undefined)
     case 'update':
       return update()
     case 'uninstall':

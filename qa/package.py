@@ -40,8 +40,13 @@ def dialog(command, prompt, answer):
         terminal.stop(pid, fd)
 
 def setup():
-    screen = dialog(['npx','openmodelbridge','setup'], 'Provider number or name', '')
-    assert 'Ready.' in screen and 'CheaperInference' in screen and all(name in screen for name in ('Command Code', 'RouterPlus', 'Fireworks Nexus'))
+    repeated = app.exists()
+    screen = dialog(['npx','openmodelbridge','setup'], 'Ready.' if repeated else 'Provider number or name', '')
+    assert 'Ready.' in screen and 'Codex CLI unavailable' in screen
+    if repeated:
+        assert 'already configured' in screen and 'Provider number' not in screen
+    else:
+        assert 'CheaperInference' in screen and all(name in screen for name in ('Command Code', 'RouterPlus', 'Fireworks Nexus'))
 
 manifest = json.loads(Path('node_modules/openmodelbridge/package.json').read_text())
 assert manifest['private'] and not manifest.get('scripts')
@@ -51,7 +56,8 @@ assert manifest['os'] == ['linux'] and manifest['cpu'] == ['x64']
 assert run('npx','openmodelbridge','--version').stdout.strip() == manifest['version']
 help_text = run('npx','openmodelbridge','--help').stdout
 assert all(line in help_text.splitlines() for line in [
-    'OpenModelBridge', '  npx openmodelbridge setup', '  omb', '  omb update',
+    'OpenModelBridge', '  npx openmodelbridge setup', '  npx openmodelbridge setup claude',
+    '  npx openmodelbridge setup codex', '  omb', '  omb update',
     '  omb claude off', '  omb claude on',
     '  npx openmodelbridge@latest update', '  npx openmodelbridge uninstall',
 ])
@@ -231,8 +237,12 @@ print('PASS: protected gateway helper owns the key prompt with zero core limits'
 assert 'CheaperInference' in dialog(['omb'],'Provider number or name','')
 toggle('off')
 package_cli=Path('node_modules/openmodelbridge/dist/cli.js')
+# Keep the selector open while testing the setup/removal lock in both orders.
+probe = home / '.local/bin/codex'
+probe.write_text('#!/bin/sh\necho codex-cli 0.180.0\n')
+probe.chmod(0o700)
 for first, prompt, answer, second in [
-    ('setup','Provider number',b'\r','uninstall'),
+    ('setup','Which coding assistants',b'\x03','uninstall'),
     ('uninstall','Continue removal',b'cancel\r','setup'),
 ]:
     pid,fd=terminal.start('node',str(package_cli),first)
@@ -249,6 +259,7 @@ for first, prompt, answer, second in [
     finally:
         terminal.stop(pid,fd)
     assert json.loads(settings.read_text())==config and launcher.is_symlink()
+probe.unlink()
 print('PASS: setup and uninstall exclude one another in both orders')
 for point in [settings,launcher]:
     dialog(['env','STOP_AFTER='+str(point),'node','--import',str(fault),str(package_cli),'uninstall'],
@@ -298,7 +309,7 @@ assert 'Unsupported desktop' in dialog(
     ['env','DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/fixture',*npx,'setup'],'Unsupported desktop','')
 assert not app.exists()
 for i in range(2):
-    assert 'Ready.' in dialog([*npx,'setup'],'Provider number or name','')
+    assert 'Ready.' in dialog([*npx,'setup'],'Ready.' if i else 'Provider number or name','')
     assert launcher.readlink() == original
     assert rc.read_bytes().count(b'openmodelbridge/bin') == 1
     shell = run('/bin/bash','-c','source ~/.bashrc; command -v claude; command -v omb; claude --version')

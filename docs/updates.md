@@ -8,14 +8,14 @@ The installed experimental.9 gateway accepts only stable releases. Running a new
 
 1. Keep the candidate archive or verify that the exact new version is available on npm before removing anything. Finish active work, close all sessions and keep access to your provider keys.
 2. From a clean directory, run `npx openmodelbridge@0.1.0-experimental.9 uninstall` for the public package. For a private build, use its original archive. Review outstanding conversations and follow the prompts. Stop if removal is pending. Removal retains the dedicated Claude profile and history and forgets provider connections.
-3. Follow the [local archive instructions](../README.md#install-the-preview) for experimental.10. After publication you can use `npx openmodelbridge@0.1.0-experimental.10 setup` for Claude and `npx openmodelbridge@0.1.0-experimental.10 setup codex` for Codex. Install only the integrations you use.
+3. Follow the [local archive instructions](../README.md#install-the-preview) for experimental.10, then run `npx openmodelbridge setup`. After publication you can target that preview directly with `npx openmodelbridge@0.1.0-experimental.10 setup`. Review the detected assistants and press Enter to accept both or use Space to change the selection.
 4. Open a new terminal. Reconnect external providers once through `omb`. Use `codex login` for the new dedicated Codex profile.
 
 Run `npm view openmodelbridge dist-tags --json --registry=https://registry.npmjs.org` to check the current tags. A prerelease published under `next` can leave `latest` pointing to an older version.
 
 ## User workflow
 
-1. Install once with `npx openmodelbridge setup` and use `claude` normally.
+1. Install with `npx openmodelbridge setup`. Repeat it with the same package to add another assistant. Existing integrations, credentials and preferences stay in place. Use `setup claude` or `setup codex` to target one assistant.
 2. When the status line shows `Update available: v0.2.0 · omb update`, finish active work and close Claude and Codex sessions with `/exit`.
 3. Run `omb update` in a separate terminal. Review the installed and proposed versions. Only `y` confirms. Press Enter to decline. The installer never runs unattended.
 4. If the command is unavailable on PATH, use `npx openmodelbridge@latest update` from a clean directory with the official npm registry. This invokes the same update protocol. It needs a functioning local gateway, its control identity and the existing installation. It cannot repair arbitrary file corruption.

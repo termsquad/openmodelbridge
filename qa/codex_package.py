@@ -36,7 +36,7 @@ syncBuiltinESMExports()
 """)
     target = app / 'codex.json' if client == 'codex' else profile / 'settings.json'
     args = ['env', 'INTERRUPT_AFTER=' + str(target), 'node', '--import', str(hook),
-            str(app / 'dist/cli.js'), 'setup'] + (['codex'] if client == 'codex' else [])
+            str(app / 'dist/cli.js'), 'setup', client]
     pid, fd = terminal.start(*args)
     try:
         terminal.read(fd, 10)
@@ -54,20 +54,20 @@ syncBuiltinESMExports()
         conflict.unlink()
         assert 'Continue removal' in dialog([*npx, 'uninstall'], 'Continue removal', 'cancel')
         assert conflict.is_symlink() and not (app / 'adding.json').exists()
-    assert 'Ready.' in dialog([*npx, 'setup'] + (['codex'] if client == 'codex' else []),
-                              'Provider number or name', '')
+    screen = dialog([*npx, 'setup'], 'Space toggle', '')
+    assert 'Ready.' in screen and 'Provider number' not in screen
     assert not (app / 'adding.json').exists()
     print('PASS recovered interrupted registration of ' + client)
 
 
 for standalone in ((True,) if loopback else (True, False)):
     if not standalone:
-        assert 'Ready.' in dialog([*npx, 'setup'], 'Provider number or name', '')
+        assert 'Ready.' in dialog([*npx, 'setup', 'claude'], 'Provider number or name', '')
         interrupt_addition('codex')
     command = codex if standalone else app / 'bin/codex'
     menu = command.parent / 'omb'
     for _ in range(2):
-        assert 'Ready.' in dialog([*npx, 'setup', 'codex'], 'Provider number or name', '')
+        assert 'Ready.' in dialog([*npx, 'setup', 'codex'], 'Ready.' if app.exists() else 'Provider number or name', '')
     assert command.is_symlink() and run(command, '--version').stdout.strip() == 'codex-cli 0.180.0'
     assert 'Not logged in' in dialog([str(command), 'login', 'status'], 'Not logged in', '')
     assert bridge_profile.is_dir()

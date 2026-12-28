@@ -122,6 +122,8 @@ export function run(bin: string, ...args: string[]) {
 }
 
 export function checkPlatform() {
+  if (lstatSync(previousPreview + '/install.json', { throwIfNoEntry: false }))
+    throw Error('Existing preview detected. Uninstall it with its original package before setup.')
   try {
     run('/usr/bin/flock', '--version')
     run('/bin/bash', '-p', '-c', 'mapfile -d "" -t args </dev/null')
@@ -130,13 +132,6 @@ export function checkPlatform() {
     run('openssl', 'version')
   } catch {
     throw Error('Activation blocked. Check Bash, flock, Bubblewrap, unprivileged namespaces, socat and OpenSSL.')
-  }
-  if (
-    existsSync('/etc/claude-code') ||
-    existsSync('.claude/settings.json') ||
-    existsSync('.claude/settings.local.json')
-  ) {
-    throw Error('Existing policy or project settings require review.')
   }
 }
 export function checkCredentialMemory() {
@@ -265,11 +260,13 @@ const menu = dir + '/dist/omb.js'
 const shellFile = dir + '/shell.json'
 const block = '\n# OpenModelBridge PATH\nexport PATH="$HOME/.local/share/openmodelbridge/bin:$PATH"\n'
 
-function commandDir() {
-  return existsSync(shellFile) ? dir + '/bin' : bin
+function commandDir(client = 'omb') {
+  if (!existsSync(shellFile)) return bin
+  const { only } = JSON.parse(readFileSync(shellFile, 'utf8'))
+  return !only || only === client ? dir + '/bin' : bin
 }
 export function launcherPath() {
-  return commandDir() + '/claude'
+  return commandDir('claude') + '/claude'
 }
 
 function shellPath(file: string) {
@@ -282,13 +279,20 @@ function shellPath(file: string) {
 }
 
 // Replace only the exact block we own. Preserve other edits and file mode.
-function editPath(file: string, operation: 'add' | 'check' | 'remove', created = false) {
+function editPath(file: string, operation: 'add' | 'check' | 'remove', created = false, only?: string) {
   const stat = shellPath(file)
   const current = stat ? readFileSync(file, 'utf8') : ''
   if (current.includes('\uFFFD') || current.includes('\0')) throw Error('Existing shell file is not UTF-8.')
   if (operation === 'add') {
-    if (current.includes('# OpenModelBridge PATH')) throw Error('Existing OpenModelBridge PATH entry.')
-    writeFileSync(shellFile, JSON.stringify({ file, created: !stat }), { flag: 'wx', mode: 0o600 })
+    if (only && existsSync(shellFile)) {
+      const saved = JSON.parse(readFileSync(shellFile, 'utf8'))
+      if (saved.only !== only || saved.file !== file) throw Error('Configuration changed. Check PATH.')
+      if (current.split(block).length === 2) return
+    } else {
+      if (current.includes('# OpenModelBridge PATH')) throw Error('Existing OpenModelBridge PATH entry.')
+      writeFileSync(shellFile, JSON.stringify({ file, created: !stat, only }), { flag: 'wx', mode: 0o600 })
+    }
+    if (current.includes('# OpenModelBridge PATH')) throw Error('Configuration changed. Check PATH.')
   } else {
     if (current.split(block).length !== 2) throw Error('Configuration changed. Check the OpenModelBridge PATH entry.')
     if (operation === 'check') return
@@ -306,6 +310,9 @@ function editPath(file: string, operation: 'add' | 'check' | 'remove', created =
 }
 
 export function originalCLI(installed?: string, client: 'claude' | 'codex' = 'claude', adding = false) {
+  if (client === 'claude' && (existsSync('/etc/claude-code') ||
+      existsSync('.claude/settings.json') || existsSync('.claude/settings.local.json')))
+    throw Error('Existing policy or project settings require review.')
   if (typeof process.execve !== 'function')
     throw Error('Unsupported platform. Node with execve is required.')
   if (accountBuild && !/^[a-zA-Z0-9_./+-]+$/.test(node))
@@ -316,8 +323,6 @@ export function originalCLI(installed?: string, client: 'claude' | 'codex' = 'cl
     return { original: installed }
   }
   // Never chain two launchers or share a listener with the earlier preview.
-  if (lstatSync(previousPreview + '/install.json', { throwIfNoEntry: false }))
-    throw Error('Existing preview detected. Uninstall it with its original package before setup.')
   if (!adding && lstatSync(bin + '/omb', { throwIfNoEntry: false }))
     throw Error('Existing omb in ~/.local/bin. Setup stopped.')
   let free = false
@@ -338,7 +343,6 @@ export function originalCLI(installed?: string, client: 'claude' | 'codex' = 'cl
     }
     if (!isAbsolute(path) || realpathSync(candidate).startsWith(dir + '/')) break
     if (free || (adding && commandDir() !== bin)) return { original: candidate }
-    if (adding) throw Error('Existing PATH does not put ~/.local/bin before ' + client + '.')
     if (!accountBuild) break
     const shell = process.env.SHELL || userInfo().shell
     const file = shell?.endsWith('/bash') ? home + '/.bashrc'
@@ -349,9 +353,19 @@ export function originalCLI(installed?: string, client: 'claude' | 'codex' = 'cl
   throw Error('Unsupported platform. Install ' + (client === 'codex' ? 'Codex' : 'Claude Code') + ' and put its executable on PATH.')
 }
 
-export function linkClient(client: 'claude' | 'codex', preflight = false) {
+export function linkClient(client: 'claude' | 'codex', preflight = false, file?: string) {
   const script = client === 'codex' ? codexEntry : entry
-  const path = commandDir() + '/' + client
+  const path = (file ? dir + '/bin' : commandDir(client)) + '/' + client
+  if (file) {
+    // A native CLI may have been installed in ~/.local/bin after setup.
+    // Shadow only that command and retain the other launcher's original path.
+    if (preflight && existsSync(file) && readFileSync(file, 'utf8').includes('# OpenModelBridge PATH'))
+      throw Error('Existing OpenModelBridge PATH entry.')
+    if (!preflight) {
+      prepareCommandDirectory(dir + '/bin')
+      editPath(file, 'add', false, client)
+    }
+  }
   const stat = lstatSync(path, { throwIfNoEntry: false })
   if (stat) {
     if (!preflight && stat.isSymbolicLink() && readlinkSync(path) === script) return
@@ -360,11 +374,14 @@ export function linkClient(client: 'claude' | 'codex', preflight = false) {
   if (!preflight) symlinkSync(script, path)
 }
 
-export function installLauncher(file?: string, client: 'claude' | 'codex' = 'claude') {
-  const target = file ? dir + '/bin' : bin
+function prepareCommandDirectory(target: string) {
   mkdirSync(target, { recursive: true, mode: 0o700 })
   if (realpathSync(target) !== target || lstatSync(target).uid !== process.getuid!() ||
       lstatSync(target).mode & 0o022) throw Error()
+}
+export function installLauncher(file?: string, client: 'claude' | 'codex' = 'claude') {
+  const target = file ? dir + '/bin' : bin
+  prepareCommandDirectory(target)
   for (const script of [entry, menu, ...(accountBuild ? [codexEntry] : [])]) {
     const js = readFileSync(script, 'utf8').replace('#!/usr/bin/env node', '#!' + node)
     writeFileSync(script, js)
@@ -384,7 +401,7 @@ export function installLauncher(file?: string, client: 'claude' | 'codex' = 'cla
 function launcherLinks() {
   const paths = [[commandDir() + '/omb', menu]]
   if (JSON.parse(readFileSync(dir + '/install.json', 'utf8')).original) paths.push([launcherPath(), entry])
-  if (existsSync(dir + '/codex.json')) paths.push([commandDir() + '/codex', codexEntry])
+  if (existsSync(dir + '/codex.json')) paths.push([commandDir('codex') + '/codex', codexEntry])
   return paths
 }
 export function checkLauncher(recovering = false) {

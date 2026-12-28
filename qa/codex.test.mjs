@@ -85,8 +85,21 @@ test('direct provider shortcuts cannot skip the confirmation', async () => {
   }
 })
 
-test('Codex setup and toggle require an independent interactive terminal', () => {
-  for (const [script, ...args] of [['cli', 'setup', 'codex'], ['omb', 'codex', 'on']]) {
+test('setup documents automatic discovery first and rejects ambiguous targets', () => {
+  const file = fileURLToPath(new URL('../dist/cli.js', import.meta.url))
+  const run = (...args) => spawnSync(process.execPath, [file, ...args], { encoding: 'utf8' })
+  const help = run('--help').stdout
+  assert.match(help, /openmodelbridge setup\n.*Claude Code.*Codex CLI/)
+  for (const name of ['claude', 'codex']) assert.ok(help.includes('openmodelbridge setup ' + name))
+  for (const args of [['other'], [''], ['claude', 'codex'], ['codex', 'extra']]) {
+    const result = run('setup', ...args)
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /setup.*claude.*codex/)
+  }
+})
+
+test('setup and toggle require an independent interactive terminal', () => {
+  for (const [script, ...args] of [['cli', 'setup'], ['cli', 'setup', 'claude'], ['cli', 'setup', 'codex'], ['omb', 'codex', 'on']]) {
     const file = fileURLToPath(new URL('../dist/' + script + '.js', import.meta.url))
     const result = spawnSync(process.execPath, [file, ...args], { encoding: 'utf8' })
     assert.equal(result.status, 1)
