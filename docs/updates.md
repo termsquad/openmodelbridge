@@ -1,15 +1,15 @@
 # Updating OpenModelBridge
 
-[OpenModelBridge is available on npm](https://www.npmjs.com/package/openmodelbridge). On December 28, 2026 both `latest` and `next` resolved to the Claude Code preview `0.1.0-experimental.9`. The [stable update validation](validation/updates/README.md) uses local packages and a simulated registry.
+[OpenModelBridge is available on npm](https://www.npmjs.com/package/openmodelbridge). The [experimental.10 release](https://github.com/termsquad/openmodelbridge/releases/tag/v0.1.0-experimental.10) supports Claude Code and Codex CLI. The [stable update validation](validation/updates/README.md) uses local packages and a simulated registry.
 
 ## Moving from experimental.9 to experimental.10
 
 The installed experimental.9 gateway accepts only stable releases. Running a newer npx entry point cannot make it accept a prerelease. Repeating setup with a different version stops before replacing the launcher. Use the supported removal and setup sequence for this preview change.
 
-1. Keep the candidate archive or verify that the exact new version is available on npm before removing anything. Finish active work, close all sessions and keep access to your provider keys.
+1. Verify the new version is available with `npm view openmodelbridge@0.1.0-experimental.10 version`. Finish active work, close all sessions and keep access to your provider keys.
 2. From a clean directory, run `npx openmodelbridge@0.1.0-experimental.9 uninstall` for the public package. For a private build, use its original archive. Review outstanding conversations and follow the prompts. Stop if removal is pending. Removal retains the dedicated Claude profile and history and forgets provider connections.
-3. Follow the [local archive instructions](../README.md#install-the-preview) for experimental.10, then run `npx openmodelbridge setup`. After publication you can target that preview directly with `npx openmodelbridge@0.1.0-experimental.10 setup`. Review the detected assistants and press Enter to accept both or use Space to change the selection.
-4. Open a new terminal. Reconnect external providers once through `omb`. Use `codex login` for the new dedicated Codex profile.
+3. Check the [requirements](guide.md#requirements) and run `npx openmodelbridge@0.1.0-experimental.10 setup`. Review the detected assistants and press Enter to accept both or use Space to change the selection. Reconnect a provider at the hidden prompt or skip it.
+4. Open a new terminal. Run `omb` for any remaining connections. If you selected Codex, run `codex login` for the dedicated profile.
 
 Run `npm view openmodelbridge dist-tags --json --registry=https://registry.npmjs.org` to check the current tags. A prerelease published under `next` can leave `latest` pointing to an older version.
 
@@ -20,7 +20,7 @@ Run `npm view openmodelbridge dist-tags --json --registry=https://registry.npmjs
 3. Run `omb update` in a separate terminal. Review the installed and proposed versions. Only `y` confirms. Press Enter to decline. The installer never runs unattended.
 4. If the command is unavailable on PATH, use `npx openmodelbridge@latest update` from a clean directory with the official npm registry. This invokes the same update protocol. It needs a functioning local gateway, its control identity and the existing installation. It cannot repair arbitrary file corruption.
 
-Both commands check stable `latest` immediately. An equal or newer installed version keeps its files. The updater does not offer `next` builds or automatic downgrades. Check the original Claude Code version and the [preview requirements](../README.md#install-the-preview) if activation is blocked.
+Both commands check `latest` immediately and accept stable versions only. An equal or newer installed version keeps its files. The updater does not offer `next` builds or automatic downgrades. Check the original CLI versions and the [preview requirements](guide.md#requirements) if activation is blocked.
 
 The update protocol requires a bundled plugin and the detected Claude Code version. Setup, update and uninstall refuse incompatible installation formats. Use the original package to remove an incompatible installation. Never delete an unresolved profile to force an upgrade.
 
@@ -64,10 +64,10 @@ SemVer comparison uses Go's x/mod library. The status command reads the local fi
 
 The [release workflow](../.github/workflows/release.yml) only responds to a published GitHub Release in `termsquad/openmodelbridge`. Its first job requires the repository variable `OPENMODELBRIDGE_PUBLISH` to equal `true`. CI and the private archive command retain the publication guard.
 
-Before publishing experimental.10, verify the release settings on both services.
+Before each release, verify the settings on both services.
 
-1. Confirm that `0.1.0-experimental.10` is unused and verify the reviewed release commit on the supported Linux account.
+1. Confirm that the proposed version is unused on npm and verify the reviewed release commit on the supported Linux account.
 2. Protect release tags and create a GitHub environment named `npm` with required reviewers and tag restrictions. Configure [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) for GitHub Actions, organization `termsquad`, repository `openmodelbridge`, workflow filename `release.yml`, environment `npm`, and direct publish permission. Do not configure a permanent token.
 3. Review the package version and matching lockfile. Use canonical SemVer without build metadata. A stable tag such as `v0.2.0` must be a normal release. A prerelease tag such as `v0.3.0-rc.1` must be marked as a prerelease. The workflow selects `latest` and `next` respectively. Tag or flag mismatches stop the build.
-4. After approval, verify the variable and publish a [GitHub prerelease](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release) tagged `v0.1.0-experimental.10`. The workflow runs CI, builds the Linux x64 archive and installs it. Only the staging manifest drops the private flag. The protected job verifies the checksum and publishes to `next` with provenance on a GitHub-hosted runner using Node 24 and npm 11.5.1 or later. Only this job receives `id-token: write`.
+4. After approval, verify the variable and publish the matching [GitHub Release](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release). The workflow runs CI, builds the Linux x64 archive and installs it. Only the staging manifest drops the private flag. The protected job verifies the checksum and publishes to the selected channel with provenance on a GitHub-hosted runner using Node 24 and npm 11.5.1 or later. Only this job receives `id-token: write`.
 5. Verify the registry integrity, provenance and both tags. Check both setup entry points from a clean Linux account before announcing the release.
