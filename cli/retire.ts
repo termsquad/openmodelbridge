@@ -6,7 +6,7 @@ import { dir, launcherPath, checkLauncher, lockFile } from './platform.js'
 import { control, ensure, json } from './runtime.js'
 import { installation } from './compatibility.js'
 import { claudeMode } from './launcher.js'
-import { ask, finish, finishDirectory, finalRemoval } from './install.js'
+import { ask, finish, finishDirectory, finalRemoval, recoverAddition } from './install.js'
 
 export async function retire() {
   const end = lockFile('retire')
@@ -20,6 +20,7 @@ export async function retire() {
       return finishDirectory()
     }
     release = lockFile('sessions')
+    recoverAddition()
     if (existsSync(removing)) {
       console.log('Resuming removal.')
       await finish()

@@ -19,9 +19,51 @@ keyring = (original.parent / 'keyring_fixture.py').is_file()
 if keyring:
     import keyring_fixture as vault
     vault.start()
+
+
+def interrupt_addition(client):
+    # Interrupt the setup process immediately after a real atomic write.
+    hook = original.parent / 'interrupt.mjs'
+    hook.write_text("""
+import fs from 'node:fs'
+import {syncBuiltinESMExports} from 'node:module'
+const rename = fs.renameSync
+fs.renameSync = (src, dst) => {
+  rename(src, dst)
+  if (dst === process.env.INTERRUPT_AFTER) process.kill(process.pid, 'SIGKILL')
+}
+syncBuiltinESMExports()
+""")
+    target = app / 'codex.json' if client == 'codex' else profile / 'settings.json'
+    args = ['env', 'INTERRUPT_AFTER=' + str(target), 'node', '--import', str(hook),
+            str(app / 'dist/cli.js'), 'setup'] + (['codex'] if client == 'codex' else [])
+    pid, fd = terminal.start(*args)
+    try:
+        terminal.read(fd, 10)
+        assert os.waitpid(pid, os.WNOHANG) == (pid, 9)
+    finally:
+        os.close(fd)
+    assert target.is_file()
+    assert (app / 'adding.json').is_file()
+    if client == 'codex':
+        # A foreign file at the pending link must survive both recovery paths.
+        conflict = app / 'bin/codex'
+        conflict.write_text('keep')
+        assert 'Launcher path is in use' in dialog([*npx, 'setup', 'codex'], 'Launcher path is in use', '')
+        assert conflict.read_text() == 'keep' and (app / 'adding.json').exists()
+        conflict.unlink()
+        assert 'Continue removal' in dialog([*npx, 'uninstall'], 'Continue removal', 'cancel')
+        assert conflict.is_symlink() and not (app / 'adding.json').exists()
+    assert 'Ready.' in dialog([*npx, 'setup'] + (['codex'] if client == 'codex' else []),
+                              'Provider number or name', '')
+    assert not (app / 'adding.json').exists()
+    print('PASS recovered interrupted registration of ' + client)
+
+
 for standalone in ((True,) if loopback else (True, False)):
     if not standalone:
         assert 'Ready.' in dialog([*npx, 'setup'], 'Provider number or name', '')
+        interrupt_addition('codex')
     command = codex if standalone else app / 'bin/codex'
     menu = command.parent / 'omb'
     for _ in range(2):
@@ -63,7 +105,7 @@ for standalone in ((True,) if loopback else (True, False)):
             mock.connect(b'fixture-3', b'rp')
             mock.connect(b'fixture-4', b'fw')
             if keyring:
-                assert 'Ready.' in dialog([*npx, 'setup'], 'Provider number or name', '')
+                interrupt_addition('claude')
                 vault.exercise(dialog, menu)
                 mock.connect(b'fixture-4', b'fw')
                 mock.isolation = (f'test ! -S /run/user/{os.getuid()}/bus && '

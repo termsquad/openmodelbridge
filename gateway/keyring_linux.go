@@ -115,14 +115,11 @@ func keyring(op string, i int, key string) (string, bool) {
 			return "", ok && remaining == ""
 		}
 		_, ok := run(secretTool, key, append([]string{"store", "--label=OpenModelBridge " + codes[i]}, attrs...)...)
-		if !ok && ctx.Err() == nil {
+		if !ok {
 			return "", false
 		}
 		saved, found := search()
-		if !ok || !found || !strings.HasPrefix(saved, alias[0]+"/") {
-			return "uncertain", false
-		}
-		return "", true
+		return "", found && strings.HasPrefix(saved, alias[0]+"/")
 	}
 	return "", false
 }

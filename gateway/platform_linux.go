@@ -41,6 +41,10 @@ func exclusive(dir string) (*os.File, error) {
 		f.Close()
 		return nil, err
 	}
+	if _, err = os.Lstat(filepath.Join(dir, "adding.json")); !os.IsNotExist(err) {
+		f.Close()
+		return nil, unix.EBUSY
+	}
 	return f, nil
 }
 

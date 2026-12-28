@@ -128,18 +128,11 @@ func (s *gateway) storeCredential(i int, key string) bool {
 		*p = old
 		return false
 	}
-	if result, ok := s.vault("store", i, key); !ok {
-		if result == "uncertain" {
-			s.keys[i] = ""
-		} else {
-			*p = old
-			if !s.save() {
-				s.Frozen = true
-			}
-		}
-		return false
-	}
-	return true
+	// Once the helper starts, even a nonzero exit can follow a committed
+	// write. Keep the disabled reference until success or explicit removal.
+	s.keys[i] = ""
+	_, ok = s.vault("store", i, key)
+	return ok
 }
 
 func (s *gateway) credential(i int) string {

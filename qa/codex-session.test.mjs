@@ -105,14 +105,14 @@ test('long histories transfer in complete turns and cannot retry a partial injec
   assert.equal(attempts, 2)
 })
 
-async function fixture() {
+async function fixture(models = [model]) {
   const sent = [], transfers = [], ops = []
   let time = 0
   const session = new PairedSession(
     (dest, msg) => sent.push({ dest, msg }),
     async (...args) => { transfers.push(args) },
     async op => { ops.push(op) },
-    [{ id: model, model, hidden: false }],
+    models.map(model => ({ id: model, model, hidden: false })),
     { thread: { id: 'secondary', ephemeral: false }, model, modelProvider: 'omb' }, () => time)
   const receive = session.receive.bind(session)
   await receive('client', { id: 1, method: 'thread/start', params: {} })
@@ -136,6 +136,25 @@ async function fixture() {
     params: { threadId: 'primary', input: text('message'), metadata: 'private' } })
   return { sent, ops, transfers, session, receive, turn, select, expire() { time = 30000 } }
 }
+
+test('an interrupted external turn cannot cross providers on the same thread', async () => {
+  const other = 'omb/cc/other'
+  const f = await fixture([model, other])
+  await f.receive('client', { id: await f.select(), result: accepted })
+  await f.turn()
+  await f.receive('external', { id: 4, result: { turn: { id: 'interrupted' } } })
+  await f.receive('external', { method: 'turn/completed', params: {
+    threadId: 'secondary', turn: { id: 'interrupted', status: 'interrupted' },
+  } })
+  await f.receive('client', { id: 5, method: 'model/list' })
+  await f.receive('native', { id: 5, result: { data: [{ id: 'gpt', model: 'gpt', hidden: false, isDefault: true }] } })
+  await f.receive('client', { id: 6, method: 'thread/settings/update', params: {
+    threadId: 'primary', model: other, collaborationMode: { settings: { model: other } },
+  } })
+  assert.equal(f.sent.at(-1).dest, 'client')
+  assert.match(f.sent.at(-1).msg.error.message, /incomplete turn/)
+  assert.deepEqual(f.ops, ['codex-start'])
+})
 
 test('declining or expiring a selection blocks inference and retains native history', async () => {
   for (const expired of [false, true]) {

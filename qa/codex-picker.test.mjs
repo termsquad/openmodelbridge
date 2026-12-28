@@ -56,12 +56,29 @@ test('switching models at one external provider completes in the picker without 
   assert.equal(picker.externalThread, threadId)
 })
 
+test('external-only picker refuses transfer after an interrupted turn', async () => {
+  const first = 'omb/cc/first'
+  const calls = []
+  const picker = new CodexPicker(async op => calls.push(op), undefined, first)
+  await picker.receive('client', { id: 1, method: 'thread/start', params: { ephemeral: false } })
+  await picker.receive('server', { id: 1, result: { thread: { id: threadId, ephemeral: false }, modelProvider: 'omb', model: first } })
+  for (const status of ['interrupted', 'completed']) {
+    await picker.receive('client', turn(first))
+    await picker.receive('server', { method: 'turn/started', params: { threadId, turn: { id: status } } })
+    await picker.receive('server', { method: 'turn/completed', params: { threadId, turn: { id: status, status } } })
+  }
+  await picker.receive('client', { id: 2, method: 'model/list' })
+  await picker.receive('server', { id: 2, result: { data: [{ model: next }] } })
+  assert.match((await picker.receive('client', update)).error.message, /incomplete turn/)
+  assert.deepEqual(calls, ['codex-start'])
+})
+
 test('only an active external turn exposes its exact thread to the private transport', async () => {
   const { picker, client, server } = await fixture()
   await client(turn(gpt))
   assert.equal(picker.externalThread, undefined)
   await server({ method: 'turn/started', params: { threadId, turn: { id: 'one' } } })
-  await server({ method: 'turn/completed', params: { threadId, turn: { id: 'one' } } })
+  await server({ method: 'turn/completed', params: { threadId, turn: { id: 'one', status: 'completed' } } })
   await client({ id: 8, method: 'model/list' })
   await server({ id: 8, result: { data: [{ model: next }] } })
   await client(update)

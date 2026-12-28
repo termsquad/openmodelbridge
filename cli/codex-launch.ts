@@ -16,7 +16,7 @@ async function run() {
   guard()
   if (!accountBuild || process.env.CODEX_HOME || process.env.CODEX_THREAD_ID || process.env.CLAUDECODE) throw Error()
   const release = lockFile('sessions', true)
-  let releaseThread: (() => void) | undefined
+  let releaseThread: ReturnType<typeof lockFile> | undefined
   try {
     checkPairShell()
     checkLauncher()
@@ -44,12 +44,14 @@ async function run() {
     const safeDir = base + '/terminal'
     if (!info && (!process.stdin.isTTY || !process.stdout.isTTY || !process.stderr.isTTY)) throw Error()
     if (info || login) {
-      return spawnSync(binary, args, { stdio: 'inherit', cwd: native, env: { ...env, CODEX_HOME: native } }).status
+      return spawnSync(binary, args, { stdio: ['inherit', 'inherit', 'inherit', release.fd],
+        cwd: native, env: { ...env, CODEX_HOME: native } }).status
     }
     workspace(binary)
     if (!enabled) {
       const command = nativeCommand(binary, native, args, false)
-      return spawnSync(command[0], command.slice(1), { stdio: 'inherit', env: { ...env, CODEX_HOME: native } }).status
+      return spawnSync(command[0], command.slice(1), { stdio: ['inherit', 'inherit', 'inherit', release.fd],
+        env: { ...env, CODEX_HOME: native } }).status
     }
     let resume: string[] = []
     if (args.length) {
@@ -72,8 +74,10 @@ async function run() {
     }
     protectedCodexDirectory(safeDir)
     const profile = mkdtempSync(safeDir + '/session-')
-    const result = spawnSync('/usr/bin/python3', ['-I', dir + '/dist/codex-guest.py', binary, node, ...resume], {
-      stdio: 'inherit', env: { ...env, CODEX_HOME: profile },
+    // Inherit the same open file descriptions, without a gap for reacquisition.
+    const locks = releaseThread ? [release.fd, releaseThread.fd] : [release.fd]
+    const result = spawnSync('/usr/bin/python3', ['-I', dir + '/dist/codex-guest.py', '--locked', binary, node, ...resume], {
+      stdio: ['inherit', 'inherit', 'inherit', ...locks], env: { ...env, CODEX_HOME: profile },
     })
     return result.status
   } finally {

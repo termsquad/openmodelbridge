@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { CodexCheckpoint } from './codex-resume.js'
 import { fitsTurn, injectTurns, itemBytes, localToolDefinitions, maxHistory, maxItems, toolItem } from './codex-history.js'
-import { confirmation, destination, nativeModels } from './codex-picker.js'
+import { confirmation, destination, nativeModels, sameExternalProvider } from './codex-picker.js'
 import type { Settings } from './config.js'
 
 type Side = 'native' | 'external'
@@ -212,12 +212,15 @@ export class PairedSession {
     this.declined = false
   }
 
+  private crossesProvider(side: Side, model: string) {
+    return this.side !== side || (side === 'external' && !sameExternalProvider(this.current, model))
+  }
+
   private async confirm(p: Pending) {
     if (!p.effective || !p.ack || p.form) return
     const from = destination(this.current, this.native)
     const to = destination(p.model, this.native)
-    if (this.side === p.side && (p.side === 'native' || this.current.split('/')[1] === p.model.split('/')[1]))
-      return this.commit(p)
+    if (!this.crossesProvider(p.side, p.model)) return this.commit(p)
     p.form = 'omb-transfer-' + randomUUID()
     this.send('client', confirmation(p.form, this.ids.native, from, to, false))
   }
@@ -287,7 +290,7 @@ export class PairedSession {
         check(this.catalog.has(model) && a.model === model && nested === model && this.now() < this.until)
         dest = this.native.has(model) ? 'native' : 'external'
         destination(model, this.native)
-        if (dest !== this.side && !this.history.ready)
+        if (this.crossesProvider(dest, model) && !this.history.ready)
           return this.reject(id, 'An unsupported tool, attachment, incomplete turn or history limit prevents transfer. Start a new Codex conversation to change providers.')
         this.catalog.clear()
         const prepared = dest === 'external' && this.admitted && this.externalModel !== model

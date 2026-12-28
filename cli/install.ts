@@ -3,6 +3,8 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
+  readFileSync,
   readdirSync,
   renameSync,
   rmSync,
@@ -10,6 +12,8 @@ import {
 } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { isAbsolute } from 'node:path'
+import { isDeepStrictEqual as same } from 'node:util'
 import { preparePlugin } from './plugin.js'
 import { checkVersion, installation, protocol } from './compatibility.js'
 import { accountBuild } from './target.js'
@@ -17,7 +21,7 @@ import { codexBinary } from './codex-linux.js'
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
 import { createHash } from 'node:crypto'
-import { line, syncPicker, removing } from './preferences.js'
+import { line, syncPicker, removing, statusCommand } from './preferences.js'
 import {
   names,
   providerSlot,
@@ -52,6 +56,11 @@ import {
   stopGateway,
 } from './platform.js'
 const meta = dir + '/install.json'
+const adding = dir + '/adding.json'
+const registration = dir + '/codex.json'
+const stagedHook = dir + '/adding-register.js'
+const hook = '/plugin/hooks/register.js'
+const digest = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex')
 export const finalRemoval = profileDir + '/.openmodelbridge-removing.json'
 const root = fileURLToPath(new URL('../', import.meta.url))
 export async function ask(prompt: string) {
@@ -84,13 +93,46 @@ export async function setup(codex = false) {
   }
 }
 
+// The caller holds retire and exclusive sessions locks. Only replay owned
+// writes, including the case where the last rename already succeeded.
+export function recoverAddition() {
+  if (!existsSync(adding)) return
+  const { client, original, before, bound, own } = json(adding)
+  const m = json(meta)
+  const conflict = Error('Configuration changed. Check the pending installation.')
+  if (!isAbsolute(original)) throw conflict
+  if (client === 'codex') {
+    if (!m.original) throw conflict
+    if (existsSync(registration)) {
+      if (!same(json(registration), { binary: original })) throw conflict
+    } else write(registration, { binary: original })
+  } else if (client === 'claude') {
+    const current = existsSync(settings) ? json(settings) : {}
+    if (!existsSync(registration) || (m.original && m.original !== original) ||
+        (!same(current, {}) && !same(current, own))) throw conflict
+    const active = dir + '/dist' + hook
+    if (existsSync(stagedHook)) {
+      if (digest(active) !== before || digest(stagedHook) !== bound) throw conflict
+      renameSync(stagedHook, active)
+    } else if (digest(active) !== bound) throw conflict
+    if (!same(current, own)) write(settings, own)
+    write(meta, { ...m, original, installed: own, statusConsent: true, line: true })
+  } else throw conflict
+  linkClient(client)
+  checkLauncher(true)
+  rmSync(adding)
+}
+
 async function configure(codex: boolean) {
   const firstInstall = !existsSync(meta)
   const version = json(root + 'package.json').version
   if (!firstInstall && installation().version !== version)
-    throw Error('Existing installation differs. Use omb update to check for updates.')
+    throw Error('Existing installation differs. Use omb update for stable releases. For another preview, uninstall with the installed version first.')
+  if (!firstInstall && existsSync(adding)) {
+    const release = lockFile('sessions')
+    try { recoverAddition() } finally { release() }
+  }
   const client = codex ? 'codex' : 'claude'
-  const registration = dir + '/codex.json'
   const installed = firstInstall ? undefined : codex
     ? existsSync(registration) && json(registration).binary
     : json(meta).original
@@ -98,29 +140,30 @@ async function configure(codex: boolean) {
   const binary = codex ? codexBinary(original) : undefined
   if (!codex) checkVersion(original)
   if (!firstInstall && !installed) {
-    checkLauncher()
-    if (!existsSync(dir + '/dist/codex-launch.js')) throw Error('Existing installation needs an update.')
     const release = lockFile('sessions')
     try {
+      checkLauncher()
+      if (installation().version !== version || !existsSync(dir + '/dist/codex-launch.js'))
+        throw Error('Existing installation differs. Retry with the installed version.')
+      linkClient(client, true)
       if (codex) {
-        write(registration, { binary })
-        try { linkClient('codex') } catch (error) { rmSync(registration); throw error }
+        write(adding, { client, original: binary })
       } else {
         const before = existsSync(settings) ? json(settings) : {}
-        if (Object.keys(before).length) throw Error('Existing Claude settings require review.')
-        const m = json(meta)
-        const own = profile(before)
-        preparePlugin(dir + '/dist', original)
-        linkClient('claude')
+        if (!same(before, {})) throw Error('Existing Claude settings require review.')
+        const own = { ...profile(before), statusLine: statusCommand }
+        // Validate and bind a copy. A failed validation must leave the
+        // fingerprinted plugin in the installed runtime untouched.
+        const stage = mkdtempSync(dir + '/.adding-')
         try {
-          write(settings, own)
-          write(meta, { ...m, original, installed: own, statusConsent: true })
-        } catch (error) {
-          rmSync(launcherPath())
-          if (existsSync(settings)) write(settings, before)
-          throw error
-        }
+          cpSync(dir + '/dist/plugin', stage + '/plugin', { recursive: true })
+          cpSync(dir + '/dist/package.json', stage + '/package.json')
+          preparePlugin(stage, original)
+          renameSync(stage + hook, stagedHook)
+          write(adding, { client, original, own, before: digest(dir + '/dist' + hook), bound: digest(stagedHook) })
+        } finally { rmSync(stage, { recursive: true, force: true }) }
       }
+      recoverAddition()
     } finally { release() }
   }
   if (firstInstall) {
@@ -218,7 +261,6 @@ async function configure(codex: boolean) {
     console.log('With external models connected, use !omb providers and !omb status inside Codex.')
     return
   }
-  if (!firstInstall && !installed) await line(true)
   if (
     !firstInstall &&
     !m.statusConsent &&
@@ -278,7 +320,9 @@ export async function providerMenu(state: Snapshot) {
     const result = spawnSync(dir + '/dist/gateway', [dir, Keyring ? '--store' : '--connect', String(Slot)],
       { stdio: 'inherit' })
     if (result.status === 2) return
-    if (result.status !== 0) throw Error('Request refused by the gateway.')
+    if (result.status !== 0) throw Error(Keyring
+      ? 'Request refused. Key storage is unconfirmed. Retry with omb or disconnect the provider to clear its key.'
+      : 'Request refused by the gateway.')
     const connected = await control('status')
     if (!codexGuest) await syncPicker()
     const count = connected.Providers[Slot].Models?.length ?? 0

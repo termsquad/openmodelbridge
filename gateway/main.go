@@ -357,7 +357,6 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 					reject(w, 503)
 					return
 				}
-				s.keys[i] = ""
 			} else {
 				s.keys[i] = a.Key
 			}

@@ -49,6 +49,10 @@ export function nativeModels(result: unknown) {
   return { models, defaultModel }
 }
 
+export function sameExternalProvider(from: string, to: string) {
+  return from.startsWith('omb/') && to.startsWith('omb/' + from.split('/')[1] + '/')
+}
+
 export function destination(id: string, native: ReadonlySet<string>) {
   if (native.has(id)) return 'OpenAI (' + id + ')'
   const match = /^omb\/(ci|cc|rp|fw)\/([a-zA-Z0-9._:/-]{1,140})$/.exec(id)
@@ -95,6 +99,7 @@ export class CodexPicker {
   private current = ''
   private declined = false
   private activeTurn?: string
+  private incomplete = false
   private catalogDeadline = 0
   private catalog = new Set<string>()
   private pending?: Pending
@@ -178,8 +183,10 @@ export class CodexPicker {
         } }
       }
       if (p && !p.consent) check(this.now() < p.deadline)
-      if (side === 'client') await this.client(m)
-      else await this.server(m)
+      if (side === 'client') {
+        const refused = await this.client(m)
+        if (refused) return refused
+      } else await this.server(m)
       if (p?.effective && p.saved && p.waiting === undefined && !p.consent) {
         check(this.now() < p.deadline)
         if (this.provider !== 'omb' && this.native.has(p.model)) {
@@ -188,7 +195,7 @@ export class CodexPicker {
           this.pending = undefined
           return
         }
-        if (this.current.startsWith('omb/') && p.model.startsWith('omb/' + this.current.split('/')[1] + '/')) {
+        if (sameExternalProvider(this.current, p.model)) {
           await this.change('codex-selection', p.model)
           this.current = p.model
           this.declined = false
@@ -252,6 +259,12 @@ export class CodexPicker {
         check(typeof p.model === 'string' && nested === p.model && this.catalog.has(p.model))
         check(this.forks || this.native.has(this.initialModel) || !this.native.has(p.model))
         destination(p.model, this.native)
+        if (this.incomplete && !(this.native.has(this.current) && this.native.has(p.model)) &&
+            !sameExternalProvider(this.current, p.model)) {
+          return { id: requestId(id), error: {
+            code: -32600, message: 'An incomplete turn prevents transfer. Start a new Codex conversation to change providers.',
+          } }
+        }
         this.catalog.clear()
         const request = requestId(id)
         this.pending = {
@@ -285,6 +298,7 @@ export class CodexPicker {
         this.activeTurn = turn
       } else {
         check(this.activeTurn === turn)
+        this.incomplete ||= fields(p.turn).status !== 'completed'
         this.activeTurn = undefined
       }
       return

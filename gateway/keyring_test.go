@@ -30,7 +30,8 @@ func TestSharedKeyring(t *testing.T) {
 			}
 			stored = value
 			if interrupted {
-				return "uncertain", false
+				// A helper may exit unsuccessfully after committing the secret.
+				return "", false
 			}
 		case "available":
 			return "", stored != ""
@@ -113,8 +114,14 @@ func TestSharedKeyring(t *testing.T) {
 	if !g.Providers[cheaper].Keyring || !g.Providers[cheaper].Disabled || g.credential(cheaper) != "" {
 		t.Fatal("interrupted store must remain removable and unavailable")
 	}
+	do(action{Op: "disconnect", Slot: cheaper}, 200)
+	restart()
+	if stored != "" || g.Providers[cheaper].Keyring {
+		t.Fatal("disconnect lost ownership of an unconfirmed key")
+	}
+	do(connect, 503)
+	restart()
 	interrupted = false
-	do(connect, 200)
 	g.Frozen, locked = true, true
 	do(action{Op: "purge"}, 503)
 	locked = false

@@ -289,9 +289,10 @@ def paired_terminal(native, during_session=None):
                 pid, fd = terminal.start('omb', 'codex', 'on')
                 wait_for(fd, 'Reopencodex')
                 assert os.waitpid(pid, 0)[1] == 0
+                pid = None
                 os.close(fd)
-                pid, fd = terminal.start('codex', 'resume', '--last')
-                wait_for(fd, 'Codex')
+                fd = None
+                pid, fd = orphaned_resume()
                 assert mixed_calls == ['native', 'external', 'native']
                 terminal.read(fd, .6)
                 submit(fd, 'RESUMED_MARKER')
@@ -361,8 +362,43 @@ def paired_terminal(native, during_session=None):
         finally:
             if pid:
                 terminal.stop(pid, fd)
-            else:
+            elif fd is not None:
                 os.close(fd)
+
+
+def orphaned_resume():
+    # Keep the controlling terminal alive when only the Node launcher dies.
+    # The subreaper waits for its orphaned session before closing the PTY.
+    supervisor = """
+import ctypes, os, subprocess
+assert ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0
+child = subprocess.Popen(['codex', 'resume', '--last'])
+assert child.wait() == -9
+while True:
+    try: os.wait()
+    except ChildProcessError: break
+"""
+    pid, fd = terminal.start('python3', '-c', supervisor)
+    try:
+        wait_for(fd, 'Codex')
+        time.sleep(.6)
+        child, = Path(f'/proc/{pid}/task/{pid}/children').read_text().split()
+        assert Path(f'/proc/{child}/exe').resolve().name == 'node'
+        os.kill(int(child), 9)
+        time.sleep(.3)
+        import fcntl
+        app = Path.home() / '.local/share/openmodelbridge'
+        saved = json.loads(next(app.glob('codex-last-*.json')).read_text())
+        for name in ['sessions', 'codex-' + saved['id']]:
+            with (app / (name + '.lock')).open() as lock:
+                try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError: continue
+                raise AssertionError('launcher death released ' + name.split('-')[0])
+        print('PASS orphaned Codex terminal retained maintenance and resume locks')
+        return pid, fd
+    except BaseException:
+        terminal.stop(pid, fd)
+        raise
 
 
 def wait_for(fd, *tokens):

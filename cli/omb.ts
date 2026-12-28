@@ -38,8 +38,10 @@ async function main() {
     if (command !== 'update') release = lockFile('sessions', true)
     if (existsSync(removing)) throw Error()
     checkPairShell()
-    if (!codexGuest) selectProfile()
-    else if (command && !providers && !line && !(toggle && command === 'codex')) throw Error()
+    if (!codexGuest) {
+      selectProfile()
+      if (command !== 'update') checkLauncher()
+    } else if (command && !providers && !line && !(toggle && command === 'codex')) throw Error()
     if (providers) {
       if (!codexGuest) installation()
       const state = await ensure()
@@ -61,7 +63,6 @@ async function main() {
     } else if (toggle || line) {
       if (!codexGuest) {
         installation()
-        checkLauncher()
         if (command === 'codex' && (!accountBuild || !existsSync(dir + '/codex.json'))) {
           console.error('Use npx openmodelbridge setup codex first.')
           process.exitCode = 1

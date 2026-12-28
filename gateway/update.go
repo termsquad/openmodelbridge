@@ -372,15 +372,17 @@ func (s *gateway) applyUpdate(ctx context.Context, version, claude string) strin
 		const { original } = JSON.parse(readFileSync('install.json'))
 		if (original) preparePlugin(resolve('candidate'), original)
 		process.stdout.write(supported)`
-	pin, err := exec.CommandContext(ctx, node, "--input-type=module", "--eval", probe).Output()
-	if err != nil || string(pin) != readInstall("candidate").Claude {
-		return "invalid"
-	}
+	// Keep the set of registered clients fixed from plugin binding through
+	// activation. A concurrent Claude addition changes the required hooks.
 	lock, err = exclusive(u.dir)
 	if err != nil {
 		return "busy"
 	}
 	defer lock.Close()
+	pin, err := exec.CommandContext(ctx, node, "--input-type=module", "--eval", probe).Output()
+	if err != nil || string(pin) != readInstall("candidate").Claude {
+		return "invalid"
+	}
 	s.mu.Lock()
 	if s.active != 0 || s.Frozen {
 		s.mu.Unlock()

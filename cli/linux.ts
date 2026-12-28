@@ -349,9 +349,15 @@ export function originalCLI(installed?: string, client: 'claude' | 'codex' = 'cl
   throw Error('Unsupported platform. Install ' + (client === 'codex' ? 'Codex' : 'Claude Code') + ' and put its executable on PATH.')
 }
 
-export function linkClient(client: 'claude' | 'codex') {
+export function linkClient(client: 'claude' | 'codex', preflight = false) {
   const script = client === 'codex' ? codexEntry : entry
-  symlinkSync(script, commandDir() + '/' + client)
+  const path = commandDir() + '/' + client
+  const stat = lstatSync(path, { throwIfNoEntry: false })
+  if (stat) {
+    if (!preflight && stat.isSymbolicLink() && readlinkSync(path) === script) return
+    throw Error('Configuration changed. Launcher path is in use.')
+  }
+  if (!preflight) symlinkSync(script, path)
 }
 
 export function installLauncher(file?: string, client: 'claude' | 'codex' = 'claude') {
@@ -381,7 +387,9 @@ function launcherLinks() {
   if (existsSync(dir + '/codex.json')) paths.push([commandDir() + '/codex', codexEntry])
   return paths
 }
-export function checkLauncher() {
+export function checkLauncher(recovering = false) {
+  if (!recovering && existsSync(dir + '/adding.json'))
+    throw Error('Configuration changed. Run setup again to complete the installation.')
   if (launcherLinks().some(([path, target]) => readlinkSync(path) !== target))
     throw Error('Configuration changed. Launcher replacement detected.')
   if (existsSync(shellFile)) editPath(JSON.parse(readFileSync(shellFile, 'utf8')).file, 'check')
@@ -439,5 +447,5 @@ export function lockFile(name: 'preferences' | 'sessions' | 'retire' | `codex-${
     throw Error(name === 'sessions' ? 'Close all Claude sessions and Codex terminals, then retry.'
       : 'Configuration changed. Another operation is in progress.')
   }
-  return () => closeSync(fd)
+  return Object.assign(() => closeSync(fd), { fd })
 }
