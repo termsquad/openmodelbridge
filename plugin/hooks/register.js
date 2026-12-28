@@ -33,19 +33,15 @@ async function manage($, providers, run) {
       if (choices.length < 4) choices.push('Cancel')
       const answer = await $.ui.ask(providerLabel(selected) + '\nNever enter keys here.', choices)
       action = options.find(([label]) => label === answer)?.[1]
-      if (action === 'disconnect') {
-        const confirm = await $.ui.ask('Disconnect ' + selected.name + ' and remove its models?', [
-          'Cancel',
-          'Forget key',
-        ])
-        if (confirm !== 'Forget key') action = undefined
-      }
     }
   } catch {
     // Dismissed or noninteractive. Never execute free-form input.
     action = undefined
   }
-  if (action) return run(action + ' ' + selected.code)
+  if (action) {
+    const result = await run(action + ' ' + selected.code)
+    if (result !== null) return result
+  }
   const lines = [native]
   for (const p of providers) {
     lines.push(providerLabel(p))
@@ -79,13 +75,24 @@ export function register(on) {
       try {
         const run = async (option) => {
           if (!valid.test(option)) throw Error()
+          if (/^(disable|disconnect) /.test(option)) {
+            const forget = option.startsWith('disconnect ')
+            const choice = forget ? 'Forget key' : 'Disable'
+            const effect = forget ? 'forget the key' : 'keep the key'
+            const question = option + ' and ' + effect + '? This affects all enabled integrations.'
+            try {
+              if ((await $.ui.ask(question, ['Cancel', choice])) !== choice) return null
+            } catch {
+              return null
+            }
+          }
           const result = await $.process.run(['__NODE__', '__CLI__', command, option])
           if (result.exitCode !== 0) throw Error()
           return result.stdout.trim()
         }
         let text = await run(args)
         if (command === 'providers' && !args) text = await manage($, JSON.parse(text), run)
-        return { text, isTextDisplayOnly: true }
+        return { text: text ?? 'Cancelled.', isTextDisplayOnly: true }
       } catch {}
       return {
         text: 'OpenModelBridge unavailable. Run setup in a separate terminal.',

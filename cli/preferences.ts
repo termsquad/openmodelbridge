@@ -35,6 +35,7 @@ export async function preferences<T>(work: () => T | Promise<T>): Promise<T> {
   const release = lockFile('preferences')
   try {
     if (existsSync(removing)) throw Error('Removal pending. Run uninstall to finish.')
+    if (existsSync(dir + '/adding.json')) throw Error('Configuration changed. Run setup again.')
     if (existsSync(journal)) apply(json(journal), true)
     return await work()
   } finally {
@@ -48,16 +49,20 @@ export function syncPicker() {
     // from another session must never reintroduce a disconnected provider.
     const data = await control('status')
     if (data.Frozen) return
-    const previous = json(meta).before.modelPicker ?? {}
+    const installed = json(meta)
+    if (!installed.original) return
+    const previous = installed.before.modelPicker ?? {}
     const options = [...(previous.options ?? []), ...rows(data)]
     apply({ key: 'modelPicker', value: { ...previous, options } }, false)
   })
 }
 
+export const statusCommand = { type: 'command', command: node + ' ' + cli + ' render' }
+
 export function line(enabled?: boolean, consent = false) {
   return preferences(() => {
     if (enabled !== undefined) {
-      const value = enabled ? { type: 'command', command: node + ' ' + cli + ' render' }
+      const value = enabled ? statusCommand
         : json(meta).before.statusLine
       apply({ key: 'statusLine', value, line: enabled, consent }, false)
     }

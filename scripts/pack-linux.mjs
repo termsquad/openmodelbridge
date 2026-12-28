@@ -12,6 +12,13 @@ const dist = join(stage, 'dist')
 try {
   execFileSync('node_modules/.bin/tsc', ['--outDir', dist], { stdio: 'inherit' })
   writeFileSync(join(dist, 'target.js'), 'export const accountBuild = true\n')
+  // Keep the terminal transport independent of the npx cache.
+  for (const file of ['codex-guest.mjs', 'codex-guest.py'])
+    copyFileSync(join('scripts', file), join(dist, file))
+  const ws = 'node_modules/ws'
+  mkdirSync(join(dist, 'ws/lib'), { recursive: true })
+  for (const file of ['LICENSE', 'package.json', 'index.js', ...readdirSync(ws + '/lib').map(f => 'lib/' + f)])
+    copyFileSync(join(ws, file), join(dist, 'ws', file))
   chmodSync(join(dist, 'cli.js'), 0o755)
   execFileSync('go', [
     'build', '-trimpath', '-buildvcs=false', '-ldflags', '-s -w -X main.pairHome=@account',

@@ -18,6 +18,10 @@ test('npm entry point, lockfile and Claude plugin share the OpenModelBridge iden
   const pkg = await json('package.json')
   const lock = await json('package-lock.json')
   const plugin = await json('plugin/.claude-plugin/plugin.json')
+  assert.equal(lock.version, pkg.version)
+  assert.equal(lock.packages[''].version, pkg.version)
+  assert.equal(channel(pkg.version, 'v' + pkg.version, pkg.version.includes('-')),
+    pkg.version.includes('-') ? 'next' : 'latest')
   for (const item of [pkg, lock, lock.packages[''], plugin])
     assert.equal(item.name, 'openmodelbridge')
   assert.deepEqual(pkg.bin, { openmodelbridge: 'dist/cli.js' })

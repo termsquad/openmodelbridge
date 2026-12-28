@@ -11,6 +11,9 @@ import (
 )
 
 func TestLatestCache(t *testing.T) {
+	if newer("0.1.0-experimental.9", "0.1.0-experimental.10") {
+		t.Fatal("prerelease offered through the stable updater")
+	}
 	var count atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		count.Add(1)

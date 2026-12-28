@@ -1,10 +1,46 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { checkVersion, detectVersion } from '../dist/compatibility.js'
 import { launchArgs } from '../dist/launcher.js'
+
+test('recovering a second launcher never puts a conflicting executable on PATH', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'omb-recovery-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const bin = join(home, '.local/bin')
+  const app = join(home, '.local/share/openmodelbridge')
+  const file = join(home, '.bashrc')
+  const original = join(bin, 'codex')
+  const pending = join(app, 'adding.json')
+  const launcher = join(app, 'bin/codex')
+  const target = join(app, 'dist/codex-launch.js')
+  const env = { HOME: home, PATH: bin + ':/usr/bin:/bin' }
+  const resolve = () => execFileSync('/bin/bash', ['-c', 'source ~/.bashrc; command -v codex'], { env, encoding: 'utf8' }).trim()
+  const replay = () => spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import { recoverAddition } from '${new URL('../dist/install.js', import.meta.url)}'; recoverAddition()`],
+    { env, encoding: 'utf8' })
+  for (const dir of [bin, app + '/bin', app + '/dist']) mkdirSync(dir, { recursive: true })
+  for (const path of [original, target, launcher]) writeFileSync(path, '#!/bin/sh\n', { mode: 0o700 })
+  symlinkSync(app + '/dist/launch.js', bin + '/claude')
+  symlinkSync(app + '/dist/omb.js', bin + '/omb')
+  writeFileSync(file, '# retained\n')
+  writeFileSync(app + '/install.json', JSON.stringify({ original: '/opt/claude' }))
+  writeFileSync(pending, JSON.stringify({ client: 'codex', original, file }))
+  assert.match(replay().stderr, /Launcher path is in use/)
+  assert.equal(resolve(), original)
+  assert.equal(readFileSync(file, 'utf8'), '# retained\n')
+  assert.equal(existsSync(app + '/shell.json'), false)
+  assert.ok(existsSync(pending))
+  // Replay after a second interruption between symlink creation and PATH setup.
+  rmSync(launcher)
+  symlinkSync(target, launcher)
+  assert.equal(replay().status, 0)
+  assert.equal(resolve(), launcher)
+  assert.equal(existsSync(pending), false)
+})
 
 test('only the exact validated CLI banner is accepted', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'omb-version-'))

@@ -13,13 +13,32 @@ import (
 	"os"
 	"os/user"
 	"regexp"
-	"strings"
 
 	"time"
 )
 
 // Empty builds stay disabled. Only the staged package binds to the OS account.
 var pairHome string
+
+// The guest flag is separate from explicit account registration.
+var codexHome string
+
+// Account registration is explicit and can be added while Claude is running.
+// The per-launch preference must never revoke an already admitted terminal.
+func codexInstalled() bool {
+	if pairHome != "@account" || codexHome != "" {
+		return false
+	}
+	info, err := os.Lstat("codex.json")
+	return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0077 == 0
+}
+
+func allowCodexGuest(bound, target string) bool {
+	if labBuild {
+		return bound == "" && target == ""
+	}
+	return bound == target && regexp.MustCompile("^/tmp/omb[.][a-zA-Z0-9]+/home$").MatchString(bound)
+}
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "--check-memory" {
@@ -29,11 +48,16 @@ func main() {
 		return
 	}
 	inherited := len(os.Args) == 3 && os.Args[2] == "--handoff-v2" && pairHome == "@account"
+	guest := len(os.Args) == 3 && os.Args[2] == "--codex-guest" && allowCodexGuest(pairHome, codexHome)
 	connecting := len(os.Args) == 4 && (os.Args[2] == "--connect" || os.Args[2] == "--store")
-	if !platformReady() || (!inherited && !connecting && len(os.Args) != 2) || os.Chdir(os.Args[1]) != nil {
+	if codexHome != "" && (!allowCodexGuest(pairHome, codexHome) || (!guest && !connecting)) {
+		os.Exit(1)
+	}
+	if !platformReady() || (!inherited && !connecting && !guest && len(os.Args) != 2) || os.Chdir(os.Args[1]) != nil {
 		os.Exit(1)
 	}
 	g := newGateway(".")
+	g.codexGuest = guest
 	switch {
 	case labBuild && pairHome == "":
 		interfaces, err := net.Interfaces()
@@ -50,6 +74,7 @@ func main() {
 				os.Exit(1)
 			}
 			home = account.HomeDir
+			g.vault = keyring
 		} else if !regexp.MustCompile("^/tmp/omb[.][a-zA-Z0-9]+/home$").MatchString(home) {
 			os.Exit(1)
 		}
@@ -57,7 +82,7 @@ func main() {
 			os.Getenv("HOME") != home || cwd != home+"/.local/share/openmodelbridge" {
 			os.Exit(1)
 		}
-		if pairHome != "@account" {
+		if pairHome != "@account" && !guest {
 			g.restrictPair()
 		}
 	default:
@@ -73,7 +98,7 @@ func main() {
 		os.Exit(1)
 	}
 	for i, p := range g.Providers {
-		if (pairHome != "" && p.Keyring) || (g.origins[i] == "" && len(p.Models) > 0) {
+		if (p.Keyring && (i == native || g.vault == nil)) || (g.origins[i] == "" && len(p.Models) > 0) {
 			os.Exit(1)
 		}
 	}
@@ -102,6 +127,14 @@ func main() {
 			return
 		}
 		g.updates.touch()
+		if r.URL.Path == "/v1/responses" && (labBuild || guest || codexInstalled()) {
+			g.responses(w, r)
+			return
+		}
+		if guest {
+			reject(w, 403)
+			return
+		}
 		g.messages(w, r)
 	}
 	server := http.Server{Addr: "127.0.0.1:19003", Handler: http.HandlerFunc(handler), ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second,
@@ -192,7 +225,16 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	i := a.Slot
-	if i < 0 || i >= len(codes) || ((labBuild || pairHome != "" || s.origins[commandCode] == "") && a.Keyring) || s.origins[i] == "" {
+	if s.codexGuest {
+		switch a.Op {
+		case "status", "catalog", "connect", "refresh", "disable", "enable", "disconnect",
+			"codex-start", "codex-prepare", "codex-selection", "codex-cancel", "codex-leave":
+		default:
+			reject(w, 403)
+			return
+		}
+	}
+	if i < 0 || i >= len(codes) || s.origins[i] == "" || (a.Keyring && (s.vault == nil || a.Op != "connect" || i == native)) {
 		reject(w, 400)
 		return
 	}
@@ -201,6 +243,24 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch a.Op {
+	case "storage":
+		if i == native || s.vault == nil {
+			reject(w, 400)
+			return
+		}
+		mode, ok := s.vault("probe", i, "")
+		if !ok || (s.Providers[i].Keyring && mode != "keyring") {
+			mode = "unavailable"
+		}
+		json.NewEncoder(w).Encode(mode)
+		return
+	case "codex-start", "codex-prepare", "codex-selection", "codex-cancel", "codex-leave":
+		if (!labBuild && !s.codexGuest && !codexInstalled()) || !s.codexControl(a) {
+			reject(w, 403)
+			return
+		}
+		io.WriteString(w, "{}")
+		return
 	case "speed":
 		rec := s.Sessions[a.Session]
 		if rec.Model == a.Model {
@@ -223,6 +283,7 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 		s.grant = ""
 		clear(s.pending)
 		clear(s.fresh)
+		clear(s.codex)
 		if a.Op == "grant" {
 			v, ok := s.Sessions[a.Session]
 			if !s.Frozen || !ok || v.NativeOnly || !validSession.MatchString(a.Session) {
@@ -257,7 +318,7 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 		}
 		for n := 1; n < len(codes); n++ {
 			if s.Providers[n].Keyring {
-				if _, ok := keyring("clear", n, ""); !ok {
+				if _, ok := s.vault("clear", n, ""); !ok {
 					reject(w, 503)
 					return
 				}
@@ -278,44 +339,34 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 		p := &s.Providers[i]
 		switch a.Op {
 		case "connect":
-			if a.Key == "" || strings.ContainsAny(a.Key, "\r\n") {
+			if len(a.Key) > 4096 || !validKey.MatchString(a.Key) {
 				reject(w, 400)
 				return
 			}
-			original, old := *p, s.keys[i]
-			p.Disabled = false
-			p.Keyring = false
-			s.keys[i] = a.Key
-			if !s.fetch(i, true) {
-				*p = original
-				s.keys[i] = old
+			if p.Keyring && !a.Keyring {
+				reject(w, 409)
+				return
+			}
+			rows := s.catalog(i, a.Key)
+			if rows == nil {
 				reject(w, 403)
 				return
 			}
 			if a.Keyring {
-				if _, ok := keyring("store", i, a.Key); !ok {
-					*p = original
-					s.keys[i] = old
-					s.save()
+				if !s.storeCredential(i, a.Key) {
 					reject(w, 503)
 					return
 				}
-				p.Keyring = true
-				s.keys[i] = ""
-			} else if original.Keyring {
-				if _, ok := keyring("clear", i, ""); !ok {
-					*p = original
-					s.keys[i] = old
-					s.save()
-					reject(w, 503)
-					return
-				}
+			} else {
+				s.keys[i] = a.Key
 			}
+			now := time.Now()
+			*p = provider{Keyring: a.Keyring, Updated: now, Attempt: now, Models: rows}
 		case "disable":
 			p.Disabled = true
 		case "disconnect":
 			if p.Keyring {
-				if _, ok := keyring("clear", i, ""); !ok {
+				if _, ok := s.vault("clear", i, ""); !ok {
 					reject(w, 503)
 					return
 				}
@@ -337,9 +388,7 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 		}
 	case "catalog":
 		for n := 1; n < len(codes); n++ {
-			if s.credential(n) != "" {
-				s.fetch(n, false)
-			}
+			s.fetch(n, false)
 		}
 	default:
 		reject(w, 400)
@@ -352,7 +401,11 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 	}
 	available := [len(codes)]bool{true}
 	for i := 1; i < len(codes); i++ {
-		available[i] = s.credential(i) != ""
+		if p := s.Providers[i]; p.Keyring && !p.Disabled {
+			_, available[i] = s.vault("available", i, "")
+		} else {
+			available[i] = s.credential(i) != ""
+		}
 	}
 	json.NewEncoder(w).Encode(struct {
 		state

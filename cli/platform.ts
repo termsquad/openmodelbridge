@@ -13,12 +13,14 @@ export function guard() {
   linux.guard()
 }
 export const {
+  codexGuest,
   privatePair,
   checkPairShell,
   selectProfile,
   launcherPath,
   originalCLI,
   installLauncher,
+  linkClient,
   checkLauncher,
   lockFile,
   removeLauncher,
@@ -34,7 +36,7 @@ export const {
   stopGateway,
   profile,
   checkPlatform,
-  useKeyring,
+  checkCredentialMemory,
   service,
   provisionService,
 } = linux

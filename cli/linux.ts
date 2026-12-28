@@ -29,6 +29,8 @@ export const cli = dir + '/dist/cli.js'
 export const systemctl = '/usr/bin/systemctl'
 export const node = process.execPath
 export const lab = false
+// Only staged for a standalone Codex guest. Never set in the account package.
+export const codexGuest = false
 // Bound at build time to a single fresh home, never read from an environment override.
 const pairHome: string = ''
 export const privatePair = accountBuild || Boolean(pairHome)
@@ -66,8 +68,7 @@ export function checkPairShell() {
 
 const runtime = '/run/user/' + process.getuid?.()
 export function guard() {
-  // Standard desktop sessions may start setup. Neither the gateway nor Claude
-  // needs the desktop bus. Leave the invoking shell's environment untouched.
+  // Only the gateway's keyring helpers reconstruct the standard bus address.
   if (accountBuild) {
     const { XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS } = process.env
     if ((XDG_RUNTIME_DIR && XDG_RUNTIME_DIR !== runtime) ||
@@ -121,6 +122,8 @@ export function run(bin: string, ...args: string[]) {
 }
 
 export function checkPlatform() {
+  if (lstatSync(previousPreview + '/install.json', { throwIfNoEntry: false }))
+    throw Error('Existing preview detected. Uninstall it with its original package before setup.')
   try {
     run('/usr/bin/flock', '--version')
     run('/bin/bash', '-p', '-c', 'mapfile -d "" -t args </dev/null')
@@ -130,26 +133,9 @@ export function checkPlatform() {
   } catch {
     throw Error('Activation blocked. Check Bash, flock, Bubblewrap, unprivileged namespaces, socat and OpenSSL.')
   }
-  if (
-    existsSync('/etc/claude-code') ||
-    existsSync('.claude/settings.json') ||
-    existsSync('.claude/settings.local.json')
-  ) {
-    throw Error('Existing policy or project settings require review.')
-  }
 }
-export function useKeyring() {
-  const Keyring =
-    !lab &&
-    !privatePair &&
-    existsSync('/usr/bin/secret-tool') &&
-    !!process.env.DBUS_SESSION_BUS_ADDRESS
-  if (!Keyring) {
-    if (unsafeSwap()) throw Error('Memory-only mode requires no swap or verified RAM-only zram.')
-    console.log('Memory only. Enter credentials again after every gateway restart.')
-  }
-
-  return Keyring
+export function checkCredentialMemory() {
+  if (unsafeSwap()) throw Error('Credentials require no swap or verified RAM-only zram.')
 }
 export function profile(before: Settings) {
   const identity = [
@@ -157,6 +143,8 @@ export function profile(before: Settings) {
     profileDir,
     previousPreview + '-claude',
     home + '/.claude',
+    home + '/.codex',
+    home + '/.local/share/openmodelbridge-codex',
     home + '/.local/share/keyrings',
     home + '/.config/systemd/user',
     runtime,
@@ -245,15 +233,13 @@ export function provisionService() {
 export function startGateway(managed: boolean) {
   if (managed) run(systemctl, '--user', 'start', 'openmodelbridge.service')
   else {
-    const child = spawn(dir + '/dist/gateway', [dir], {
+    const child = spawn(dir + '/dist/gateway', [dir, ...(codexGuest ? ['--codex-guest'] : [])], {
       detached: true,
       cwd: dir,
       stdio: 'ignore',
       env: {
         HOME: home,
         PATH: '/usr/bin:/bin',
-        DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
-        XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
       },
     })
     child.unref()
@@ -269,15 +255,18 @@ export function stopGateway(managed: boolean, pid: number) {
 
 const bin = home + '/.local/bin'
 const entry = dir + '/dist/launch.js'
+const codexEntry = dir + '/dist/codex-launch.js'
 const menu = dir + '/dist/omb.js'
 const shellFile = dir + '/shell.json'
 const block = '\n# OpenModelBridge PATH\nexport PATH="$HOME/.local/share/openmodelbridge/bin:$PATH"\n'
 
-function commandDir() {
-  return existsSync(shellFile) ? dir + '/bin' : bin
+function commandDir(client = 'omb') {
+  if (!existsSync(shellFile)) return bin
+  const { only } = JSON.parse(readFileSync(shellFile, 'utf8'))
+  return !only || only === client ? dir + '/bin' : bin
 }
 export function launcherPath() {
-  return commandDir() + '/claude'
+  return commandDir('claude') + '/claude'
 }
 
 function shellPath(file: string) {
@@ -290,13 +279,20 @@ function shellPath(file: string) {
 }
 
 // Replace only the exact block we own. Preserve other edits and file mode.
-function editPath(file: string, operation: 'add' | 'check' | 'remove', created = false) {
+function editPath(file: string, operation: 'add' | 'check' | 'remove', created = false, only?: string) {
   const stat = shellPath(file)
   const current = stat ? readFileSync(file, 'utf8') : ''
   if (current.includes('\uFFFD') || current.includes('\0')) throw Error('Existing shell file is not UTF-8.')
   if (operation === 'add') {
-    if (current.includes('# OpenModelBridge PATH')) throw Error('Existing OpenModelBridge PATH entry.')
-    writeFileSync(shellFile, JSON.stringify({ file, created: !stat }), { flag: 'wx', mode: 0o600 })
+    if (only && existsSync(shellFile)) {
+      const saved = JSON.parse(readFileSync(shellFile, 'utf8'))
+      if (saved.only !== only || saved.file !== file) throw Error('Configuration changed. Check PATH.')
+      if (current.split(block).length === 2) return
+    } else {
+      if (current.includes('# OpenModelBridge PATH')) throw Error('Existing OpenModelBridge PATH entry.')
+      writeFileSync(shellFile, JSON.stringify({ file, created: !stat, only }), { flag: 'wx', mode: 0o600 })
+    }
+    if (current.includes('# OpenModelBridge PATH')) throw Error('Configuration changed. Check PATH.')
   } else {
     if (current.split(block).length !== 2) throw Error('Configuration changed. Check the OpenModelBridge PATH entry.')
     if (operation === 'check') return
@@ -313,7 +309,10 @@ function editPath(file: string, operation: 'add' | 'check' | 'remove', created =
   }
 }
 
-export function originalCLI(installed?: string) {
+export function originalCLI(installed?: string, client: 'claude' | 'codex' = 'claude', adding = false) {
+  if (client === 'claude' && (existsSync('/etc/claude-code') ||
+      existsSync('.claude/settings.json') || existsSync('.claude/settings.local.json')))
+    throw Error('Existing policy or project settings require review.')
   if (typeof process.execve !== 'function')
     throw Error('Unsupported platform. Node with execve is required.')
   if (accountBuild && !/^[a-zA-Z0-9_./+-]+$/.test(node))
@@ -324,14 +323,12 @@ export function originalCLI(installed?: string) {
     return { original: installed }
   }
   // Never chain two launchers or share a listener with the earlier preview.
-  if (lstatSync(previousPreview + '/install.json', { throwIfNoEntry: false }))
-    throw Error('Existing preview detected. Uninstall it with its original package before setup.')
-  if (lstatSync(bin + '/omb', { throwIfNoEntry: false }))
+  if (!adding && lstatSync(bin + '/omb', { throwIfNoEntry: false }))
     throw Error('Existing omb in ~/.local/bin. Setup stopped.')
   let free = false
   for (const path of (process.env.PATH ?? '').split(':')) {
-    const candidate = join(path, 'claude')
-    if (candidate === bin + '/claude') {
+    const candidate = join(path, client)
+    if (candidate === bin + '/' + client && (!adding || commandDir() === bin)) {
       if (!lstatSync(candidate, { throwIfNoEntry: false })) {
         free = true
         continue
@@ -344,8 +341,8 @@ export function originalCLI(installed?: string) {
     } catch {
       continue
     }
-    if (!isAbsolute(path) || realpathSync(candidate) === entry) break
-    if (free) return { original: candidate }
+    if (!isAbsolute(path) || realpathSync(candidate).startsWith(dir + '/')) break
+    if (free || (adding && commandDir() !== bin)) return { original: candidate }
     if (!accountBuild) break
     const shell = process.env.SHELL || userInfo().shell
     const file = shell?.endsWith('/bash') ? home + '/.bashrc'
@@ -353,36 +350,69 @@ export function originalCLI(installed?: string) {
     shellPath(file)
     return { original: candidate, file }
   }
-  throw Error('Unsupported platform. Install Claude Code and put its executable on PATH.')
+  throw Error('Unsupported platform. Install ' + (client === 'codex' ? 'Codex' : 'Claude Code') + ' and put its executable on PATH.')
 }
 
-export function installLauncher(file?: string) {
-  const target = file ? dir + '/bin' : bin
+export function linkClient(client: 'claude' | 'codex', preflight = false, file?: string) {
+  const script = client === 'codex' ? codexEntry : entry
+  const path = (file ? dir + '/bin' : commandDir(client)) + '/' + client
+  if (file) {
+    // A native CLI may have been installed in ~/.local/bin after setup.
+    // Shadow only that command and retain the other launcher's original path.
+    if (preflight && existsSync(file) && readFileSync(file, 'utf8').includes('# OpenModelBridge PATH'))
+      throw Error('Existing OpenModelBridge PATH entry.')
+    if (!preflight) prepareCommandDirectory(dir + '/bin')
+  }
+  const stat = lstatSync(path, { throwIfNoEntry: false })
+  if (stat && (preflight || !stat.isSymbolicLink() || readlinkSync(path) !== script))
+    throw Error('Configuration changed. Launcher path is in use.')
+  if (preflight) return
+  // Recovery may find our link already in place. Only expose it on PATH
+  // after verifying it or creating it without replacing an existing entry.
+  if (!stat) symlinkSync(script, path)
+  if (file) editPath(file, 'add', false, client)
+}
+
+function prepareCommandDirectory(target: string) {
   mkdirSync(target, { recursive: true, mode: 0o700 })
   if (realpathSync(target) !== target || lstatSync(target).uid !== process.getuid!() ||
       lstatSync(target).mode & 0o022) throw Error()
-  for (const script of [entry, menu]) {
+}
+export function installLauncher(file?: string, client: 'claude' | 'codex' = 'claude') {
+  const target = file ? dir + '/bin' : bin
+  prepareCommandDirectory(target)
+  for (const script of [entry, menu, ...(accountBuild ? [codexEntry] : [])]) {
     const js = readFileSync(script, 'utf8').replace('#!/usr/bin/env node', '#!' + node)
     writeFileSync(script, js)
     chmodSync(script, 0o700)
   }
-  symlinkSync(entry, target + '/claude')
+  symlinkSync(client === 'codex' ? codexEntry : entry, target + '/' + client)
   try {
     symlinkSync(menu, target + '/omb')
     if (file) editPath(file, 'add')
   } catch (error) {
-    rmSync(target + '/claude')
+    if (lstatSync(target + '/omb', { throwIfNoEntry: false })?.isSymbolicLink() && readlinkSync(target + '/omb') === menu)
+      rmSync(target + '/omb')
+    rmSync(target + '/' + client)
     throw error
   }
 }
-export function checkLauncher() {
-  if (readlinkSync(launcherPath()) !== entry || readlinkSync(commandDir() + '/omb') !== menu)
+function launcherLinks() {
+  const paths = [[commandDir() + '/omb', menu]]
+  if (JSON.parse(readFileSync(dir + '/install.json', 'utf8')).original) paths.push([launcherPath(), entry])
+  if (existsSync(dir + '/codex.json')) paths.push([commandDir('codex') + '/codex', codexEntry])
+  return paths
+}
+export function checkLauncher(recovering = false) {
+  if (!recovering && existsSync(dir + '/adding.json'))
+    throw Error('Configuration changed. Run setup again to complete the installation.')
+  if (launcherLinks().some(([path, target]) => readlinkSync(path) !== target))
     throw Error('Configuration changed. Launcher replacement detected.')
   if (existsSync(shellFile)) editPath(JSON.parse(readFileSync(shellFile, 'utf8')).file, 'check')
 }
 export function removeLauncher(resuming = false) {
   if (!resuming) checkLauncher()
-  const links = [[commandDir() + '/omb', menu], [launcherPath(), entry]]
+  const links = launcherLinks()
   for (const [path, target] of links) {
     if (lstatSync(path, { throwIfNoEntry: false }) && readlinkSync(path) !== target)
       throw Error('Configuration changed. Launcher replacement detected.')
@@ -420,7 +450,7 @@ export function launchCommand(original: string, args: string[]) {
 
 // flock operates on the open file description. The parent keeps its copy
 // across async work and the kernel releases it even on abrupt termination.
-export function lockFile(name: 'preferences' | 'sessions' | 'retire', shared = false) {
+export function lockFile(name: 'preferences' | 'sessions' | 'retire' | `codex-${string}`, shared = false) {
   // The profile outlives installation and removal, including the final rmdir.
   const fd = name === 'retire'
     ? openSync(profileDir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
@@ -430,8 +460,8 @@ export function lockFile(name: 'preferences' | 'sessions' | 'retire', shared = f
     { stdio: ['ignore', 'ignore', 'ignore', fd] })
   if (result.status !== 0) {
     closeSync(fd)
-    throw Error(name === 'sessions' ? 'Close all Claude sessions and retry uninstall.'
+    throw Error(name === 'sessions' ? 'Close all Claude sessions and Codex terminals, then retry.'
       : 'Configuration changed. Another operation is in progress.')
   }
-  return () => closeSync(fd)
+  return Object.assign(() => closeSync(fd), { fd })
 }

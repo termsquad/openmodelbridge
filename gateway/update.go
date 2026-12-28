@@ -174,6 +174,7 @@ func (u *updates) schedule(delay time.Duration) {
 }
 
 var distFile = regexp.MustCompile("^package/dist/([a-zA-Z0-9_-]+[.]js|gateway|package[.]json)$")
+var codexFile = regexp.MustCompile("^package/dist/(codex-guest[.](mjs|py)|ws/(LICENSE|package[.]json|index[.]js|lib/[a-zA-Z0-9_-]+[.]js))$")
 var pluginFile = regexp.MustCompile(`^package/plugin/([.]claude-plugin/plugin[.]json|hooks/(hooks[.]json|[A-Za-z0-9_-]+[.]js))$`)
 
 func readInstall(dir string) installation {
@@ -230,6 +231,11 @@ func stage(dir string, pkg release, data []byte, claude string) error {
 			}
 		case strings.HasPrefix(h.Name, "package/plugin/"):
 			return bad
+		case codexFile.MatchString(h.Name):
+			name = strings.TrimPrefix(h.Name, "package/dist/")
+			if h.Size > 1<<20 || os.MkdirAll(filepath.Dir(filepath.Join(next, name)), 0700) != nil {
+				return bad
+			}
 		case distFile.MatchString(h.Name):
 			name = filepath.Base(h.Name)
 		default:
@@ -262,7 +268,7 @@ func stage(dir string, pkg release, data []byte, claude string) error {
 	if candidate != expected || candidate.Plugin == "" {
 		return bad
 	}
-	for _, name := range []string{"launch.js", "omb.js"} {
+	for _, name := range []string{"launch.js", "omb.js", "codex-launch.js"} {
 		src, err := os.ReadFile(filepath.Join(old, name))
 		head, _, ok := bytes.Cut(src, []byte("\n"))
 		file := filepath.Join(next, name)
@@ -355,18 +361,28 @@ func (s *gateway) applyUpdate(ctx context.Context, version, claude string) strin
 		import './candidate/launch.js'
 		import './candidate/omb.js'
 		import './candidate/retire.js'
+		import './candidate/codex-launch.js'
+		import './candidate/codex-session.js'
+		import './candidate/codex-controls.js'
+		import './candidate/ws/index.js'
+		for (const ext of ['py', 'mjs']) {
+			if (!readFileSync('candidate/codex-guest.' + ext).length) throw Error()
+		}
 		import { preparePlugin } from './dist/plugin.js'
-		preparePlugin(resolve('candidate'), JSON.parse(readFileSync('install.json')).original)
+		const { original } = JSON.parse(readFileSync('install.json'))
+		if (original) preparePlugin(resolve('candidate'), original)
 		process.stdout.write(supported)`
-	pin, err := exec.CommandContext(ctx, node, "--input-type=module", "--eval", probe).Output()
-	if err != nil || string(pin) != readInstall("candidate").Claude {
-		return "invalid"
-	}
+	// Keep the set of registered clients fixed from plugin binding through
+	// activation. A concurrent Claude addition changes the required hooks.
 	lock, err = exclusive(u.dir)
 	if err != nil {
 		return "busy"
 	}
 	defer lock.Close()
+	pin, err := exec.CommandContext(ctx, node, "--input-type=module", "--eval", probe).Output()
+	if err != nil || string(pin) != readInstall("candidate").Claude {
+		return "invalid"
+	}
 	s.mu.Lock()
 	if s.active != 0 || s.Frozen {
 		s.mu.Unlock()

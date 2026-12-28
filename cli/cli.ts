@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { privatePair, profileDir, selectProfile } from './platform.js'
 import { existsSync, readFileSync } from 'node:fs'
-import { type Speed, codes, names, parseCommand, readyLabel, render } from './config.js'
+import { type Speed, codes, names, parseCommand, providerStatus, render } from './config.js'
 import { control, dir, ensure, guard } from './runtime.js'
 import { setup, slots } from './install.js'
 import { line, syncPicker, removing } from './preferences.js'
@@ -14,7 +14,13 @@ async function main() {
     return
   }
   if (!op || op === '--help' || op === '-h') {
-    console.log('OpenModelBridge\n  npx openmodelbridge setup\n  omb\n  omb claude off\n  omb claude on\n  omb update\n  npx openmodelbridge@latest update\n  npx openmodelbridge uninstall')
+    console.log('OpenModelBridge\n  npx openmodelbridge setup\n    Detect Claude Code and Codex CLI. Choose one or both and connect providers once.\n  npx openmodelbridge setup claude\n  npx openmodelbridge setup codex\n  omb\n  omb providers\n  omb claude off\n  omb claude on\n  omb codex off\n  omb codex on\n  omb update\n  npx openmodelbridge@latest update\n  npx openmodelbridge uninstall')
+    return
+  }
+  if (op === 'setup' && process.argv.length > 3 &&
+      !(process.argv.length === 4 && (args === 'claude' || args === 'codex'))) {
+    console.error('Use npx openmodelbridge setup [claude|codex].')
+    process.exitCode = 1
     return
   }
   guard()
@@ -22,7 +28,7 @@ async function main() {
   if (op !== 'setup' && op !== 'uninstall' && existsSync(dir + '/install.json')) selectProfile()
   switch (op) {
     case 'setup':
-      return setup()
+      return setup(args === 'claude' || args === 'codex' ? args : undefined)
     case 'update':
       return update()
     case 'uninstall':
@@ -104,7 +110,7 @@ async function main() {
         return {
           name: names[i],
           code: codes[i],
-          status: p.Disabled ? 'Disabled' : data.Available[i] ? readyLabel(i) : 'Not connected',
+          status: providerStatus(data, i),
           count: data.Available[i] ? (p.Models?.length ?? 0) : 0,
           stale: p.Stale,
         }
@@ -139,7 +145,7 @@ main().catch((e) => {
   // Do not surface arbitrary subprocess output, request contents or SDK errors.
   console.error(
     e instanceof Error &&
-      /^(Activation blocked|Use |Unsupported platform|Unsupported Claude|Existing |Removal pending|Memory-only|Configuration changed|Close all Claude sessions|Cannot start|Gateway unavailable|Request refused|Session |No consent|Unresolved)/.test(
+      /^(Activation blocked|Use |Unsupported platform|Unsupported Claude|Unsupported Codex|Existing |Removal pending|Memory-only|Configuration changed|Close all Claude sessions|Cannot start|Gateway unavailable|Request refused|Session |No consent|Unresolved)/.test(
         e.message,
       )
       ? e.message.split('\n')[0]

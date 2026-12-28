@@ -3,19 +3,24 @@ import { dir, profile } from './platform.js'
 import { json, write } from './runtime.js'
 
 // Keep this independent of picker refreshes, profile settings and runtime upgrades.
-const modeFile = dir + '/claude-mode.json'
+type Client = 'claude' | 'codex' | 'codex-status-line'
 
-export function claudeMode(): 'on' | 'off' {
+export function integrationMode(client: Client): 'on' | 'off' {
+  const modeFile = dir + '/' + client + '-mode.json'
   const stat = lstatSync(modeFile, { throwIfNoEntry: false })
   if (!stat) return 'on'
-  if (!stat.isFile() || stat.uid !== process.getuid!() || stat.mode & 0o077) throw Error()
+  if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid!() || stat.mode & 0o077) throw Error()
   const mode = json(modeFile)
   if (mode !== 'on' && mode !== 'off') throw Error()
   return mode
 }
 
-export function setClaudeMode(mode: 'on' | 'off') {
-  if (claudeMode() !== mode) write(modeFile, mode)
+export function claudeMode() {
+  return integrationMode('claude')
+}
+
+export function setIntegrationMode(client: Client, mode: 'on' | 'off') {
+  if (integrationMode(client) !== mode) write(dir + '/' + client + '-mode.json', mode)
 }
 
 // Only merge settings the caller already put on the command line. Inlining

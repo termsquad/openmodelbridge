@@ -19,6 +19,13 @@ export function readyLabel(slot: number) {
   return codes[slot] === 'cc' ? 'Key configured' : 'Connected'
 }
 
+export function providerStatus(data: Snapshot, slot: number, ready = readyLabel(slot)) {
+  const p = data.Providers[slot]
+  if (p.Disabled) return 'Disabled'
+  if (data.Available[slot]) return ready
+  return p.Keyring ? 'Keyring unavailable' : 'Not connected'
+}
+
 export function providerSlot(input: string, slots: number[]) {
   const value = input.trim().toLowerCase()
   if (value === 'fireworks' || value === 'nexus') return slots.find((i) => codes[i] === 'fw')
@@ -69,14 +76,14 @@ export function parseCommand(args: string): [string, number] {
 }
 
 export type Speed = { Tokens: number; TPS: number }
-export function render(input: Settings, speed?: Speed) {
+export function render(input: Settings, speed?: Speed, native?: 'OpenAI') {
   const id = String(input.model?.id ?? 'unknown').replace(/[^a-zA-Z0-9._:/-]/g, '')
   const [, code, external] = /^omb\/(ci|cc|rp|fw)\/(.+)$/.exec(id) ?? []
   const provider = code
     ? names[codes.indexOf(code)]
-    : id.startsWith('claude-')
+    : native ?? (id.startsWith('claude-')
       ? 'Anthropic'
-      : 'Unknown'
+      : 'Unknown')
   const parts = [provider, external ?? id]
   const ctx = input.context_window ?? {}
   if (

@@ -148,7 +148,8 @@ function providers(answers, disabled = false) {
 }
 test('provider menu offers relevant actions and never sends typed input to the CLI', async () => {
   for (const [answers, disabled, expected] of [
-    [['CheaperInference', 'Disable'], false, 'disable ci'],
+    [['CheaperInference', 'Disable', 'Disable'], false, 'disable ci'],
+    [['CheaperInference', 'Disable', 'Cancel'], false],
     [['CheaperInference', 'Enable'], true, 'enable ci'],
     [['CheaperInference', 'Refresh'], false, 'refresh ci'],
     [['CheaperInference', 'Update'], false, 'connect ci'],

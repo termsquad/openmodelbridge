@@ -22,6 +22,7 @@ const (
 var codes = [...]string{"native", "ci", "cc", "rp", "fw"}
 var validID = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,180}$")
 var validSession = regexp.MustCompile("^[A-Za-z0-9-]{1,128}$")
+var validKey = regexp.MustCompile("^[!-~]+$")
 
 type provider struct {
 	Models   []string
@@ -51,11 +52,15 @@ type gateway struct {
 	dir     string
 	origins [len(codes)]string
 	keys    [len(codes)]string
+	vault   func(string, int, string) (string, bool)
 	client  http.Client
 	pending map[string]proposal
 	fresh   map[string]startup
 	grant   string
 	active  int
+	codex   map[string]*codexThread
+
+	codexGuest bool
 }
 
 func newGateway(dir string) *gateway {
@@ -109,14 +114,35 @@ func (s *gateway) route(id string) (int, string) {
 	return -1, ""
 }
 
+// Record ownership before writing outside state.json. After an interrupted
+// store, disconnect and uninstall can still find the item without routing it.
+func (s *gateway) storeCredential(i int, key string) bool {
+	mode, ok := s.vault("probe", i, "")
+	if !ok || mode != "keyring" {
+		return false
+	}
+	p := &s.Providers[i]
+	old := *p
+	p.Keyring, p.Disabled = true, true
+	if !s.save() {
+		*p = old
+		return false
+	}
+	// Once the helper starts, even a nonzero exit can follow a committed
+	// write. Keep the disabled reference until success or explicit removal.
+	s.keys[i] = ""
+	_, ok = s.vault("store", i, key)
+	return ok
+}
+
 func (s *gateway) credential(i int) string {
 	p := s.Providers[i]
 	if s.origins[i] == "" || p.Disabled {
 		return ""
 	}
 	if p.Keyring {
-		v, ok := keyring("lookup", i, "")
-		if !ok {
+		v, ok := s.vault("lookup", i, "")
+		if !ok || len(v) > 4096 || !validKey.MatchString(v) {
 			return ""
 		}
 		return v
