@@ -34,4 +34,4 @@ trap - EXIT
 for name in omb codex; do
   ln -sT "$root/commands/$name" "$HOME/.local/bin/$name"
 done
-echo 'Ready. Run omb to connect a provider, then codex and /model.'
+echo 'Staged omb and codex. Verify both commands in the guest terminal before handoff.'

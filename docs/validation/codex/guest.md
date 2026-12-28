@@ -62,12 +62,26 @@ The automated terminal driver uses only synthetic credentials and
 loopback providers. For a separate owner-operated guest, stage the
 project source without QA fixtures or any account data. Provide Node,
 npm, Go 1.22+, Python 3, OpenSSL, flock and Bubblewrap. Use an empty
-build home in a fresh guest without swap. Run
-`bash scripts/prepare-codex-guest.sh` and expose the generated commands
-from the build home's `.local/bin` in the guest terminal. The preflight
-checks local startup and model discovery only. Never automate a real
-key entry or send a real prompt from a batch job. Destroy the guest
-after the owner finishes.
+build home in a fresh guest without swap. The preflight checks local
+startup and model discovery only. Never automate a real key entry or
+send a real prompt from a batch job. Destroy the guest after the owner
+finishes.
+
+For a fresh disposable TermSquad minisandbox, provision the terminal
+from the same build home before handing it to the owner.
+
+```sh
+bash scripts/prepare-codex-guest.sh
+bash scripts/expose-codex-guest.sh
+```
+
+The terminal can skip shell startup files entirely. The second script
+uses guest provisioning privileges to place two UID-restricted launchers
+in `/usr/local/bin`. It refuses existing commands and checks both names
+in a clean shell without startup files. Neither the product installer
+nor the running commands require elevated privileges. In a separate
+terminal check that `omb` opens the four-provider menu and press Enter
+to skip. Only the owner should enter a key.
 
 ## Remote results
 
@@ -85,4 +99,32 @@ is `15386d9` on top of `ffd9957`.
 
 The final guest and package cases each passed 48 Node tests. The
 interactive test used two CheaperInference models and one RouterPlus
-model on local mocks. No live inference or billing was verified.
+model on local mocks. These automated runs did not use live inference.
+
+## Owner-authorized guest, 2026-12-28
+
+The guest used `166e2cf` and the real CheaperInference origin.
+TermSquad confirmed deletion of all three guests below.
+
+| Guest | Exit | Observation |
+| --- | ---: | --- |
+| `198b3be8-f92c-4330-ba7e-e2ad57f65940` | 1 | No provisioner for the default terminal search path |
+| `fa1a22fe-6f03-4d21-aa3a-5f8615f18d07` | 0 | New provisioning script on top of `166e2cf`. Verified collision refusal, UID guard and bare commands without shell startup files |
+| `0ce36139-1133-4d49-ba32-2cf7f9526885` | 0 | Interactive session closed normally. Individual trial results follow |
+
+The initial shell could not find `omb`. Guest-only launchers fixed both
+commands. After the owner entered the key, `omb providers` reported 327
+CheaperInference models. In a separate PTY, the native picker selected
+`deepseek-v3.2`, which returned the expected arithmetic result. After
+switching to `deepseek-v3.1`, the terminal displayed the expected prior
+marker. This was a screen check. Two further arithmetic checks timed
+out on the first turn, so independent confirmation of derived recall is
+pending. An `aion-3.0-mini` attempt also exceeded the observation window.
+
+On `deepseek-v3.1`, a shell read exposed a synthetic file marker. A
+second trial returned the expected uppercase transformation of a fresh
+random marker. Both files were removed. The `deepseek-v3.2` tool trial
+showed an invalid provider stream. Its precise cause remains unknown.
+These checks do not establish reliability, charges or support for every
+catalog entry. The original CLI reported signed-out status. No ChatGPT
+turn or cross-provider handoff took place in this guest.
