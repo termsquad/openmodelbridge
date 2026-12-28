@@ -66,7 +66,7 @@ def client(binary, model, slave, resume, native_provider, native_catalog, extern
 
 
 def run_picker(profile, native_models, external, policy, binary, app_server, rpc, activate, bridge, calls,
-               failed, native_provider, confined=False):
+               failed, native_provider, confined=False, repeat=False):
     os.environ['TERM'] = 'xterm-256color'
     fd, slave = os.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 44, 120, 0, 0))
@@ -93,6 +93,8 @@ def run_picker(profile, native_models, external, policy, binary, app_server, rpc
     models = [visible[0], *external, *visible[1:]]
     labels = [*LABELS, *native_labels[1:]]
     route = [*ROUTE[:-1], models.index(visible[-1]), 0] if len(visible) > 1 else ROUTE
+    if repeat:
+        route.extend([1, 0])
 
     def check_replay(previous):
         # A PTY has no terminal emulator to answer the initial position
@@ -139,7 +141,7 @@ def run_picker(profile, native_models, external, policy, binary, app_server, rpc
             external_home = None
             if confined and models[slot] in external:
                 external_home = profile.parent / 'openmodelbridge-codex'
-                external_home.mkdir(mode=0o700)
+                external_home.mkdir(mode=0o700, exist_ok=repeat)
                 assert resume and len(list((profile / 'sessions').rglob(f'rollout-*-{resume[0]}.jsonl'))) == 1
             active_policy = policy.replace(str(profile), str(external_home)) if external_home else policy
             configure(external_home or profile, models, 0, active_policy, selected=slot, native_provider=native_provider,
@@ -177,7 +179,7 @@ def run_picker(profile, native_models, external, policy, binary, app_server, rpc
                     index += 1
                     assert len(calls) == index
                     if index == len(route):
-                        assert len(ids) == 3
+                        assert len(ids) == (5 if repeat else 3)
                         return
                     submit('/model')
                     menu = wait_for('picker', 'SelectModel', *labels).split('SelectModel', 1)[1]
@@ -221,7 +223,8 @@ def run_picker(profile, native_models, external, policy, binary, app_server, rpc
                 assert child['forkedFromId'] == current and child['id'] not in ids
                 assert child['modelProvider'] == result['modelProvider'] == provider
                 assert result['model'] == choice['model'] and len(calls) == index
-                resume = [child['id'], current]
+                # Only IDs from previously verified handoffs, newest first.
+                resume = [child['id'], current, *resume[1:]]
                 current = child['id']
                 ids.add(current)
                 activate(current)

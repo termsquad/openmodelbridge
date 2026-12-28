@@ -286,6 +286,15 @@ test('a provider boundary requires consent and hands off once without routing Op
   await assert.rejects(client(turn(next)))
 })
 
+test('a repeated handoff rejects cyclic or incomplete ancestry before launching', () => {
+  for (const ancestors of [[threadId], ['parent'], ['root', 'root'], [''], [null]]) {
+    assert.throws(() => new CodexPicker(async () => assert.fail(), undefined, next, {
+      nativeProvider: 'openai', nativeCatalog: nativeCatalog(gpt),
+      resume: { id: threadId, parent: 'parent', ancestors }, handoff: async () => assert.fail(),
+    }))
+  }
+})
+
 test('only the exact approved child of the previous thread can resume', async () => {
   for (const [id, forkedFromId, modelProvider] of [['wrong', 'parent', 'omb'], [threadId, 'wrong', 'omb'],
     [threadId, 'parent', 'openai'], [threadId, 'parent', 'omb']]) {

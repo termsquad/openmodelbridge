@@ -13,11 +13,13 @@ const server = createServer()
 const sockets = new WebSocketServer({ server, perMessageDeflate: false })
 const peer = new Socket({ fd: Number(process.argv[2]), readable: true, writable: true })
 sockets.once('connection', socket => {
+  const confined = process.argv.at(-1) === 'confined'
   const supervisor = Number(process.argv[5])
   const forks = supervisor ? {
     nativeProvider: process.argv[6],
     nativeCatalog: JSON.parse(process.argv[7]),
-    resume: process.argv[8] ? { id: process.argv[8], parent: process.argv[9] } : undefined,
+    resume: process.argv[8] ? { id: process.argv[8], parent: process.argv[9],
+      ancestors: process.argv.slice(10, confined ? -1 : undefined) } : undefined,
     handoff: async (thread, model) => {
       writeSync(supervisor, JSON.stringify({ thread, model }) + '\n')
       // The parent retires this guest client. Never forward another turn.
@@ -28,7 +30,7 @@ sockets.once('connection', socket => {
     await control(op, fields)
     console.log('verified control', op)
   }, undefined, process.argv[4], forks)
-  const proc = process.argv.at(-1) === 'confined'
+  const proc = confined
     ? externalServer(process.argv[3], picker)
     : spawn(process.argv[3], ['app-server', '--stdio'], { stdio: ['pipe', 'pipe', 'ignore'] })
   const methods = new Map()

@@ -11,8 +11,8 @@ import { dir, guard, home, lab, run } from './linux.js'
 const namespace = () => readlinkSync('/proc/self/ns/net')
 const helper = fileURLToPath(import.meta.url)
 
-// A fork may reference records in its parent. Resolve only the two IDs
-// approved by the supervisor. Never mount the native profile.
+// A fork can reference earlier ancestors. Resolve only IDs verified by
+// the supervisor at each handoff. Never mount the native profile.
 export function approvedRollout(root: string, id: string) {
   if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)) throw Error('Invalid thread ID.')
   const suffix = '-' + id + '.jsonl'
@@ -38,20 +38,21 @@ export function externalServer(binary: string, picker: CodexPicker) {
   codexVersion(run(binary, '--version'))
   const history: string[] = []
   const resume = picker.externalResume
+  const chain = resume ? [resume.id, resume.parent, ...resume.ancestors ?? []] : []
   // Codex records absolute rollout paths. Inside the namespace the original
   // path points to the external profile, never to the native profile.
   const target = resume ? home + '/.local/share/openmodelbridge-codex-native' : profile
   if (resume) {
     const root = target + '/sessions'
-    const parent = approvedRollout(root, resume.parent)
-    const child = approvedRollout(root, resume.id)
     const index = home + '/.local/share/codex-conversation'
     const stat = lstatSync(index)
     if (!stat.isDirectory() || stat.uid !== process.getuid!() || stat.mode & 0o077 ||
         realpathSync(index) !== index) throw Error('Unsafe conversation index.')
-    history.push('--bind', index, index, '--tmpfs', root,
-      '--ro-bind', root + '/' + parent, root + '/' + parent,
-      '--bind', root + '/' + child, root + '/' + child)
+    history.push('--bind', index, index, '--tmpfs', root)
+    for (const id of chain) {
+      const source = root + '/' + approvedRollout(root, id)
+      history.push(id === resume.id ? '--bind' : '--ro-bind', source, source)
+    }
   }
   const child = spawn('bwrap', [
     '--unshare-user', '--unshare-net', '--unshare-pid', '--die-with-parent',
@@ -59,7 +60,7 @@ export function externalServer(binary: string, picker: CodexPicker) {
     '--tmpfs', '/tmp', '--tmpfs', '/var/tmp', '--tmpfs', home,
     '--bind', profile, profile, ...(resume ? ['--bind', profile, target] : []),
     ...history, '--bind', cwd, cwd, '--chdir', cwd,
-    '--', process.execPath, helper, binary, namespace(), ...(resume ? [resume.parent, resume.id] : []),
+    '--', process.execPath, helper, binary, namespace(), ...chain,
   ], {
     env: { HOME: home, CODEX_HOME: target, PATH: '/usr/local/bin:/usr/bin:/bin',
       LANG: 'C.UTF-8', TMPDIR: '/var/tmp', TERM: 'xterm-256color' },
@@ -80,23 +81,26 @@ export function externalServer(binary: string, picker: CodexPicker) {
 // Transfer the bound socket over inherited IPC, never a path, secret or port
 // on the host network. No connection is accepted until the parent is ready.
 if (process.argv[1] === helper) {
-  if (!lab || !process.send || ![4, 6].includes(process.argv.length) || namespace() === process.argv[3])
+  const chain = process.argv.slice(4)
+  if (!lab || !process.send || chain.length === 1 || namespace() === process.argv[3])
     process.exit(1)
   guard()
   const profile = process.env.CODEX_HOME!
   for (const path of [dir, home + '/.codex', profile + '/auth.json'])
     if (lstatSync(path, { throwIfNoEntry: false })) process.exit(1)
-  if (process.argv.length === 6) {
+  if (chain.length) {
     const root = profile + '/sessions'
-    const parent = root + '/' + approvedRollout(root, process.argv[4])
-    const child = root + '/' + approvedRollout(root, process.argv[5])
-    accessSync(child, constants.W_OK)
-    accessSync(parent, constants.R_OK)
-    try {
-      accessSync(parent, constants.W_OK)
-      process.exit(1)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EROFS') throw error
+    if (globSync('**/*.jsonl', { cwd: root }).length !== chain.length) process.exit(1)
+    accessSync(root + '/' + approvedRollout(root, chain[0]), constants.W_OK)
+    for (const id of chain.slice(1)) {
+      const parent = root + '/' + approvedRollout(root, id)
+      accessSync(parent, constants.R_OK)
+      try {
+        accessSync(parent, constants.W_OK)
+        process.exit(1)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EROFS') throw error
+      }
     }
   }
   const listener = createServer(socket => socket.destroy())

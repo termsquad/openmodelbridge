@@ -18,8 +18,9 @@ assert os.getuid() and [n for _, n in socket.if_nameindex()] == ['lo']
 home = Path.home()
 lab = Path(__file__).parent
 mode = sys.argv[1] if len(sys.argv) > 1 else 'resume'
-confined = mode in ('confined', 'confined-fork')
-profile = home / '.local/share' / ('openmodelbridge-codex-native' if mode == 'confined-fork' else 'openmodelbridge-codex')
+mixed = mode in ('confined-fork', 'confined-repeat')
+confined = mode == 'confined' or mixed
+profile = home / '.local/share' / ('openmodelbridge-codex-native' if mixed else 'openmodelbridge-codex')
 profile.mkdir(parents=True, mode=0o700)
 os.environ['CODEX_HOME'] = str(profile)
 runtime = home / '.local/share/openmodelbridge'
@@ -27,10 +28,10 @@ runtime.mkdir(mode=0o700)
 calls = []
 ports = [19010, 19001, 19002, 19006, 19007]
 native, external = 'gpt-5.4', 'omb/ci/vendor/shared'
-forking = mode in ('fork', 'fork-tui', 'fork-auth', 'confined-fork')
+forking = mode in ('fork', 'fork-tui', 'fork-auth') or mixed
 assert forking or mode in ('resume', 'fixed-rpc', 'fixed-tui', 'picker', 'external', 'tools', 'confined')
 account = None
-if mode in ('fork-auth', 'confined-fork'):
+if mode == 'fork-auth' or mixed:
     from codex_auth import AccountFixture
     native = 'lab-native-a'
     account = AccountFixture(profile)
@@ -38,6 +39,8 @@ if mode in ('fork-auth', 'confined-fork'):
     os.environ['CODEX_CA_CERTIFICATE'] = os.environ['SSL_CERT_FILE']
 native_models = [native, 'lab-native-b'] if account else [native]
 fork_route = [*ROUTE, 0] if account else ROUTE
+if mode == 'confined-repeat':
+    fork_route.extend([1, 0])
 fork_failed = threading.Event()
 external_only = mode in ('external', 'tools', 'confined')
 fixed = None
@@ -374,7 +377,7 @@ console.log(JSON.stringify({ rows: codexModels(JSON.parse(readFileSync(0,'utf8')
   policy: process.argv[1] ? codexWorkspacePolicy(process.argv[1]) : '' }))
 """
     binary = []
-    if mode in ('picker', 'fork-tui', 'fork-auth', 'confined-fork') or external_only:
+    if mode in ('picker', 'fork-tui', 'fork-auth') or mixed or external_only:
         binary = list((lab / 'node_modules/@openai/codex-linux-x64/vendor').glob('*/bin/codex'))
         assert len(binary) == 1 and binary[0].is_file()
     catalog = json.loads(subprocess.check_output(['node', '--input-type=module', '-e', script, *binary],
@@ -393,7 +396,7 @@ console.log(JSON.stringify({ rows: codexModels(JSON.parse(readFileSync(0,'utf8')
                 thread = tid
             run_picker(profile, native_models, models, catalog['policy'], str(binary[0]),
                        app_server, rpc, activate, bridge, calls, fork_failed, 'openai' if account else 'labnative',
-                       confined)
+                       confined, mode == 'confined-repeat')
         if confined:
             disconnect(runtime, bridge)
         assert not fork_failed.is_set() and calls == fork_route

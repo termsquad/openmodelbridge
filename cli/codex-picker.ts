@@ -14,7 +14,7 @@ type ForkController = {
   nativeProvider: 'openai' | 'labnative'
   // Captured by the supervisor before projecting any OMB rows.
   nativeCatalog: unknown
-  resume?: { id: string, parent: string }
+  resume?: { id: string, parent: string, ancestors?: readonly string[] }
   handoff: (thread: string, model: string) => Promise<void>
 }
 type Pending = {
@@ -114,7 +114,11 @@ export class CodexPicker {
     this.native = snapshot.models
     this.initialModel = initialModel ?? snapshot.defaultModel
     destination(this.initialModel, this.native)
-    if (forks?.resume) check(forks.resume.id && forks.resume.parent && forks.resume.id !== forks.resume.parent)
+    if (forks?.resume) {
+      const { id, parent, ancestors = [] } = forks.resume
+      const chain = [id, parent, ...ancestors]
+      check(chain.every(item => typeof item === 'string' && item) && new Set(chain).size === chain.length)
+    }
   }
 
   private get provider() {
