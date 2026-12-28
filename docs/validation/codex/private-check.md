@@ -1,5 +1,9 @@
 # Repeated switches and the private CheaperInference check
 
+Historical evidence for `c80d55c`. The single-request check and its
+commands have been retired. Use the [interactive guest](guest.md) for
+current validation.
+
 The Linux x64 CLI pin remains 0.180.0. The installed account package
 continues to reject Codex activation. Two different checks cover history
 and external connectivity. Never use a real account in a loopback test.
