@@ -2,7 +2,7 @@
 
 **Your favorite models in Claude Code and Codex CLI.**
 
-**Experimental Codex support requires a local Linux archive built from this branch.** See [Codex setup](#codex-setup) and [validation](docs/validation/codex/recovery.md). The original Codex CLI owns sign-in, the terminal and the model picker.
+**Experimental Codex support requires a local Linux archive built from this branch.** See [Codex setup](#codex-setup), the [account trial](docs/validation/codex/account.md) and [resume checks](docs/validation/codex/recovery.md). The original Codex CLI owns sign-in, the terminal and the model picker.
 
 [OpenModelBridge](https://github.com/termsquad/openmodelbridge) is an experimental local extension for the original Claude Code CLI. One Go process routes Messages requests. A TypeScript installer configures the native model picker, a local mod and a compact status line.
 
@@ -24,7 +24,7 @@ With external models connected, type `!omb providers` inside Codex to check conn
 
 The native footer shows the model, available context and token counters for the active Codex thread. Use `/statusline` to customize this terminal. Run `omb codex status-line off` or `omb codex status-line on` separately to change the default for future bridge terminals. Type `!omb status` for the latest reported model usage, cache share and approximate throughput when measurable. Throughput excludes tool turns and short bursts. Neither shortcut requests inference.
 
-Mixed conversations can transfer text and verified `exec_command`, `write_stdin` and `apply_patch` exchanges, including the original arguments, patches and text results. File contents may cross providers. Codex does not rerun previous commands to recover context. Each call needs a matching successful completion and text result. Unsupported tools, attachments, interrupted or compacted histories and missing raw events block handoff. The projected history is limited to 4,096 items and 8 MiB, with each complete turn under 1 MiB. Resume reads up to 64 MiB per original rollout. See the [earlier live trial](docs/validation/codex/paired.md) for what was verified with real accounts.
+Mixed conversations can transfer text and verified `exec_command`, `write_stdin` and `apply_patch` exchanges, including the original arguments, patches and text results. Code Mode supports a single successful nested command when its nonempty output matches the visible end of the corresponding `exec` result. File contents and tool code may cross providers. Codex does not rerun previous commands to recover context. Unsupported tools, attachments, interrupted or compacted histories and missing raw events block handoff. The projected history is limited to 4,096 items and 8 MiB, with each complete turn under 1 MiB. Resume reads up to 64 MiB per original rollout.
 
 ### Resume a mixed conversation
 

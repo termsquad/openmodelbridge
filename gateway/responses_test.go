@@ -23,6 +23,14 @@ func codexRequest(g *gateway, id, fields string) *httptest.ResponseRecorder {
 func TestCodexPatchHistory(t *testing.T) {
 	call := `{"type":"custom_tool_call","name":"apply_patch","call_id":"c","input":"patch"}`
 	result := `{"type":"custom_tool_call_output","call_id":"c","output":"ok"}`
+	var codeMode responseRequest
+	execCall := strings.Replace(call, "apply_patch", "exec", 1)
+	if err := json.Unmarshal([]byte("{"+prompt[:len(prompt)-1]+","+execCall+","+result+"]}"), &codeMode); err != nil {
+		t.Fatal(err)
+	}
+	if body, names := codeMode.messages(); body == nil || len(names) != 0 {
+		t.Fatal("Code Mode history must stay historical")
+	}
 	for _, pair := range []string{
 		call + "," + result,
 		call + "," + strings.Replace(result, "custom_tool_call", "function_call", 1),

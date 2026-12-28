@@ -144,8 +144,8 @@ func (r responseRequest) messages() (obj, map[string]functionName) {
 			}
 			var input any
 			if item.Type == "custom_tool_call" {
-				// Historical patches never register a callable tool on the destination.
-				if item.Name != "apply_patch" || item.Namespace != "" || item.Input == nil || *item.Input == "" || item.Arguments != "" {
+				// Historical custom calls never register a callable tool on the destination.
+				if (item.Name != "apply_patch" && item.Name != "exec") || item.Namespace != "" || item.Input == nil || *item.Input == "" || item.Arguments != "" {
 					return nil, nil
 				}
 				input = obj{"input": *item.Input}

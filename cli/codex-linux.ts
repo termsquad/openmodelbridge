@@ -57,6 +57,18 @@ export function workspace(binary: string) {
       lstatSync(cwd + '/.codex', { throwIfNoEntry: false })) throw Error('Unsafe Codex workspace.')
 }
 
+// The official npm distribution bundles this executable alongside Codex.
+// Mount that file alone when the package lives under the hidden home.
+function codeModeMount(binary: string) {
+  const helper = join(dirname(binary), 'codex-code-mode-host')
+  const stat = lstatSync(helper, { throwIfNoEntry: false })
+  if (!stat) return []
+  if (!stat.isFile() || stat.nlink !== 1 || realpathSync(helper) !== helper ||
+      stat.uid !== lstatSync(binary).uid || stat.mode & 0o022 || !(stat.mode & 0o111))
+    throw Error('Unsafe Codex Code Mode host.')
+  return ['--ro-bind', helper, helper]
+}
+
 // Expose the selected profile to Codex without mounting the rest of the user's home.
 export function nativeCommand(binary: string, profile: string, args: string[], server: boolean) {
   const cwd = process.cwd()
@@ -65,7 +77,8 @@ export function nativeCommand(binary: string, profile: string, args: string[], s
     throw Error('Unsafe native argument.')
   return ['bwrap', '--unshare-user', '--unshare-pid', '--die-with-parent',
     '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/var/tmp',
-    '--tmpfs', '/home', '--bind', profile, profile, '--ro-bind', binary, binary, '--bind', cwd, cwd, '--chdir', cwd,
+    '--tmpfs', '/home', '--bind', profile, profile, '--ro-bind', binary, binary, ...codeModeMount(binary),
+    '--bind', cwd, cwd, '--chdir', cwd,
     '--', binary, ...args, '-c', 'features.hooks=false', '-c', 'features.plugins=false',
     '-c', 'features.skip_host_skill_discovery=true',
     '-c', 'default_permissions="omb-workspace"', '-c', 'permissions.omb-workspace.extends=":workspace"',

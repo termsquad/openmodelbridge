@@ -7,6 +7,31 @@ const text = value => [{ type: 'text', text: value }]
 const model = 'omb/ci/vendor/model'
 const accepted = { action: 'accept', content: { share: 'Share context' } }
 
+test('developer tool declarations stay local on live handoff and verified resume', async () => {
+  const declaration = { type: 'additional_tools', id: 'local', role: 'developer', tools: [{ name: 'local_only' }] }
+  const h = new TextHandoff()
+  h.start(text('question'))
+  h.raw(declaration)
+  h.item({ type: 'agentMessage', text: 'answer' })
+  h.complete('completed')
+  const record = payload => JSON.stringify({ type: 'response_item', payload })
+  await h.deliver(async items => {
+    assert.deepEqual(items.map(i => i.role), ['user', 'assistant'])
+    const lines = [declaration, ...items].map(record).join('\n')
+    new TextHandoff().restore(projectHistory(lines, 2), h.receipt())
+  })
+  for (const bad of [{ role: 'assistant' }, { tools: {} }, { call_id: 'a' }, { output: 'extra' }]) {
+    const item = { ...declaration, ...bad }
+    const other = new TextHandoff()
+    other.start(text('question'))
+    other.raw(item)
+    other.item({ type: 'agentMessage', text: 'answer' })
+    other.complete('completed')
+    assert.equal(other.ready, false)
+    assert.throws(() => projectHistory(record(item), 2))
+  }
+})
+
 test('completed patches and terminal input survive verified history without becoming new commands', async () => {
   for (const [kind, name, args] of [
     ['custom_tool_call', 'apply_patch', { input: '*** Begin Patch\n*** End Patch' }],
@@ -33,6 +58,27 @@ test('completed patches and terminal input survive verified history without beco
         new TextHandoff().restore(projectHistory(lines, 4), h.receipt())
       })
     }
+  }
+})
+
+test('Code Mode needs a single successful nested command and matching visible output', async () => {
+  const call = { type: 'custom_tool_call', name: 'exec', input: 'text(await tools.exec_command({cmd:"pwd"}))', call_id: 'p' }
+  const command = { type: 'commandExecution', id: 'inner', status: 'completed', exitCode: 0, aggregatedOutput: 'fixture\n' }
+  const result = { type: 'custom_tool_call_output', call_id: 'p', output: 'Output:\nfixture\n' }
+  for (const fault of ['', 'failed', 'missing', 'parallel', 'twice', 'mismatch', 'orphan', 'hidden', 'image']) {
+    const h = new TextHandoff()
+    h.start(text('read'))
+    h.raw(call)
+    if (fault === 'parallel') h.raw({ ...call, call_id: 'other' })
+    if (fault !== 'missing') h.item({ ...command, exitCode: fault === 'failed' ? 1 : 0,
+      aggregatedOutput: fault === 'hidden' ? null : command.aggregatedOutput })
+    if (fault === 'twice') h.item({ ...command, id: 'second' })
+    h.raw({ ...result, call_id: fault === 'orphan' ? 'other' : 'p', output: fault === 'mismatch' ? 'notfixture' :
+      [{ type: fault === 'image' ? 'input_image' : 'input_text', text: 'Output:' }, { type: 'input_text', text: 'fixture\n' }] })
+    h.item({ type: 'agentMessage', text: 'done' })
+    h.complete('completed')
+    assert.equal(h.ready, !fault, fault)
+    if (!fault) await h.deliver(async items => assert.deepEqual(items.slice(1, -1), [call, result]))
   }
 })
 
@@ -119,6 +165,22 @@ test('handoff requires a matching confirmation and enables the relay only during
   assert.equal(f.session.externalThread, undefined)
   await f.session.close()
   assert.deepEqual(f.ops, ['codex-start', 'codex-leave'])
+})
+
+test('refreshing the mixed picker during consent never asks OpenAI for the companion provider', async () => {
+  const f = await fixture()
+  const id = await f.select()
+  await f.receive('client', { id: 8, method: 'model/list', params: { modelProvider: 'omb', limit: 1000 } })
+  assert.deepEqual(f.sent.at(-1), { dest: 'native', msg: { id: 8, method: 'model/list',
+    params: { modelProvider: 'openai', limit: 1000 } } })
+  await f.receive('native', { id: 8, result: { data: [{ id: 'gpt', model: 'gpt', hidden: false, isDefault: true }] } })
+  assert.deepEqual(f.sent.at(-1).msg.result.data.map(row => row.model), ['gpt', model])
+  assert.deepEqual(f.ops, [])
+  await f.receive('client', { id, result: accepted })
+  assert.deepEqual(f.ops, ['codex-start'])
+  await f.receive('client', { id: 9, method: 'model/list', params: { modelProvider: 'other' } })
+  assert.equal(f.sent.at(-1).dest, 'client')
+  assert.ok(f.sent.at(-1).msg.error)
 })
 
 test('a stale confirmation cannot grant access to the external provider', async () => {

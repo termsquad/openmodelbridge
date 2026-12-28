@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs'
 import { StringDecoder } from 'node:string_decoder'
-import { maxItems, toolItem } from './codex-history.js'
+import { localToolDefinitions, maxItems, toolItem } from './codex-history.js'
 import { basename, dirname } from 'node:path'
 import { approvedRollout } from './codex-linux.js'
 import { dir, lockFile } from './platform.js'
@@ -84,7 +84,7 @@ export function projectHistory(lines: string | Iterable<string>, count: number) 
       }
       continue
     }
-    if (type !== 'response_item' || v.type === 'reasoning') continue
+    if (type !== 'response_item' || v.type === 'reasoning' || localToolDefinitions(v)) continue
     // The pinned CLI prepends workspace context as a user-role message.
     // Only the final prompt before the first response can match our digest.
     if (turn && v.type === 'message' && v.role === 'user') {

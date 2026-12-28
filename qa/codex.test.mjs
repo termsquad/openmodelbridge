@@ -2,6 +2,30 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { codexVersion, codexModels, codexWorkspacePolicy } from '../dist/codex.js'
 import { manageProvider } from '../dist/providers.js'
+import { nativeCommand } from '../dist/codex-linux.js'
+import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+
+test('native Codex can launch only a trusted sibling Code Mode host', () => {
+  const root = mkdtempSync(tmpdir() + '/omb-helper-')
+  const binary = root + '/codex'
+  const helper = binary + '-code-mode-host'
+  const args = () => nativeCommand(binary, '/home/test/profile', ['app-server', '--stdio'], true)
+  try {
+    writeFileSync(binary, '', { mode: 0o755 })
+    assert.ok(!args().includes(helper))
+    writeFileSync(helper, '', { mode: 0o755 })
+    const cmd = args()
+    const i = cmd.indexOf(helper)
+    assert.deepEqual(cmd.slice(i - 1, i + 2), ['--ro-bind', helper, helper])
+    assert.ok(!cmd.includes(root))
+    chmodSync(helper, 0o777)
+    assert.throws(args)
+    rmSync(helper)
+    symlinkSync(binary, helper)
+    assert.throws(args)
+  } finally { rmSync(root, { recursive: true }) }
+})
 
 test('Codex pin, catalog isolation and launch guard', () => {
   assert.equal(codexVersion('codex-cli 0.180.0'), '0.180.0')

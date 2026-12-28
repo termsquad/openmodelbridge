@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { CodexCheckpoint } from './codex-resume.js'
-import { fitsTurn, injectTurns, itemBytes, maxHistory, maxItems, toolItem } from './codex-history.js'
+import { fitsTurn, injectTurns, itemBytes, localToolDefinitions, maxHistory, maxItems, toolItem } from './codex-history.js'
 import { confirmation, destination, nativeModels } from './codex-picker.js'
 import type { Settings } from './config.js'
 
@@ -30,7 +30,8 @@ export class TextHandoff {
   private items: Wire[] = []
   private size = 0
   private turnBytes = 0
-  private current?: { replied: boolean, pending: Map<string, { event: string, output: string, done: boolean }> }
+  private current?: { replied: boolean, pending: Map<string, { event: string, output: string, done: boolean }>,
+    codeMode?: { id: string, text?: string } }
   private unsupported = false
   private calls = new Set<string>()
   private hash = createHash('sha256')
@@ -76,17 +77,29 @@ export class TextHandoff {
   raw(item: Wire) {
     const turn = this.current
     check(turn)
-    if (this.unsupported || item.type === 'message' || item.type === 'reasoning') return
+    if (this.unsupported || item.type === 'message' || item.type === 'reasoning' || localToolDefinitions(item)) return
     try { item = toolItem(item) } catch { this.unsupported = true; return }
     const id = item.call_id
     const pending = turn.pending.get(id)
     if (item.name && !this.calls.has(id)) {
+      if (turn.codeMode || (item.name === 'exec' && turn.pending.size)) {
+        this.unsupported = true
+        return
+      }
+      if (item.name === 'exec') turn.codeMode = { id }
       this.calls.add(id)
       turn.pending.set(id, { event: item.name === 'apply_patch' ? 'fileChange' : 'commandExecution',
         output: item.type + '_output', done: false })
       turn.replied = false
-    } else if (pending?.done && item.type === pending.output) turn.pending.delete(id)
-    else this.unsupported = true
+    } else if (pending?.done && item.type === pending.output) {
+      if (turn.codeMode) {
+        const text = turn.codeMode.text
+        const output = item.output.trimEnd()
+        if (!text || id !== turn.codeMode.id || (output !== text && !output.endsWith('\n' + text))) this.unsupported = true
+        turn.codeMode = undefined
+      }
+      turn.pending.delete(id)
+    } else this.unsupported = true
     this.append(item)
   }
 
@@ -94,11 +107,23 @@ export class TextHandoff {
     const turn = this.current
     check(turn)
     if (this.unsupported || item.type === 'userMessage' || item.type === 'reasoning') return
-    const pending = turn.pending.get(item.id)
+    // Code Mode owns the outer call ID. The nested command has its own ID.
+    // Only accept one success between the matching outer call and result.
+    const nested = turn.codeMode
+    const pending = turn.pending.get(nested?.id ?? item.id)
     if (pending && !pending.done && item.type === pending.event && item.status === 'completed' &&
-        (item.type === 'fileChange' || item.exitCode === 0))
+        (item.type === 'fileChange' || item.exitCode === 0)) {
+      if (nested) {
+        if (typeof item.id !== 'string' || !item.id || this.calls.has(item.id) ||
+            typeof item.aggregatedOutput !== 'string' || !item.aggregatedOutput.trim()) {
+          this.unsupported = true
+          return
+        }
+        this.calls.add(item.id)
+        nested.text = item.aggregatedOutput.trimEnd()
+      }
       pending.done = true
-    else if (item.type === 'agentMessage' && !turn.pending.size && typeof item.text === 'string' && item.text) {
+    } else if (item.type === 'agentMessage' && !turn.pending.size && typeof item.text === 'string' && item.text) {
       turn.replied = true
       this.append({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: item.text }] })
     } else this.unsupported = true
@@ -247,6 +272,13 @@ export class PairedSession {
     } else if (method === 'model/list') {
       this.catalog.clear()
       this.until = 0
+      // The TUI refreshes the selected provider after settings change.
+      // Only the isolated companion knows "omb". Rebuild the combined view
+      // from the native catalog and our verified companion rows as at startup.
+      if (a?.modelProvider === 'omb')
+        m = { ...m, params: { ...a, modelProvider: 'openai' } }
+      else if (a?.modelProvider != null && a.modelProvider !== 'openai')
+        return this.reject(id, 'Unknown Codex model provider.')
     } else if (method === 'thread/settings/update') {
       const nested = a.collaborationMode?.settings?.model
       const model = a.model ?? nested
@@ -337,6 +369,7 @@ export class PairedSession {
           }
         }
       } else if (req.method === 'model/list') {
+        if (m.error) return this.reject(id, 'Could not refresh the Codex model list.')
         const { models } = nativeModels(r)
         this.native = models
         if (!this.active && !this.pending) {

@@ -4,6 +4,13 @@ export const maxItems = 4096
 export const maxHistory = 8 * 1024 * 1024
 const batchLimit = 1024 * 1024
 
+// The native app-server advertises its own tools as developer context.
+// Each destination supplies its own definitions, never the source account's.
+export function localToolDefinitions(v: Settings) {
+  return v.type === 'additional_tools' && v.role === 'developer' && Array.isArray(v.tools) &&
+    Object.keys(v).every(key => ['type', 'id', 'role', 'tools'].includes(key))
+}
+
 // Strip wire metadata identically on live transfer and on rollout verification.
 export function toolItem(v: Settings): Settings {
   const { type, name, call_id } = v
@@ -11,7 +18,11 @@ export function toolItem(v: Settings): Settings {
       v.namespace != null || (v.status != null && v.status !== 'completed')) throw Error()
   if ((type === 'function_call_output' || type === 'custom_tool_call_output') && typeof v.output === 'string')
     return { type, call_id, output: v.output }
-  if (type === 'custom_tool_call' && name === 'apply_patch' && typeof v.input === 'string' && v.input)
+  if (type === 'custom_tool_call_output' && Array.isArray(v.output) && v.output.length &&
+      v.output.every(part => part?.type === 'input_text' && typeof part.text === 'string' &&
+        Object.keys(part).every(key => key === 'type' || key === 'text')))
+    return { type, call_id, output: v.output.map(part => part.text).join('\n') }
+  if (type === 'custom_tool_call' && (name === 'apply_patch' || name === 'exec') && typeof v.input === 'string' && v.input)
     return { type, name, input: v.input, call_id }
   if (type === 'function_call' && typeof v.arguments === 'string' && v.arguments.length <= batchLimit) {
     const a = JSON.parse(v.arguments)
