@@ -234,6 +234,12 @@ func TestCodexToolRoundTrip(t *testing.T) {
 	start := strings.Index(stream, `data: {"type":"content_block_start"`)
 	end := strings.Index(stream, `data: {"type":"message_delta"`)
 	duplicate := stream[:end] + strings.ReplaceAll(stream[start:end], `"index":0`, `"index":1`) + stream[end:]
+	reused := httptest.NewRecorder()
+	respondSSE(reused, strings.NewReader(stream), tools, input.Input...)
+	if body := reused.Body.String(); !strings.Contains(body, "response.completed") ||
+		strings.Contains(body, `"call_id":"c"`) || !strings.Contains(body, `"call_id":"call_`) {
+		t.Fatal("an earlier call ID was reused in the new response")
+	}
 	for _, s := range []string{stream, strings.Split(stream, "data: {\"type\":\"message_stop\"}")[0], strings.Replace(stream, "exec_command", "unknown", 1), duplicate, strings.Replace(stream, "tool_use\"}", "max_tokens\"}", 1)} {
 		w := httptest.NewRecorder()
 		respondSSE(w, strings.NewReader(s), tools)

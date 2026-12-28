@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -52,7 +53,7 @@ func (r responseRequest) messages() (obj, map[string]functionName) {
 	}
 	max := r.Max
 	if max == 0 {
-		max = 4096
+		max = 8192
 	}
 	out := obj{"stream": true, "max_tokens": max}
 	names := make(map[string]functionName)
@@ -97,7 +98,9 @@ func (r responseRequest) messages() (obj, map[string]functionName) {
 	}
 	system := r.Instructions
 	pending := map[string]string{}
+	wireIDs := map[string]string{}
 	seen := map[string]bool{}
+	serial := 0
 	for _, item := range r.Input {
 		if item.Status != "" && item.Status != "completed" {
 			return nil, nil
@@ -139,7 +142,7 @@ func (r responseRequest) messages() (obj, map[string]functionName) {
 			if item.Namespace != "" {
 				wire = item.Namespace + "__" + item.Name
 			}
-			if !validID.MatchString(item.Call) || seen[item.Call] {
+			if !validID.MatchString(item.Call) || pending[item.Call] != "" {
 				return nil, nil
 			}
 			var input any
@@ -157,14 +160,21 @@ func (r responseRequest) messages() (obj, map[string]functionName) {
 				}
 				input = json.RawMessage(item.Arguments)
 			}
-			seen[item.Call], pending[item.Call] = true, item.Type+"_output"
-			appendBlock("assistant", obj{"type": "tool_use", "id": item.Call, "name": wire, "input": input})
+			// Older histories may reuse an ID after the previous result. Keep
+			// each pair distinct in the outgoing copy without editing the rollout.
+			id := item.Call
+			for seen[id] {
+				serial++
+				id = "omb_call_" + strconv.Itoa(serial)
+			}
+			seen[id], wireIDs[item.Call], pending[item.Call] = true, id, item.Type+"_output"
+			appendBlock("assistant", obj{"type": "tool_use", "id": id, "name": wire, "input": input})
 		case "function_call_output", "custom_tool_call_output":
 			if pending[item.Call] != item.Type || item.Output == nil {
 				return nil, nil
 			}
 			delete(pending, item.Call)
-			appendBlock("user", obj{"type": "tool_result", "tool_use_id": item.Call, "content": *item.Output})
+			appendBlock("user", obj{"type": "tool_result", "tool_use_id": wireIDs[item.Call], "content": *item.Output})
 		default:
 			return nil, nil
 		}

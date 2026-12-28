@@ -13,7 +13,7 @@ import (
 
 // Stream text immediately. Hold the bounded group of tool calls until the
 // provider confirms the stop reason and ends the message successfully.
-func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionName) {
+func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionName, history ...responseItem) {
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		reject(w, 500)
@@ -50,10 +50,17 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 	var item obj
 	var calls []obj
 	callIDs := map[string]bool{}
+	previous := map[string]bool{}
+	for _, prior := range history {
+		if prior.Call != "" {
+			previous[prior.Call] = true
+		}
+	}
 	callBytes := 0
 	var part strings.Builder
-	var event, data, kind, itemID string
-	var began, ended, hasTool bool
+	var data strings.Builder
+	var event, kind, itemID string
+	var began, ended, hasTool, limited bool
 	index, in, out, cached := 0, 0, 0, 0
 	for scan.Scan() {
 		line := scan.Text()
@@ -61,15 +68,21 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 			event = strings.TrimSpace(line[6:])
 			continue
 		}
-		if strings.HasPrefix(line, "data:") {
-			if data != "" {
+		if line == "data" || strings.HasPrefix(line, "data:") {
+			value := strings.TrimPrefix(strings.TrimPrefix(line, "data"), ":")
+			if data.Len()+len(value)+1 > 1<<20 {
 				failure = "Malformed provider event."
 				return
 			}
-			data = line[5:]
+			data.WriteString(strings.TrimPrefix(value, " "))
+			data.WriteByte('\n')
 			continue
 		}
-		if line != "" || data == "" {
+		if line != "" {
+			continue
+		}
+		if data.Len() == 0 {
+			event = ""
 			continue
 		}
 		var e struct {
@@ -95,11 +108,12 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 				Output int `json:"output_tokens"`
 			}
 		}
-		if json.Unmarshal([]byte(data), &e) != nil || (event != "" && event != e.Type) {
+		if json.Unmarshal([]byte(data.String()), &e) != nil || (event != "" && event != e.Type) {
 			failure = "Malformed provider event."
 			return
 		}
-		event, data = "", ""
+		event = ""
+		data.Reset()
 		if e.Type == "ping" {
 			continue
 		}
@@ -146,7 +160,12 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 					return
 				}
 				callIDs[e.Block.ID] = true
-				item = obj{"id": itemID, "type": "function_call", "call_id": e.Block.ID, "name": fn.Name, "arguments": ""}
+				callID := e.Block.ID
+				if previous[callID] {
+					callID = "call_" + itemID
+				}
+				previous[callID] = true
+				item = obj{"id": itemID, "type": "function_call", "call_id": callID, "name": fn.Name, "arguments": ""}
 				if fn.Namespace != "" {
 					item["namespace"] = fn.Namespace
 				}
@@ -213,7 +232,8 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 			if item != nil || index == 0 {
 				return
 			}
-			if (hasTool && e.Delta.Stop != "tool_use") || (!hasTool && e.Delta.Stop != "end_turn") {
+			limited = !hasTool && e.Delta.Stop == "max_tokens"
+			if (hasTool && e.Delta.Stop != "tool_use") || (!hasTool && !limited && e.Delta.Stop != "end_turn") {
 				failure = "Unexpected stop reason from provider."
 				return
 			}
@@ -241,7 +261,13 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 				resp["usage"] = obj{"input_tokens": in, "output_tokens": out, "total_tokens": in + out,
 					"input_tokens_details": obj{"cached_tokens": cached}}
 			}
-			complete = send("completed", obj{"response": resp})
+			if limited {
+				resp["status"] = "incomplete"
+				resp["incomplete_details"] = obj{"reason": "max_output_tokens"}
+				complete = send("incomplete", obj{"response": resp})
+			} else {
+				complete = send("completed", obj{"response": resp})
+			}
 			return
 		default:
 			failure = "Unsupported provider event."

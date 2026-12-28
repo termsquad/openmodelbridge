@@ -178,7 +178,7 @@ func (s *gateway) responses(w http.ResponseWriter, r *http.Request) {
 		reject(w, 502)
 		return
 	}
-	respondSSE(w, res.Body, tools)
+	respondSSE(w, res.Body, tools, input.Input...)
 }
 
 func (s *gateway) mockCodexResponse(w http.ResponseWriter, r *http.Request, body []byte) {
