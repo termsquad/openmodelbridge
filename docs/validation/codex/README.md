@@ -59,6 +59,8 @@ native turn and a model catalog check succeeded independently of OMB.
 The [confined transport checks](confinement.md) use the real `omb` menu
 with four synthetic keys and isolate the external app-server during a
 round trip through the native picker.
+The [repeated handoff and private check](private-check.md) covers a
+second round trip and a separate, one-request CheaperInference probe.
 
 ## Remaining activation criteria
 
