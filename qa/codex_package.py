@@ -25,6 +25,9 @@ for standalone in ((True,) if loopback else (True, False)):
     assert command.is_symlink() and run(command, '--version').stdout.strip() == 'codex-cli 0.180.0'
     assert 'Not logged in' in dialog([str(command), 'login', 'status'], 'Not logged in', '')
     assert bridge_profile.is_dir()
+    for mode in ('off', 'on'):
+        assert 'Codex metrics are ' + mode in dialog([str(menu), 'codex', 'status-line', mode], 'Reopen codex', '')
+        assert json.loads((app / 'codex-status-line-mode.json').read_text()) == mode
     assert 'Connect a provider' in dialog([str(command)], 'Connect a provider', '')
     if standalone:
         assert not native_profile.exists()
@@ -66,7 +69,7 @@ for standalone in ((True,) if loopback else (True, False)):
                 data = record.read_text()
                 assert record.stat().st_mode & 0o077 == 0
                 assert all(t not in data for t in ('FIRST_MARKER', 'OMB_OK', 'WORKSPACE_TEXT',
-                                                   'input.txt', 'edited.txt', 'fixture-', 'NATIVE_OK'))
+                                                   'input.txt', 'edited.txt', 'patched.txt', 'fixture-', 'NATIVE_OK'))
             assert 'OpenModelBridge is on' in dialog([str(menu), 'codex', 'on'], 'Reopen codex', '')
             assert 'Logged in using ChatGPT' in dialog([str(command), 'login', 'status'], 'Logged in using ChatGPT', '')
     (app / 'codex-mode.json').write_text('"corrupt"')

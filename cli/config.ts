@@ -69,14 +69,14 @@ export function parseCommand(args: string): [string, number] {
 }
 
 export type Speed = { Tokens: number; TPS: number }
-export function render(input: Settings, speed?: Speed) {
+export function render(input: Settings, speed?: Speed, native?: 'OpenAI') {
   const id = String(input.model?.id ?? 'unknown').replace(/[^a-zA-Z0-9._:/-]/g, '')
   const [, code, external] = /^omb\/(ci|cc|rp|fw)\/(.+)$/.exec(id) ?? []
   const provider = code
     ? names[codes.indexOf(code)]
-    : id.startsWith('claude-')
+    : native ?? (id.startsWith('claude-')
       ? 'Anthropic'
-      : 'Unknown'
+      : 'Unknown')
   const parts = [provider, external ?? id]
   const ctx = input.context_window ?? {}
   if (

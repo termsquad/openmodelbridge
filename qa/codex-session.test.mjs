@@ -7,6 +7,58 @@ const text = value => [{ type: 'text', text: value }]
 const model = 'omb/ci/vendor/model'
 const accepted = { action: 'accept', content: { share: 'Share context' } }
 
+test('completed patches and terminal input survive verified history without becoming new commands', async () => {
+  for (const [kind, name, args] of [
+    ['custom_tool_call', 'apply_patch', { input: '*** Begin Patch\n*** End Patch' }],
+    ['function_call', 'apply_patch', { arguments: '{"input":"patch"}' }],
+    ['function_call', 'write_stdin', { arguments: '{"session_id":1,"chars":"y"}' }],
+  ]) {
+    const call = { type: kind, name, ...args, call_id: 'p' }
+    const done = { type: name === 'apply_patch' ? 'fileChange' : 'commandExecution',
+      status: 'completed', exitCode: 0, id: 'p' }
+    const output = { type: kind + '_output', call_id: 'p', output: 'ok' }
+    for (const fault of ['', 'failed', 'mismatch', 'wrong-kind', 'namespace']) {
+      const h = new TextHandoff()
+      h.start(text('change'))
+      h.raw(fault === 'namespace' ? { ...call, namespace: 'other' } : call)
+      h.item(fault === 'failed' ? { ...done, status: 'failed' } : fault === 'mismatch' ? { ...done, id: 'q' } : done)
+      h.raw(fault === 'wrong-kind' ? { ...output, type: kind === 'function_call'
+        ? 'custom_tool_call_output' : 'function_call_output' } : output)
+      h.item({ type: 'agentMessage', text: 'done' })
+      h.complete('completed')
+      assert.equal(h.ready, !fault)
+      if (!fault) await h.deliver(async items => {
+        assert.deepEqual(items.slice(1, -1), [call, output])
+        const lines = items.map(payload => JSON.stringify({ type: 'response_item', payload })).join('\n')
+        new TextHandoff().restore(projectHistory(lines, 4), h.receipt())
+      })
+    }
+  }
+})
+
+test('long histories transfer in complete turns and cannot retry a partial injection', async () => {
+  const h = new TextHandoff()
+  for (let n = 0; n < 300; n++) {
+    h.start(text(String(n)))
+    h.item({ type: 'agentMessage', text: 'a'.repeat(5000) })
+    h.complete('completed')
+  }
+  const rows = []
+  await h.deliver(async items => {
+    assert.ok(Buffer.byteLength(JSON.stringify(items)) <= 2 ** 20)
+    assert.equal(items[0].role, 'user')
+    assert.equal(items.at(-1).role, 'assistant')
+    rows.push(...items)
+  })
+  assert.equal(rows.length, 600)
+  const restored = new TextHandoff()
+  restored.restore(rows, h.receipt())
+  let attempts = 0
+  await assert.rejects(restored.deliver(async () => { if (++attempts === 2) throw Error() }))
+  await assert.rejects(restored.deliver(async () => { attempts++ }))
+  assert.equal(attempts, 2)
+})
+
 async function fixture() {
   const sent = [], transfers = [], ops = []
   let time = 0

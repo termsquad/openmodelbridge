@@ -214,6 +214,7 @@ async function configure(codex: boolean) {
     console.log('Codex manages ChatGPT sign-in. Use codex login in a separate terminal.')
     await providerMenu(state)
     console.log('Ready. Open codex in a project directory and use /model.')
+    console.log('With external models connected, use !omb providers and !omb status inside Codex.')
     return
   }
   if (!firstInstall && !installed) await line(true)

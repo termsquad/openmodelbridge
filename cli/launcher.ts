@@ -3,7 +3,7 @@ import { dir, profile } from './platform.js'
 import { json, write } from './runtime.js'
 
 // Keep this independent of picker refreshes, profile settings and runtime upgrades.
-type Client = 'claude' | 'codex'
+type Client = 'claude' | 'codex' | 'codex-status-line'
 
 export function integrationMode(client: Client): 'on' | 'off' {
   const modeFile = dir + '/' + client + '-mode.json'

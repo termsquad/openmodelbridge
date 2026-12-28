@@ -54,7 +54,7 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 	var part strings.Builder
 	var event, data, kind, itemID string
 	var began, ended, hasTool bool
-	index, in, out := 0, 0, 0
+	index, in, out, cached := 0, 0, 0, 0
 	for scan.Scan() {
 		line := scan.Text()
 		if strings.HasPrefix(line, "event:") {
@@ -77,7 +77,9 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 			Index   int
 			Message struct {
 				Usage struct {
-					Input int `json:"input_tokens"`
+					Input  int `json:"input_tokens"`
+					Read   int `json:"cache_read_input_tokens"`
+					Create int `json:"cache_creation_input_tokens"`
 				}
 			}
 			Block struct {
@@ -114,7 +116,11 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 				return
 			}
 			began = true
-			in = e.Message.Usage.Input
+			u := e.Message.Usage
+			if u.Input < 0 || u.Read < 0 || u.Create < 0 || u.Input > 1<<30 || u.Read > 1<<30 || u.Create > 1<<30 {
+				return
+			}
+			in, cached = u.Input+u.Read+u.Create, u.Read
 			if !send("created", obj{"response": obj{"id": id, "status": "in_progress"}}) {
 				return
 			}
@@ -231,8 +237,9 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 				}
 			}
 			resp := obj{"id": id, "status": "completed"}
-			if in > 0 && out > 0 {
-				resp["usage"] = obj{"input_tokens": in, "output_tokens": out, "total_tokens": in + out}
+			if in > 0 && out > 0 && out <= 1<<30 {
+				resp["usage"] = obj{"input_tokens": in, "output_tokens": out, "total_tokens": in + out,
+					"input_tokens_details": obj{"cached_tokens": cached}}
 			}
 			complete = send("completed", obj{"response": resp})
 			return

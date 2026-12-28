@@ -37,6 +37,7 @@ type responseTool struct {
 
 type responseItem struct {
 	Type, Role, Name, Namespace, Arguments, ID, Status, Phase string
+	Input                                                     *string
 	Call                                                      string `json:"call_id"`
 	Output                                                    *string
 	Content                                                   []struct{ Type, Text string }
@@ -95,10 +96,13 @@ func (r responseRequest) messages() (obj, map[string]functionName) {
 		messages[len(messages)-1]["content"] = blocks
 	}
 	system := r.Instructions
-	pending := map[string]bool{}
+	pending := map[string]string{}
 	seen := map[string]bool{}
 	for _, item := range r.Input {
 		if item.Status != "" && item.Status != "completed" {
+			return nil, nil
+		}
+		if item.Input != nil && item.Type != "custom_tool_call" {
 			return nil, nil
 		}
 		switch item.Type {
@@ -127,7 +131,7 @@ func (r responseRequest) messages() (obj, map[string]functionName) {
 					return nil, nil
 				}
 			}
-		case "function_call":
+		case "function_call", "custom_tool_call":
 			if len(pending) > 0 && role == "user" {
 				return nil, nil
 			}
@@ -135,15 +139,28 @@ func (r responseRequest) messages() (obj, map[string]functionName) {
 			if item.Namespace != "" {
 				wire = item.Namespace + "__" + item.Name
 			}
-			fn, ok := names[wire]
-			if !ok || fn.Name != item.Name || fn.Namespace != item.Namespace || !validID.MatchString(item.Call) || seen[item.Call] ||
-				!json.Valid([]byte(item.Arguments)) || !strings.HasPrefix(strings.TrimSpace(item.Arguments), "{") {
+			if !validID.MatchString(item.Call) || seen[item.Call] {
 				return nil, nil
 			}
-			seen[item.Call], pending[item.Call] = true, true
-			appendBlock("assistant", obj{"type": "tool_use", "id": item.Call, "name": wire, "input": json.RawMessage(item.Arguments)})
-		case "function_call_output":
-			if !pending[item.Call] || item.Output == nil {
+			var input any
+			if item.Type == "custom_tool_call" {
+				// Historical patches never register a callable tool on the destination.
+				if item.Name != "apply_patch" || item.Namespace != "" || item.Input == nil || *item.Input == "" || item.Arguments != "" {
+					return nil, nil
+				}
+				input = obj{"input": *item.Input}
+			} else {
+				fn, ok := names[wire]
+				if !ok || fn.Name != item.Name || fn.Namespace != item.Namespace ||
+					!json.Valid([]byte(item.Arguments)) || !strings.HasPrefix(strings.TrimSpace(item.Arguments), "{") {
+					return nil, nil
+				}
+				input = json.RawMessage(item.Arguments)
+			}
+			seen[item.Call], pending[item.Call] = true, item.Type+"_output"
+			appendBlock("assistant", obj{"type": "tool_use", "id": item.Call, "name": wire, "input": input})
+		case "function_call_output", "custom_tool_call_output":
+			if pending[item.Call] != item.Type || item.Output == nil {
 				return nil, nil
 			}
 			delete(pending, item.Call)

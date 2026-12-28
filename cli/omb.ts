@@ -17,17 +17,19 @@ if (process.argv[1]) await main()
 async function main() {
   const [, , command, mode] = process.argv
   const providers = command === 'providers' && (process.argv.length === 3 || process.argv.length === 5)
+  const line = command === 'codex' && mode === 'status-line' && process.argv.length === 5 &&
+    ['on', 'off'].includes(process.argv[4])
   const toggle = (command === 'claude' || command === 'codex') &&
     process.argv.length === 4 && (mode === 'on' || mode === 'off')
   if (
-    (process.argv.length !== 2 && command !== 'update' && !toggle && !providers) ||
+    (process.argv.length !== 2 && command !== 'update' && !toggle && !providers && !line) ||
     process.env.CODEX_THREAD_ID ||
-    ((toggle || providers) && process.env.CLAUDECODE) ||
+    ((toggle || providers || line) && process.env.CLAUDECODE) ||
     !process.stdin.isTTY ||
     !process.stdout.isTTY ||
     !process.stderr.isTTY
   ) {
-    console.error('Use omb, omb providers, omb claude on|off, omb codex on|off or omb update in a private terminal.')
+    console.error('Use omb, omb providers, omb claude on|off, omb codex [status-line] on|off or omb update in a private terminal.')
     process.exit(1)
   }
   let release: (() => void) | undefined
@@ -37,7 +39,7 @@ async function main() {
     if (existsSync(removing)) throw Error()
     checkPairShell()
     if (!codexGuest) selectProfile()
-    else if (command && !providers && !(toggle && command === 'codex')) throw Error()
+    else if (command && !providers && !line && !(toggle && command === 'codex')) throw Error()
     if (providers) {
       if (!codexGuest) installation()
       const state = await ensure()
@@ -55,7 +57,7 @@ async function main() {
         console.log(codes[i], names[i], '·', status, '·', current.Available[i] ? item.Models?.length ?? 0 : 0, 'models')
       }
       console.log('Use omb providers <refresh|disable|enable|disconnect> <code>. Run omb to connect.')
-    } else if (toggle) {
+    } else if (toggle || line) {
       if (!codexGuest) {
         installation()
         checkLauncher()
@@ -66,6 +68,13 @@ async function main() {
         }
         if (command === 'claude' && !json(dir + '/install.json').original) throw Error()
       }
+      if (line) {
+        const value = process.argv[4] === 'on' ? 'on' : 'off'
+        setIntegrationMode('codex-status-line', value)
+        console.log('Codex metrics are ' + value + '. Reopen codex to apply.')
+        return
+      }
+      if (!toggle) throw Error()
       setIntegrationMode(command, mode)
       const original = command === 'codex' ? 'original Codex' : 'original Claude Code'
       const profile = mode === 'on' ? 'OpenModelBridge' : original
@@ -76,7 +85,7 @@ async function main() {
     // Never print control responses, terminal input or arbitrary exception details.
     console.error(error instanceof Error && error.message === versionError
       ? versionError
-      : toggle ? 'Could not switch profiles. Check the installation and terminal environment.'
+      : toggle || line ? 'Could not switch preferences. Check the installation and terminal environment.'
       : command === 'update'
         ? 'Update blocked. Check the installation and terminal environment.'
         : 'Could not finish provider setup. Check the gateway and provider access.')

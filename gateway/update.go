@@ -363,6 +363,7 @@ func (s *gateway) applyUpdate(ctx context.Context, version, claude string) strin
 		import './candidate/retire.js'
 		import './candidate/codex-launch.js'
 		import './candidate/codex-session.js'
+		import './candidate/codex-controls.js'
 		import './candidate/ws/index.js'
 		for (const ext of ['py', 'mjs']) {
 			if (!readFileSync('candidate/codex-guest.' + ext).length) throw Error()

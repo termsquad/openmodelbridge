@@ -131,6 +131,10 @@ export class CodexPicker {
     return this.thread
   }
 
+  get terminal() {
+    return { thread: this.thread, model: this.current, idle: !this.failed && this.activeTurn === undefined && !this.pending }
+  }
+
   get externalResume() {
     if (this.failed || this.thread || this.provider !== 'omb') return undefined
     return this.forks?.resume

@@ -79,7 +79,8 @@ class Provider(BaseHTTPRequestHandler):
                 assert all(str(body['messages']).count(t) == 1 for t in
                            ('FIRST_MARKER', 'SHARED_MARKER', 'LAST_MARKER', 'RESUMED_MARKER', 'NEXT_PROVIDER'))
             blocks = [b for m in body['messages'] for b in m['content']]
-            expected = ['call_native'] + (['call_external'] if 'external' in tool_steps else [])
+            expected = ['call_native', 'call_patch'] + (['call_external'] if 'external' in tool_steps else [])
+            assert [b['input']['input'] for b in blocks if b.get('name') == 'apply_patch'] == [patch]
             assert [b['id'] for b in blocks if b['type'] == 'tool_use'] == expected
             assert [b['tool_use_id'] for b in blocks if b['type'] == 'tool_result'] == expected
             assert 'WORKSPACE_TEXT' in str([b['content'] for b in blocks if b['type'] == 'tool_result'])
@@ -116,6 +117,9 @@ class Provider(BaseHTTPRequestHandler):
                       dict(type='message_delta', delta=dict(stop_reason='end_turn'), usage=dict(output_tokens=2)),
                       dict(type='message_stop')]:
             self.wfile.write(('data: ' + json.dumps(event) + '\n\n').encode())
+
+
+patch = '*** Begin Patch\n*** Add File: patched.txt\n+patch-ok\n*** End Patch'
 
 
 class Native(BaseHTTPRequestHandler):
@@ -172,6 +176,18 @@ class Native(BaseHTTPRequestHandler):
             event('response.completed', response=dict(id='resp_tool', status='completed', output=[item]))
             return
         assert 'WORKSPACE_TEXT' in str(body['input'])
+        if 'patch' not in tool_steps:
+            mixed_calls.pop()
+            tool_steps.append('patch')
+            item = dict(type='custom_tool_call', id='ctc_patch', call_id='call_patch', name='apply_patch',
+                        status='completed', input=patch)
+            event('response.created', response=dict(id='resp_patch'))
+            event('response.output_item.added', output_index=0, item={**item, 'input': '', 'status': 'in_progress'})
+            event('response.custom_tool_call_input.delta', output_index=0, item_id=item['id'], delta=patch)
+            event('response.output_item.done', output_index=0, item=item)
+            event('response.completed', response=dict(id='resp_patch', status='completed', output=[item]))
+            return
+        assert [b['call_id'] for b in body['input'] if b['type'] == 'custom_tool_call_output'] == ['call_patch']
         rid = 'resp_' + str(len(mixed_calls))
         item = dict(type='message', id='msg_' + rid, role='assistant', phase='final_answer',
                     content=[dict(type='output_text', text='NATIVE_OK')])
@@ -179,7 +195,8 @@ class Native(BaseHTTPRequestHandler):
         event('response.output_item.added', output_index=0, item={**item, 'content': []})
         event('response.output_text.delta', output_index=0, content_index=0, delta='NATIVE_OK')
         event('response.output_item.done', output_index=0, item=item)
-        event('response.completed', response=dict(id=rid, status='completed', output=[item]))
+        event('response.completed', response=dict(id=rid, status='completed', output=[item],
+              usage=dict(input_tokens=42, output_tokens=7, total_tokens=49)))
 
 
 def paired_terminal(native, during_session=None):
@@ -195,6 +212,10 @@ def paired_terminal(native, during_session=None):
     del os.environ['CODEX_HOME']
     configure(native, ['lab-native'], 0, 'features.enable_request_compression = false',
               selected=0, native_provider='openai')
+    catalog = native / 'models.json'
+    models = json.loads(catalog.read_text())
+    models['models'][0]['apply_patch_tool_type'] = 'freeform'
+    catalog.write_text(json.dumps(models))
     subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
                     '-nodes', '-days', '1', '-subj', '/CN=workspace', '-addext', 'subjectAltName=IP:127.0.0.1',
                     '-addext', 'basicConstraints=critical,CA:FALSE', '-keyout', 'workspace.key',
@@ -209,10 +230,27 @@ def paired_terminal(native, during_session=None):
         try:
             wait_for(fd, 'Codex')
             terminal.read(fd, 1)
+            submit(fd, '!omb providers')
+            wait_for(fd, 'OpenModelBridge', 'CheaperInference', 'Close')
+            os.write(fd, b'\r')
+            terminal.read(fd, .5)
+            assert not mixed_calls
+            print('PASS provider menu inside the original terminal without inference')
             submit(fd, 'FIRST_MARKER')
-            wait_for(fd, 'NATIVE_OK')
+            try:
+                wait_for(fd, 'NATIVE_OK')
+            except AssertionError:
+                print('Initial turn progress', len(mixed_calls), len(tool_steps), (workspace / 'patched.txt').exists())
+                raise
             terminal.read(fd, .6)
-            print('PASS initial ChatGPT turn')
+            assert (workspace / 'patched.txt').read_text().strip() == 'patch-ok'
+            print('PASS initial ChatGPT turn with a native patch')
+            submit(fd, '!omb status')
+            wait_for(fd, 'OpenModelBridge', 'lab-native', '42tokensin', '7tokensout')
+            os.write(fd, b'\r')
+            terminal.read(fd, .5)
+            assert mixed_calls == ['native']
+            print('PASS local token usage without inference')
             if during_session:
                 during_session()
             def pick(name):
@@ -296,7 +334,26 @@ def paired_terminal(native, during_session=None):
                     wait_for(fd, 'OMB_OK')
                     assert mixed_calls[-1] == label
                 assert len(mixed_calls) == 9
+                assert (workspace / 'patched.txt').read_text().strip() == 'patch-ok'
                 print('PASS all four external mock providers and ChatGPT in the packaged picker')
+                terminal.read(fd, .6)
+                submit(fd, '!omb providers')
+                wait_for(fd, 'OpenModelBridge', 'CheaperInference', 'Close')
+                def choose(index):
+                    for _ in range(index):
+                        os.write(fd, b'\x1b[B')
+                        terminal.read(fd, .1)
+                    os.write(fd, b'\r')
+                choose(1)
+                wait_for(fd, 'Disable', 'Disconnect')
+                choose(3)
+                wait_for(fd, 'ClaudeCodeandCodex', 'Cancel', 'Confirm')
+                choose(1)
+                wait_for(fd, 'CheaperInferenceisdisabled')
+                choose(0)
+                terminal.read(fd, .6)
+                assert len(mixed_calls) == 9
+                print('PASS shared provider disabled after an explicit local confirmation')
                 submit(fd, '/exit')
                 assert os.waitpid(pid, 0)[1] == 0
                 pid = None
@@ -318,7 +375,8 @@ def wait_for(fd, *tokens):
     raise AssertionError(('missing terminal state', tokens, [
         tag for tag in ('error', 'trust', 'Codex', 'connected', 'profile', 'failed', 'closed', 'CheaperInference',
                         'OpenModelBridge', 'Select', 'first', 'second', 'other', 'Unable', 'login',
-                        'provider') if tag.lower() in screen.lower()]))
+                        'provider', 'patch', 'approve', 'allow', 'queued', 'working', 'tokens', 'Close', '42',
+                        'proceed', 'turn', 'cancel') if tag.lower() in screen.lower()]))
 
 
 def submit(fd, value):

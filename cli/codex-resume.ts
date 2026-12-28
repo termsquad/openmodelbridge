@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
-import { lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs'
+import { StringDecoder } from 'node:string_decoder'
+import { maxItems, toolItem } from './codex-history.js'
 import { basename, dirname } from 'node:path'
 import { approvedRollout } from './codex-linux.js'
 import { dir, lockFile } from './platform.js'
@@ -30,7 +32,7 @@ export function resumeRecord(request: string): Saved {
   const id = valid(request === '--last' ? load(last()).id : request)
   const data = load(record(id))
   if (data.id !== id || data.workspace !== scope() || !Number.isSafeInteger(data.count) ||
-      data.count < 2 || data.count > 256 || !/^[0-9a-f]{64}$/.test(data.digest) ||
+      data.count < 2 || data.count > maxItems || !/^[0-9a-f]{64}$/.test(data.digest) ||
       !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,139}$/.test(data.model)) throw Error()
   const x = data.external
   if (x && (!/^session-[a-zA-Z0-9]{6}$/.test(x.profile) || !valid(x.thread) ||
@@ -39,14 +41,37 @@ export function resumeRecord(request: string): Saved {
   return data
 }
 
+function* rollout(file: string) {
+  const fd = openSync(file, 'r')
+  try {
+    const { size } = fstatSync(fd)
+    if (size > 64 * 1024 * 1024) throw Error()
+    const buf = Buffer.alloc(65536)
+    const decoder = new StringDecoder('utf8')
+    let tail = ''
+    for (let pos = 0; pos < size;) {
+      const n = readSync(fd, buf, 0, Math.min(buf.length, size - pos), pos)
+      if (!n) throw Error()
+      pos += n
+      const lines = (tail + decoder.write(buf.subarray(0, n))).split('\n')
+      tail = lines.pop()!
+      if (tail.length > 4 * 1024 * 1024) throw Error()
+      yield* lines
+    }
+    if (fstatSync(fd).size !== size) throw Error()
+    yield tail + decoder.end()
+  } finally { closeSync(fd) }
+}
+
 // Read only the selected, CLI-owned rollout. Rebuild the same allowlisted
 // projection used at handoff. No projected item can leave before verification.
-export function projectHistory(lines: string, count: number) {
+export function projectHistory(lines: string | Iterable<string>, count: number) {
   const items: Settings[] = []
   let turn: string | undefined
   let prompt: string | undefined
-  for (const line of lines.split('\n')) {
+  for (const line of typeof lines === 'string' ? lines.split('\n') : lines) {
     if (!line) continue
+    if (items.length > maxItems) throw Error()
     const { type, payload: v } = JSON.parse(line)
     if (type === 'compacted') throw Error()
     if (type === 'event_msg') {
@@ -77,13 +102,9 @@ export function projectHistory(lines: string, count: number) {
       const kind = v.role === 'user' ? 'input_text' : 'output_text'
       if (v.content.length !== 1 || v.content[0].type !== kind || typeof v.content[0].text !== 'string') throw Error()
       items.push({ type: 'message', role: v.role, content: [{ type: kind, text: v.content[0].text }] })
-    } else if (v.type === 'function_call' && v.name === 'exec_command' && !v.namespace)
-      items.push({ type: v.type, name: v.name, arguments: v.arguments, call_id: v.call_id })
-    else if (v.type === 'function_call_output' && typeof v.output === 'string')
-      items.push({ type: v.type, call_id: v.call_id, output: v.output })
-    else throw Error()
+    } else items.push(toolItem(v))
   }
-  if (turn) throw Error()
+  if (turn || items.length > maxItems) throw Error()
   // An external profile may already contain the native prefix.
   return items.slice(-count)
 }
@@ -127,8 +148,7 @@ export class CodexCheckpoint {
     const read = (profile: string, id: string, count: number) => {
       const root = profile + '/sessions'
       const file = root + '/' + approvedRollout(root, id)
-      if (lstatSync(file).size > 16 * 1024 * 1024) throw Error()
-      return projectHistory(readFileSync(file, 'utf8'), count)
+      return projectHistory(rollout(file), count)
     }
     const x = this.resume.external
     const native = read(this.nativeHome, this.id, x?.prefix ?? this.resume.count)

@@ -20,6 +20,32 @@ func codexRequest(g *gateway, id, fields string) *httptest.ResponseRecorder {
 	return w
 }
 
+func TestCodexPatchHistory(t *testing.T) {
+	call := `{"type":"custom_tool_call","name":"apply_patch","call_id":"c","input":"patch"}`
+	result := `{"type":"custom_tool_call_output","call_id":"c","output":"ok"}`
+	for _, pair := range []string{
+		call + "," + result,
+		call + "," + strings.Replace(result, "custom_tool_call", "function_call", 1),
+		strings.Replace(call, "apply_patch", "other", 1) + "," + result,
+		call + "," + result + "," + result,
+	} {
+		var req responseRequest
+		if err := json.Unmarshal([]byte("{"+prompt[:len(prompt)-1]+","+pair+"]}"), &req); err != nil {
+			t.Fatal(err)
+		}
+		body, names := req.messages()
+		if pair == call+","+result {
+			data, _ := json.Marshal(body)
+			if len(names) != 0 || !strings.Contains(string(data), `"input":{"input":"patch"}`) ||
+				!strings.Contains(string(data), `"tool_use_id":"c"`) {
+				t.Fatal("patch history changed the available tools or lost the result")
+			}
+		} else if body != nil {
+			t.Fatal("unmatched or unknown patch accepted")
+		}
+	}
+}
+
 func TestCodexAdmission(t *testing.T) {
 	g, hits := sessionFixture(t)
 	register(t, g, "s", cheaperID)
@@ -153,6 +179,17 @@ data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"outpu
 data: {"type":"message_stop"}
 
 `
+
+func TestCodexCacheUsage(t *testing.T) {
+	stream := strings.Replace(textStream, `"input_tokens":3`, `"input_tokens":3,"cache_read_input_tokens":5,"cache_creation_input_tokens":2`, 1)
+	w := httptest.NewRecorder()
+	respondSSE(w, strings.NewReader(stream), nil)
+	for _, field := range []string{`"input_tokens":10`, `"cached_tokens":5`, `"total_tokens":11`} {
+		if !strings.Contains(w.Body.String(), field) {
+			t.Fatal("missing usage field", field)
+		}
+	}
+}
 
 func TestCodexStreamFailureReasons(t *testing.T) {
 	for _, trial := range []struct{ stream, reason string }{

@@ -12,13 +12,25 @@ import { externalServer, nativeCommand } from '../dist/codex-linux.js'
 import { PairedSession } from '../dist/codex-session.js'
 import { CodexCheckpoint } from '../dist/codex-resume.js'
 import { CodexPicker } from '../dist/codex-picker.js'
+import { CodexControls } from '../dist/codex-controls.js'
+import { integrationMode } from '../dist/launcher.js'
+import { syncPicker } from '../dist/preferences.js'
 import { control, ensure, guard } from '../dist/runtime.js'
-import { codexGuest } from '../dist/platform.js'
+import { codexGuest, selectProfile } from '../dist/platform.js'
 
 const [, , mode, binary, fd, initial] = process.argv
 guard()
 if (!codexGuest && !accountBuild) process.exit(1)
 const { WebSocketServer } = createRequire(import.meta.url)(accountBuild ? './ws/index.js' : 'ws')
+
+function controlsFor(session, socket) {
+  return new CodexControls(() => session.terminal, m => socket.send(JSON.stringify(m)), control, async () => {
+    if (accountBuild) {
+      selectProfile()
+      await syncPicker()
+    }
+  })
+}
 
 function profile(rows) {
   const models = rows.map(({ model, displayName }, i) => ({
@@ -38,6 +50,8 @@ function profile(rows) {
 model = ${JSON.stringify(models[0].slug)}
 model_catalog_json = ${JSON.stringify(catalog)}
 model_provider = "omb"
+${integrationMode('codex-status-line') === 'on'
+    ? 'tui.status_line = ["model", "context-remaining", "total-input-tokens", "total-output-tokens"]' : ''}
 check_for_update_on_startup = false
 web_search = "disabled"
 approval_policy = { granular = { sandbox_approval = false, rules = false, mcp_elicitations = false, request_permissions = false, skill_approval = false } }
@@ -95,7 +109,7 @@ function authenticated() {
 }
 
 async function pair(socket, initial) {
-  let session
+  let session, controls
   const servers = {}
   const pending = new Map()
   let queue = Promise.resolve()
@@ -112,7 +126,10 @@ async function pair(socket, initial) {
   function send(side, message) {
     if (closed) throw Error()
     const line = JSON.stringify(message)
-    if (side === 'client') socket.send(line)
+    if (side === 'client') {
+      controls.observe(message)
+      socket.send(line)
+    }
     else servers[side].stdin.write(line + '\n')
   }
   function rpc(side, method, params) {
@@ -138,7 +155,10 @@ async function pair(socket, initial) {
         return
       }
       if (!session && side === 'external' && m.method && m.id == null) return
-      queue = queue.then(() => session.receive(side, m)).catch(close)
+      queue = queue.then(async () => {
+        if (side === 'client' && await controls.client(m)) return
+        await session.receive(side, m)
+      }).catch(close)
     } catch { close() }
   }
   function attach(side, proc) {
@@ -163,6 +183,7 @@ async function pair(socket, initial) {
       allowProviderModelFallback: false, ephemeral: false, experimentalRawEvents: true, cwd: process.cwd() })
     const checkpoint = accountBuild ? new CodexCheckpoint(nativeHome, process.argv[6]) : undefined
     session = new PairedSession(send, rpc, control, models, external, undefined, checkpoint)
+    controls = controlsFor(session, socket)
     const [cmd, ...args] = nativeCommand(binary, nativeHome, ['app-server', '--stdio'], true)
     attach('native', spawn(cmd, args, { env: nativeEnv, stdio: ['pipe', 'pipe', 'ignore'] }))
     socket.on('message', data => receive('client', data))
@@ -177,14 +198,20 @@ function observe() {
   sockets.once('connection', socket => {
     if (initial.startsWith('paired:')) return pair(socket, initial.slice(7))
     const picker = new CodexPicker(control, undefined, initial)
+    const controls = controlsFor(picker, socket)
     const proc = externalServer(binary, picker)
     let queue = Promise.resolve()
     function forward(side, line) {
       queue = queue.then(async () => {
-        const local = await picker.receive(side, JSON.parse(line))
+        const m = JSON.parse(line)
+        if (side === 'client' && await controls.client(m)) return
+        const local = await picker.receive(side, m)
         if (local === false) return
         if (local && 'error' in local) return socket.send(JSON.stringify(local))
-        if (side === 'server') socket.send(line)
+        if (side === 'server') {
+          controls.observe(m)
+          socket.send(line)
+        }
         else proc.stdin.write(line + '\n')
         if (local) socket.send(JSON.stringify(local))
       }).catch(() => process.exit(1))

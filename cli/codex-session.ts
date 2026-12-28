@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { CodexCheckpoint } from './codex-resume.js'
+import { fitsTurn, injectTurns, itemBytes, maxHistory, maxItems, toolItem } from './codex-history.js'
 import { confirmation, destination, nativeModels } from './codex-picker.js'
 import type { Settings } from './config.js'
 
@@ -28,7 +29,8 @@ function check(value: unknown): asserts value {
 export class TextHandoff {
   private items: Wire[] = []
   private size = 0
-  private current?: { replied: boolean, pending: Map<string, boolean> }
+  private turnBytes = 0
+  private current?: { replied: boolean, pending: Map<string, { event: string, output: string, done: boolean }> }
   private unsupported = false
   private calls = new Set<string>()
   private hash = createHash('sha256')
@@ -42,7 +44,7 @@ export class TextHandoff {
   restore(items: Wire[], expected: { count: number, digest: string }) {
     check(!this.count && items.length === expected.count)
     for (const item of items) {
-      if (item.type === 'function_call') this.calls.add(item.call_id)
+      if (item.type === 'function_call' || item.type === 'custom_tool_call') this.calls.add(item.call_id)
       this.append(item)
     }
     check(this.receipt().digest === expected.digest)
@@ -52,11 +54,12 @@ export class TextHandoff {
 
   private append(item: Wire) {
     if (this.unsupported) return
-    const data = JSON.stringify(item)
-    this.hash.update(data)
-    this.count++
-    this.size += Buffer.byteLength(data)
-    if (this.size > 2 ** 20 || this.items.length >= 256) this.unsupported = true
+    const bytes = itemBytes(item)
+    if (item.role === 'user') this.turnBytes = 0
+    this.turnBytes += bytes
+    this.size += bytes
+    this.hash.update(JSON.stringify(item))
+    if (++this.count > maxItems || this.size > maxHistory || !fitsTurn(this.turnBytes)) this.unsupported = true
     else this.items.push(item)
   }
 
@@ -74,30 +77,27 @@ export class TextHandoff {
     const turn = this.current
     check(turn)
     if (this.unsupported || item.type === 'message' || item.type === 'reasoning') return
+    try { item = toolItem(item) } catch { this.unsupported = true; return }
     const id = item.call_id
-    if (item.type === 'function_call' && item.name === 'exec_command' && !item.namespace &&
-        typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,180}$/.test(id) && !this.calls.has(id) &&
-        typeof item.arguments === 'string' && item.arguments.length <= 2 ** 20) {
-      try {
-        if (typeof JSON.parse(item.arguments)?.cmd !== 'string') throw Error()
-      } catch { this.unsupported = true; return }
+    const pending = turn.pending.get(id)
+    if (item.name && !this.calls.has(id)) {
       this.calls.add(id)
-      turn.pending.set(id, false)
+      turn.pending.set(id, { event: item.name === 'apply_patch' ? 'fileChange' : 'commandExecution',
+        output: item.type + '_output', done: false })
       turn.replied = false
-      this.append({ type: 'function_call', name: item.name, arguments: item.arguments, call_id: id })
-    } else if (item.type === 'function_call_output' && turn.pending.get(id) && typeof item.output === 'string') {
-      turn.pending.delete(id)
-      this.append({ type: 'function_call_output', call_id: id, output: item.output })
-    } else this.unsupported = true
+    } else if (pending?.done && item.type === pending.output) turn.pending.delete(id)
+    else this.unsupported = true
+    this.append(item)
   }
 
   item(item: Wire) {
     const turn = this.current
     check(turn)
     if (this.unsupported || item.type === 'userMessage' || item.type === 'reasoning') return
-    if (item.type === 'commandExecution' && turn.pending.get(item.id) === false &&
-        item.status === 'completed' && item.exitCode === 0)
-      turn.pending.set(item.id, true)
+    const pending = turn.pending.get(item.id)
+    if (pending && !pending.done && item.type === pending.event && item.status === 'completed' &&
+        (item.type === 'fileChange' || item.exitCode === 0))
+      pending.done = true
     else if (item.type === 'agentMessage' && !turn.pending.size && typeof item.text === 'string' && item.text) {
       turn.replied = true
       this.append({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: item.text }] })
@@ -114,8 +114,8 @@ export class TextHandoff {
 
   async deliver(send: (items: Wire[]) => Promise<unknown>) {
     check(this.ready)
-    if (this.items.length) await send(this.items)
-    this.size = 0
+    try { await injectTurns(this.items, send) }
+    catch (error) { this.unsupported = true; throw error }
     this.items = []
   }
 }
@@ -148,6 +148,10 @@ export class PairedSession {
   get externalThread() {
     return !this.failed && this.admitted && this.active?.side === 'external' &&
       !this.pending && !this.declined ? this.ids.external : undefined
+  }
+
+  get terminal() {
+    return { thread: this.ids.native, model: this.current, idle: !this.failed && !this.active && !this.pending }
   }
 
   async close() {
@@ -326,9 +330,8 @@ export class PairedSession {
             this.history.restore(items, resume)
             if (resume.external) {
               this.checkpoint.invalidate()
-              await this.rpc('native', 'thread/inject_items', {
-                threadId: r.thread.id, items: items.slice(resume.external.prefix),
-              })
+              await injectTurns(items.slice(resume.external.prefix), batch =>
+                this.rpc('native', 'thread/inject_items', { threadId: r.thread.id, items: batch }))
               this.checkpoint.save(this.history.receipt(), this.current)
             }
           }
