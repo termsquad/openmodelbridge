@@ -1,18 +1,23 @@
-// Private guest only. Codex owns the terminal, the picker and all turn input.
-import { writeFileSync } from 'node:fs'
+// Codex owns the terminal, the picker and all turn input.
+import { existsSync, realpathSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { Socket } from 'node:net'
 import { createInterface } from 'node:readline'
-import { WebSocketServer } from 'ws'
+import { createRequire } from 'node:module'
+import { accountBuild } from '../dist/target.js'
 import { codexModels, codexWorkspacePolicy } from '../dist/codex.js'
-import { externalServer } from '../dist/codex-linux.js'
+import { externalServer, nativeCommand } from '../dist/codex-linux.js'
+import { PairedSession } from '../dist/codex-session.js'
 import { CodexPicker } from '../dist/codex-picker.js'
 import { control, ensure, guard } from '../dist/runtime.js'
 import { codexGuest } from '../dist/platform.js'
 
 const [, , mode, binary, fd, initial] = process.argv
 guard()
-if (!codexGuest) process.exit(1)
+if (!codexGuest && !accountBuild) process.exit(1)
+const { WebSocketServer } = createRequire(import.meta.url)(accountBuild ? './ws/index.js' : 'ws')
 
 function profile(rows) {
   const models = rows.map(({ model, displayName }, i) => ({
@@ -72,11 +77,103 @@ async function preflight() {
   }
 }
 
+const nativeHome = accountBuild ? process.env.HOME + '/.local/share/openmodelbridge-codex/native' : process.env.HOME + '/.codex'
+const nativeEnv = { HOME: process.env.HOME, CODEX_HOME: nativeHome, LANG: 'C.UTF-8', TERM: process.env.TERM,
+  PATH: '/usr/local/bin:/usr/bin:/bin' }
+
+function authenticated() {
+  if (!existsSync(nativeHome)) return false
+  if (realpathSync(nativeHome) !== nativeHome) throw Error()
+  const check = spawnSync(binary, ['login', 'status'], {
+    cwd: nativeHome, env: nativeEnv, timeout: 10000, encoding: 'utf8',
+  })
+  const status = check.stdout + check.stderr
+  if (check.status === 1 && status.includes('Not logged in')) return false
+  if (check.status !== 0 || !status.includes('Logged in using ChatGPT')) throw Error()
+  return true
+}
+
+async function pair(socket, initial) {
+  let session
+  const servers = {}
+  const pending = new Map()
+  let queue = Promise.resolve()
+  let closed = false
+  function close() {
+    if (closed) return
+    closed = true
+    for (const proc of Object.values(servers)) proc.kill()
+    if (session) session.close().catch(() => {})
+    socket.terminate()
+  }
+  socket.once('close', close)
+  socket.once('error', close)
+  function send(side, message) {
+    if (closed) throw Error()
+    const line = JSON.stringify(message)
+    if (side === 'client') socket.send(line)
+    else servers[side].stdin.write(line + '\n')
+  }
+  function rpc(side, method, params) {
+    return new Promise((resolve, reject) => {
+      const id = 'omb-local-' + randomUUID()
+      const timer = setTimeout(() => { pending.delete(id); reject(Error()) }, 15000)
+      timer.unref()
+      pending.set(id, { side, resolve, reject, timer })
+      send(side, { method, params, id })
+    })
+  }
+  function receive(side, line) {
+    if (closed) return
+    try {
+      const m = JSON.parse(line)
+      if (typeof m.id === 'string' && m.id.startsWith('omb-local-')) {
+        const call = pending.get(m.id)
+        if (!call || call.side !== side || m.method) return close()
+        clearTimeout(call.timer)
+        pending.delete(m.id)
+        if (m.error || !m.result) call.reject(Error())
+        else call.resolve(m.result)
+        return
+      }
+      if (!session && side === 'external' && m.method && m.id == null) return
+      queue = queue.then(() => session.receive(side, m)).catch(close)
+    } catch { close() }
+  }
+  function attach(side, proc) {
+    servers[side] = proc
+    proc.once('exit', close)
+    proc.once('error', close)
+    proc.stdin.on('error', close)
+    createInterface({ input: proc.stdout }).on('line', line => receive(side, line))
+  }
+  // Pause the TUI while the isolated companion initializes. Never send
+  // account RPCs, account metadata or native configuration to that server.
+  socket.pause()
+  try {
+    attach('external', externalServer(binary, { get externalThread() { return session?.externalThread } }))
+    await rpc('external', 'initialize', { clientInfo: { name: 'openmodelbridge', version: '1.0' },
+      capabilities: { experimentalApi: true } })
+    send('external', { method: 'initialized' })
+    const catalog = await rpc('external', 'model/list', { limit: 1000 })
+    if (catalog.nextCursor) throw Error()
+    const models = catalog.data.filter(m => !m.hidden && m.id === m.model && m.model.startsWith('omb/'))
+    const external = await rpc('external', 'thread/start', { model: initial, modelProvider: 'omb',
+      allowProviderModelFallback: false, ephemeral: false, cwd: process.cwd() })
+    session = new PairedSession(send, rpc, control, models, external)
+    const [cmd, ...args] = nativeCommand(binary, nativeHome, ['app-server', '--stdio'], true)
+    attach('native', spawn(cmd, args, { env: nativeEnv, stdio: ['pipe', 'pipe', 'ignore'] }))
+    socket.on('message', data => receive('client', data))
+    socket.resume()
+  } catch { close() }
+}
+
 function observe() {
   const peer = new Socket({ fd: Number(fd), readable: true, writable: true })
   const server = createServer()
   const sockets = new WebSocketServer({ server, perMessageDeflate: false })
   sockets.once('connection', socket => {
+    if (initial.startsWith('paired:')) return pair(socket, initial.slice(7))
     const picker = new CodexPicker(control, undefined, initial)
     const proc = externalServer(binary, picker)
     let queue = Promise.resolve()
@@ -107,12 +204,17 @@ try {
   } else if (mode === 'catalog') {
     await ensure()
     const rows = codexModels(await control('catalog'))
+    const signedIn = authenticated()
     if (!rows.length) {
+      if (signedIn) process.exit(3)
       console.error('Connect a provider with omb before opening Codex.')
       process.exit(2)
     }
     profile(rows)
-    process.stdout.write(rows[0].model)
+    process.stdout.write((signedIn ? 'paired:' : '') + rows[0].model)
+  } else if (mode === 'native' && authenticated()) {
+    const command = nativeCommand(binary, nativeHome, [], true)
+    process.exit(spawnSync(command[0], command.slice(1), { env: nativeEnv, stdio: 'inherit' }).status ?? 1)
   } else process.exit(2)
 } catch {
   console.error('Could not start the isolated Codex session.')

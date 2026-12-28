@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 import { existsSync } from 'node:fs'
 import { manageProvider } from './providers.js'
-import { codexBlocked } from './codex.js'
+import { accountBuild } from './target.js'
 import { names, codes, parseCommand } from './config.js'
 import { syncPicker, removing } from './preferences.js'
 import { checkLauncher, checkPairShell, codexGuest, guard, selectProfile, lockFile } from './platform.js'
-import { control, ensure } from './runtime.js'
+import { control, dir, ensure, json } from './runtime.js'
 import { providerMenu, slots, ask } from './install.js'
 import { update } from './update.js'
 import { installation, versionError } from './compatibility.js'
-import { setClaudeMode } from './launcher.js'
+import { setIntegrationMode } from './launcher.js'
 
 // The updater imports this entry point without invoking the CLI.
 if (process.argv[1]) await main()
@@ -17,12 +17,8 @@ if (process.argv[1]) await main()
 async function main() {
   const [, , command, mode] = process.argv
   const providers = command === 'providers' && (process.argv.length === 3 || process.argv.length === 5)
-  if (command === 'codex') {
-    console.error(codexBlocked)
-    process.exitCode = 1
-    return
-  }
-  const toggle = command === 'claude' && process.argv.length === 4 && (mode === 'on' || mode === 'off')
+  const toggle = (command === 'claude' || command === 'codex') &&
+    process.argv.length === 4 && (mode === 'on' || mode === 'off')
   if (
     (process.argv.length !== 2 && command !== 'update' && !toggle && !providers) ||
     process.env.CODEX_THREAD_ID ||
@@ -31,7 +27,7 @@ async function main() {
     !process.stdout.isTTY ||
     !process.stderr.isTTY
   ) {
-    console.error('Use omb, omb providers, omb claude on, omb claude off or omb update in a private terminal.')
+    console.error('Use omb, omb providers, omb claude on|off, omb codex on|off or omb update in a private terminal.')
     process.exit(1)
   }
   let release: (() => void) | undefined
@@ -41,7 +37,7 @@ async function main() {
     if (existsSync(removing)) throw Error()
     checkPairShell()
     if (!codexGuest) selectProfile()
-    else if (command && !providers) throw Error()
+    else if (command && !providers && !(toggle && command === 'codex')) throw Error()
     if (providers) {
       if (!codexGuest) installation()
       const state = await ensure()
@@ -60,18 +56,27 @@ async function main() {
       }
       console.log('Use omb providers <refresh|disable|enable|disconnect> <code>. Run omb to connect.')
     } else if (toggle) {
-      installation()
-      checkLauncher()
-      setClaudeMode(mode)
-      const profile = mode === 'on' ? 'OpenModelBridge' : 'original Claude Code'
-      console.log(`OpenModelBridge is ${mode}. Reopen claude to use the ${profile} profile.`)
+      if (!codexGuest) {
+        installation()
+        checkLauncher()
+        if (command === 'codex' && (!accountBuild || !existsSync(dir + '/codex.json'))) {
+          console.error('Use npx openmodelbridge setup codex first.')
+          process.exitCode = 1
+          return
+        }
+        if (command === 'claude' && !json(dir + '/install.json').original) throw Error()
+      }
+      setIntegrationMode(command, mode)
+      const original = command === 'codex' ? 'original Codex' : 'original Claude Code'
+      const profile = mode === 'on' ? 'OpenModelBridge' : original
+      console.log(`OpenModelBridge is ${mode}. Reopen ${command} to use the ${profile} profile.`)
     } else if (command === 'update') await update()
     else await providerMenu(await ensure())
   } catch (error) {
     // Never print control responses, terminal input or arbitrary exception details.
     console.error(error instanceof Error && error.message === versionError
       ? versionError
-      : toggle ? 'Could not switch Claude Code profiles. Check the installation and terminal environment.'
+      : toggle ? 'Could not switch profiles. Check the installation and terminal environment.'
       : command === 'update'
         ? 'Update blocked. Check the installation and terminal environment.'
         : 'Could not finish provider setup. Check the gateway and provider access.')

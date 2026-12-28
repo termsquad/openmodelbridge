@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { codexBlocked } from './codex.js'
 import { privatePair, profileDir, selectProfile } from './platform.js'
 import { existsSync, readFileSync } from 'node:fs'
 import { type Speed, codes, names, parseCommand, readyLabel, render } from './config.js'
@@ -15,11 +14,11 @@ async function main() {
     return
   }
   if (!op || op === '--help' || op === '-h') {
-    console.log('OpenModelBridge\n  npx openmodelbridge setup\n  omb\n  omb providers\n  omb claude off\n  omb claude on\n  omb update\n  npx openmodelbridge@latest update\n  npx openmodelbridge uninstall')
+    console.log('OpenModelBridge\n  npx openmodelbridge setup\n  npx openmodelbridge setup codex\n  omb\n  omb providers\n  omb claude off\n  omb claude on\n  omb codex off\n  omb codex on\n  omb update\n  npx openmodelbridge@latest update\n  npx openmodelbridge uninstall')
     return
   }
-  if (op === 'setup' && process.argv.length > 3) {
-    console.error(args === 'codex' ? codexBlocked : 'Use npx openmodelbridge setup without arguments.')
+  if (op === 'setup' && process.argv.length > 3 && !(process.argv.length === 4 && args === 'codex')) {
+    console.error('Use npx openmodelbridge setup or npx openmodelbridge setup codex.')
     process.exitCode = 1
     return
   }
@@ -28,7 +27,7 @@ async function main() {
   if (op !== 'setup' && op !== 'uninstall' && existsSync(dir + '/install.json')) selectProfile()
   switch (op) {
     case 'setup':
-      return setup()
+      return setup(args === 'codex')
     case 'update':
       return update()
     case 'uninstall':
@@ -145,7 +144,7 @@ main().catch((e) => {
   // Do not surface arbitrary subprocess output, request contents or SDK errors.
   console.error(
     e instanceof Error &&
-      /^(Activation blocked|Use |Unsupported platform|Unsupported Claude|Existing |Removal pending|Memory-only|Configuration changed|Close all Claude sessions|Cannot start|Gateway unavailable|Request refused|Session |No consent|Unresolved)/.test(
+      /^(Activation blocked|Use |Unsupported platform|Unsupported Claude|Unsupported Codex|Existing |Removal pending|Memory-only|Configuration changed|Close all Claude sessions|Cannot start|Gateway unavailable|Request refused|Session |No consent|Unresolved)/.test(
         e.message,
       )
       ? e.message.split('\n')[0]

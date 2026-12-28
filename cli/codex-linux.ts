@@ -1,8 +1,7 @@
-// External-only research launcher. The account package does not activate this path.
-import { spawn } from 'node:child_process'
-import { accessSync, constants, globSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { accessSync, constants, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync } from 'node:fs'
 import { createServer, Server } from 'node:net'
-import { dirname } from 'node:path'
+import { dirname, join, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { codexVersion } from './codex.js'
 import { relayCodex } from './codex-relay.js'
@@ -13,6 +12,68 @@ import { accountBuild } from './target.js'
 const namespace = () => readlinkSync('/proc/self/ns/net')
 const helper = fileURLToPath(import.meta.url)
 const privateProbe = codexGuest && privatePair && !accountBuild
+
+export function protectedCodexDirectory(path: string) {
+  if (!lstatSync(path, { throwIfNoEntry: false })) mkdirSync(path, { mode: 0o700 })
+  const stat = lstatSync(path)
+  if (!stat.isDirectory() || stat.uid !== process.getuid!() || stat.mode & 0o077 ||
+      realpathSync(path) !== path) throw Error('Existing Codex profile is unsafe.')
+}
+
+export function checkCodex(binary: string) {
+  if (/^\/(?:var\/)?tmp\//.test(binary))
+    throw Error('Activation blocked. Install Codex outside temporary directories.')
+  if (existsSync('/etc/codex') || !isAbsolute(binary) || realpathSync(binary) !== binary ||
+      !lstatSync(binary).isFile() || lstatSync(binary).mode & 0o022 || binary.startsWith(dir + '/'))
+    throw Error('Activation blocked. Check the original Codex executable and managed policies.')
+  const tmp = mkdtempSync('/tmp/omb-version-')
+  try {
+    codexVersion(execFileSync(binary, ['--version'], { encoding: 'utf8', timeout: 10000,
+      env: { HOME: tmp, PATH: '/usr/local/bin:/usr/bin:/bin' }, stdio: ['ignore', 'pipe', 'pipe'] }).trim())
+  } finally { rmSync(tmp, { recursive: true, force: true }) }
+}
+
+export function codexBinary(command: string) {
+  let binary = realpathSync(command)
+  if (binary.endsWith('/bin/codex.js')) {
+    const root = dirname(dirname(binary))
+    const vendor = 'vendor/x86_64-unknown-linux-musl/bin/codex'
+    const installed = [join(root, vendor), join(root, '../codex-linux-x64', vendor),
+      join(root, 'node_modules/@openai/codex-linux-x64', vendor)].find(existsSync)
+    if (!installed) throw Error('Activation blocked. Cannot find the native Codex binary.')
+    binary = realpathSync(installed)
+  }
+  checkCodex(binary)
+  run('/usr/bin/python3', '--version')
+  return binary
+}
+
+export function workspace(binary: string) {
+  const cwd = process.cwd()
+  const privatePaths = [dir, home + '/.codex', home + '/.claude', home + '/.local/share/openmodelbridge-claude',
+    home + '/.local/share/openmodelbridge-codex', home + '/.local/bin', binary]
+  if (realpathSync(cwd) !== cwd || !cwd.startsWith(home + '/') ||
+      privatePaths.some(p => p === cwd || p.startsWith(cwd + '/') || cwd.startsWith(p + '/')) ||
+      lstatSync(cwd + '/.codex', { throwIfNoEntry: false })) throw Error('Unsafe Codex workspace.')
+}
+
+// Expose the selected profile to Codex without mounting the rest of the user's home.
+export function nativeCommand(binary: string, profile: string, args: string[], server: boolean) {
+  const cwd = process.cwd()
+  if (accountBuild) workspace(binary)
+  if (!server && args.some(a => /^(-c|--config|-C|--cd|-s|--sandbox|--dangerously|--yolo|--profile|-p|--remote|--add-dir|--enable)/.test(a)))
+    throw Error('Unsafe native argument.')
+  return ['bwrap', '--unshare-user', '--unshare-pid', '--die-with-parent',
+    '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/var/tmp',
+    '--tmpfs', '/home', '--bind', profile, profile, '--ro-bind', binary, binary, '--bind', cwd, cwd, '--chdir', cwd,
+    '--', binary, ...args, '-c', 'features.hooks=false', '-c', 'features.plugins=false',
+    '-c', 'features.skip_host_skill_discovery=true',
+    '-c', 'default_permissions="omb-workspace"', '-c', 'permissions.omb-workspace.extends=":workspace"',
+    '-c', 'permissions.omb-workspace.filesystem={":root"="deny",":minimal"="read",":tmpdir"="deny",":slash_tmp"="deny",' +
+      JSON.stringify(binary) + '="read"}',
+    '-c', 'permissions.omb-workspace.network.enabled=false',
+    ...(server ? ['-c', 'model_provider="openai"', '-c', 'check_for_update_on_startup=false'] : [])]
+}
 
 // A fork can reference earlier ancestors. Resolve only IDs verified by
 // the supervisor at each handoff. Never mount the native profile.
@@ -30,13 +91,17 @@ export function approvedRollout(root: string, id: string) {
   return matches[0]
 }
 
-export function externalServer(binary: string, picker: CodexPicker) {
+export function externalServer(binary: string, picker: Pick<CodexPicker, 'externalThread'> & Partial<Pick<CodexPicker, 'externalResume'>>) {
   guard()
   checkPairShell()
-  const profile = home + '/.local/share/openmodelbridge-codex'
+  const profile = accountBuild ? process.env.CODEX_HOME! : home + '/.local/share/openmodelbridge-codex'
   const cwd = process.cwd()
-  if ((!lab && (!privateProbe || picker.externalResume)) || realpathSync(binary) !== binary || realpathSync(profile) !== profile ||
-      process.env.CODEX_HOME !== profile || cwd === '/' || cwd.startsWith(home + '/') ||
+  if (accountBuild) {
+    workspace(binary)
+    if (dirname(profile) !== home + '/.local/share/openmodelbridge-codex/terminal') throw Error('Invalid terminal profile.')
+  }
+  if ((!lab && ((!privateProbe && !accountBuild) || picker.externalResume)) || realpathSync(binary) !== binary || realpathSync(profile) !== profile ||
+      process.env.CODEX_HOME !== profile || cwd === '/' || (!accountBuild && cwd.startsWith(home + '/')) ||
       home.startsWith(cwd + '/') || cwd === home) throw Error('Invalid external profile.')
   if (lstatSync(profile + '/auth.json', { throwIfNoEntry: false })) throw Error('External profile has credentials.')
   codexVersion(run(binary, '--version'))
@@ -62,8 +127,8 @@ export function externalServer(binary: string, picker: CodexPicker) {
     '--unshare-user', '--unshare-net', '--unshare-pid', '--die-with-parent',
     '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc',
     '--tmpfs', '/tmp', '--tmpfs', '/var/tmp', '--tmpfs', home,
-    ...(privateProbe ? ['--tmpfs', '/home', '--ro-bind', dirname(helper), dirname(helper),
-      '--ro-bind', dirname(binary), dirname(binary)] : []),
+    ...(privateProbe || accountBuild ? ['--tmpfs', '/home', '--ro-bind', dirname(helper), dirname(helper),
+      '--ro-bind', binary, binary, '--ro-bind', process.execPath, process.execPath] : []),
     '--bind', profile, profile, ...(resume ? ['--bind', profile, target] : []),
     ...history, '--bind', cwd, cwd, '--chdir', cwd,
     '--', process.execPath, helper, binary, namespace(), ...chain,
@@ -88,12 +153,13 @@ export function externalServer(binary: string, picker: CodexPicker) {
 // on the host network. No connection is accepted until the parent is ready.
 if (process.argv[1] === helper) {
   const chain = process.argv.slice(4)
-  if ((!lab && (!privateProbe || chain.length)) || !process.send || chain.length === 1 || namespace() === process.argv[3])
+  if ((!lab && ((!privateProbe && !accountBuild) || chain.length)) || !process.send || chain.length === 1 || namespace() === process.argv[3])
     process.exit(1)
   guard()
   checkPairShell()
   const profile = process.env.CODEX_HOME!
-  for (const path of [dir, home + '/.codex', profile + '/auth.json'])
+  for (const path of [accountBuild ? dir + '/install.json' : dir, dir + '/client.key', dir + '/control.key',
+    home + '/.codex', home + '/.local/share/openmodelbridge-codex/native', profile + '/auth.json'])
     if (lstatSync(path, { throwIfNoEntry: false })) process.exit(1)
   if (chain.length) {
     const root = profile + '/sessions'

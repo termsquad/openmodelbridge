@@ -5,7 +5,9 @@ umask 077
 [[ $EUID != 0 && ! -e .git && ! -e /etc/codex ]]
 guest=$(mktemp -d /tmp/omb.XXXXXXXX)
 trap 'rm -rf -- "$guest"' EXIT
-mkdir "$guest"/{bin,scripts,workspace,home,home/tmp}
+mkdir "$guest"/{bin,scripts,workspace,home,home/tmp,dist}
+echo 'export const integrationMode = () => "on"' > "$guest/dist/launcher.js"
+echo '{"type":"module"}' > "$guest/dist/package.json"
 cp scripts/codex-launch.sh "$guest/scripts/"
 cat > "$guest/bin/codex" <<'STUB'
 #!/bin/bash
@@ -19,7 +21,7 @@ fi
 STUB
 chmod 700 "$guest/bin/codex"
 launch() {
-  env -i HOME="$guest/home" PATH=/usr/bin:/bin bash "$guest/scripts/codex-launch.sh" codex login "$@"
+  env -i HOME="$guest/home" PATH=/usr/local/bin:/usr/bin:/bin bash "$guest/scripts/codex-launch.sh" codex login "$@"
 }
 [[ $(launch) == '<login>' ]]
 [[ $(launch status) == '<login><status>' ]]

@@ -21,9 +21,18 @@ import (
 // Empty builds stay disabled. Only the staged package binds to the OS account.
 var pairHome string
 
-// Set separately from pairHome so neither the account package nor a
-// Claude-only validation build can expose the Codex guest endpoint.
+// The guest flag is separate from explicit account registration.
 var codexHome string
+
+// Account registration is explicit and can be added while Claude is running.
+// The per-launch preference must never revoke an already admitted terminal.
+func codexInstalled() bool {
+	if pairHome != "@account" || codexHome != "" {
+		return false
+	}
+	info, err := os.Lstat("codex.json")
+	return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0077 == 0
+}
 
 func allowCodexGuest(bound, target string) bool {
 	if labBuild {
@@ -118,7 +127,7 @@ func main() {
 			return
 		}
 		g.updates.touch()
-		if (labBuild || guest) && r.URL.Path == "/v1/responses" {
+		if r.URL.Path == "/v1/responses" && (labBuild || guest || codexInstalled()) {
 			g.responses(w, r)
 			return
 		}
@@ -235,7 +244,7 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 	}
 	switch a.Op {
 	case "codex-start", "codex-prepare", "codex-selection", "codex-cancel", "codex-leave":
-		if (!labBuild && !s.codexGuest) || !s.codexControl(a) {
+		if (!labBuild && !s.codexGuest && !codexInstalled()) || !s.codexControl(a) {
 			reject(w, 403)
 			return
 		}

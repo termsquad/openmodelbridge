@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// The lab controller enrolls threads from thread/start and confirms switches.
+// The terminal observer enrolls threads from thread/start and confirms switches.
 // No transcript or credential is stored here. Restart invalidates all grants.
 // These records must never satisfy admission for the Claude Messages endpoint.
 type codexThread struct {

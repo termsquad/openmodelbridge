@@ -1,0 +1,316 @@
+import { randomUUID } from 'node:crypto'
+import { confirmation, destination, nativeModels } from './codex-picker.js'
+import type { Settings } from './config.js'
+
+type Side = 'native' | 'external'
+type Id = string | number
+type Wire = Settings
+type Pending = {
+  model: string
+  side: Side
+  expires: number
+  ack: boolean
+  effective: boolean
+  form?: string
+  prepared: boolean
+}
+type Send = (side: Side | 'client', message: Wire) => void
+type Rpc = (side: Side, method: string, params: Wire) => Promise<Wire>
+type Control = (op: string, fields: Record<string, string>) => Promise<unknown>
+
+function check(value: unknown): asserts value {
+  if (!value) throw Error('Unverified Codex event.')
+}
+
+// Retain only the unsent part of a conversation, never account metadata,
+// reasoning or raw provider events. Unsafe history blocks a boundary crossing.
+export class TextHandoff {
+  private items: Wire[] = []
+  private size = 0
+  private current?: { user: string, replies: string[] }
+  private unsupported = false
+
+  get ready() { return !this.unsupported && !this.current }
+
+  start(input: Wire[]) {
+    check(!this.current)
+    if (!Array.isArray(input) || input.length !== 1 || input[0].type !== 'text' ||
+        typeof input[0].text !== 'string' || !input[0].text) this.unsupported = true
+    this.current = { user: input?.[0]?.text, replies: [] }
+  }
+
+  item(item: Wire) {
+    check(this.current)
+    if (item.type === 'userMessage' || item.type === 'reasoning') return
+    if (item.type === 'agentMessage' && typeof item.text === 'string' && item.text)
+      this.current.replies.push(item.text)
+    else this.unsupported = true
+  }
+
+  complete(status: string) {
+    const turn = this.current
+    check(turn)
+    this.current = undefined
+    if (status !== 'completed' || !turn.replies.length) this.unsupported = true
+    if (!this.unsupported) {
+      this.size += Buffer.byteLength(turn.user) + turn.replies.reduce((n, m) => n + Buffer.byteLength(m), 0)
+      if (this.size > 2 ** 20 || this.items.length + turn.replies.length > 255) this.unsupported = true
+    }
+    if (this.unsupported) {
+      this.items = []
+      return
+    }
+    this.items.push({ type: 'message', role: 'user', content: [{ type: 'input_text', text: turn.user }] })
+    for (const text of turn.replies)
+      this.items.push({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] })
+  }
+
+  async deliver(send: (items: Wire[]) => Promise<unknown>) {
+    check(this.ready)
+    if (this.items.length) await send(this.items)
+    this.size = 0
+    this.items = []
+  }
+}
+
+export class PairedSession {
+  private ids = { native: '', external: '' }
+  private current = ''
+  private side: Side = 'native'
+  private externalModel = ''
+  private admitted = false
+  private native = new Set<string>()
+  private catalog = new Set<string>()
+  private until = 0
+  private pending?: Pending
+  private declined = false
+  private active?: { side: Side, id?: string }
+  private requests = new Map<Id, { method: string, side: Side, selection?: Pending }>()
+  private history = new TextHandoff()
+  private failed = false
+
+  constructor(private send: Send, private rpc: Rpc, private control: Control,
+    private extra: Wire[], external: { thread: Wire, model: string, modelProvider: string },
+    private now = () => performance.now()) {
+    check(external.modelProvider === 'omb' && external.thread.id && external.thread.ephemeral === false)
+    check(extra.some(r => !r.hidden && r.model === external.model))
+    this.ids.external = external.thread.id
+    this.externalModel = external.model
+  }
+
+  get externalThread() {
+    return !this.failed && this.admitted && this.active?.side === 'external' &&
+      !this.pending && !this.declined ? this.ids.external : undefined
+  }
+
+  async close() {
+    this.failed = true
+    if (this.admitted) {
+      this.admitted = false
+      await this.control('codex-leave', { Source: 'terminal', Session: this.ids.external, From: this.externalModel })
+    }
+  }
+
+  private change(op: string, p: Pending) {
+    return this.control(op, { Source: 'terminal', Session: this.ids.external, From: this.externalModel,
+      Model: p.model, Requested: p.model })
+  }
+
+  private async commit(p: Pending) {
+    check(p === this.pending && p.ack && p.effective && this.now() < p.expires && !this.active)
+    if (p.side === 'external') {
+      if (!this.admitted) {
+        await this.control('codex-start', { Source: 'startup', Session: this.ids.external, Model: p.model })
+        this.admitted = true
+      } else if (p.prepared) await this.change('codex-selection', p)
+      this.externalModel = p.model
+    }
+    if (this.side !== p.side)
+      await this.history.deliver(items => this.rpc(p.side, 'thread/inject_items', { threadId: this.ids[p.side], items }))
+    this.current = p.model
+    this.side = p.side
+    this.pending = undefined
+    this.declined = false
+  }
+
+  private async confirm(p: Pending) {
+    if (!p.effective || !p.ack || p.form) return
+    const from = destination(this.current, this.native)
+    const to = destination(p.model, this.native)
+    if (this.side === p.side && (p.side === 'native' || this.current.split('/')[1] === p.model.split('/')[1]))
+      return this.commit(p)
+    p.form = 'omb-transfer-' + randomUUID()
+    this.send('client', confirmation(p.form, this.ids.native, from, to, false))
+  }
+
+  private reject(id: Id, message: string) {
+    this.send('client', { id, error: { code: -32600, message } })
+  }
+
+  async receive(source: Side | 'client', m: Wire) {
+    check(!this.failed)
+    try {
+      if (source === 'client') await this.client(m)
+      else await this.server(source, m)
+    } catch (error) {
+      this.failed = true
+      throw error
+    }
+  }
+
+  private async client(m: Wire) {
+    const { method, id, params: a } = m
+    let dest: Side = 'native'
+    let selection: Pending | undefined
+    const p = this.pending
+    if (typeof id === 'string' && id.startsWith('omb-transfer-')) {
+      check(p && p.form === id && !method && !m.error)
+      if (this.now() < p.expires && m.result?.action === 'accept' && m.result.content?.share === 'Share context')
+        return this.commit(p)
+      if (p.prepared) await this.change('codex-cancel', p)
+      this.declined = true
+      this.pending = undefined
+      return
+    }
+    if (!method) {
+      // Responses to interactive tools belong only to the active server.
+      check(this.active)
+      this.send(this.active.side, m)
+      return
+    }
+    if (method === 'thread/start') {
+      if (a.ephemeral || this.ids.native || [...this.requests.values()].some(r => r.method === method))
+        return this.reject(id, 'Use a new Codex terminal for a separate conversation.')
+      check(!a.modelProvider || a.modelProvider === 'openai')
+      m = { ...m, params: { ...a, modelProvider: 'openai', allowProviderModelFallback: false } }
+    } else if (method === 'model/list') {
+      this.catalog.clear()
+      this.until = 0
+    } else if (method === 'thread/settings/update') {
+      const nested = a.collaborationMode?.settings?.model
+      const model = a.model ?? nested
+      check(this.ids.native && a.threadId === this.ids.native && !this.active)
+      if (model && model !== this.current && !p) {
+        check(this.catalog.has(model) && a.model === model && nested === model && this.now() < this.until)
+        dest = this.native.has(model) ? 'native' : 'external'
+        destination(model, this.native)
+        if (dest !== this.side && !this.history.ready)
+          return this.reject(id, 'This conversation contains tools, attachments, an incomplete turn or too much history. Start a new Codex conversation to change providers.')
+        this.catalog.clear()
+        const prepared = dest === 'external' && this.admitted && this.externalModel !== model
+        selection = this.pending = { model, side: dest, ack: false, effective: false, prepared, expires: this.now() + 30000 }
+        if (prepared) await this.change('codex-prepare', selection)
+      } else {
+        const expected = p?.model ?? this.current
+        check((model == null || model === expected) && (nested == null || nested === expected))
+        dest = p?.side ?? this.side
+        if (this.declined && a.model === this.current && nested === this.current) this.declined = false
+      }
+      if (dest === 'external') m = { ...m, params: { threadId: this.ids.external,
+        model: p?.model ?? selection?.model ?? this.current, effort: 'medium' } }
+    } else if (method === 'config/batchWrite') {
+      // Model preferences are local to the disposable UI profile. Never
+      // write a provider alias to the native account's configuration.
+      if (!Array.isArray(a.edits) || a.filePath || a.edits.length !== 2 ||
+          a.edits[0].keyPath !== 'model' || a.edits[0].value !== (p?.model ?? this.current) ||
+          a.edits[1].keyPath !== 'model_reasoning_effort')
+        return this.reject(id, 'This configuration change is unavailable in a mixed session.')
+      dest = 'external'
+    } else if (method === 'turn/start') {
+      if (this.declined || p) return this.reject(id, 'Turn not sent. Use /model to select a provider and confirm sharing.')
+      const nested = a.collaborationMode?.settings?.model
+      check(this.current && !this.active && a.threadId === this.ids.native &&
+        (!a.model || a.model === this.current) && (!nested || nested === this.current))
+      dest = this.side
+      if (dest === 'external') {
+        if (!Array.isArray(a.input) || !a.input.length || a.input.some((i: Wire) => i.type !== 'text' || !i.text))
+          return this.reject(id, 'External turns require text input.')
+        m = { ...m, params: { threadId: this.ids.external, input: a.input.map((i: Wire) => ({ type: 'text', text: i.text })) } }
+      }
+      this.active = { side: dest }
+      this.catalog.clear()
+      this.history.start(a.input)
+    } else if (method === 'turn/interrupt') {
+      check(this.active && a.threadId === this.ids.native && a.turnId === this.active.id)
+      dest = this.active.side
+      m = { ...m, params: { ...a, threadId: this.ids[dest] } }
+    } else if ((method.startsWith('turn/') || method.startsWith('thread/')) &&
+      !['thread/read', 'thread/list', 'thread/loaded/list', 'thread/unsubscribe', 'thread/turns/list', 'thread/name/set'].includes(method)) {
+      return this.reject(id, 'This action is unavailable in a mixed Codex session.')
+    } else if (method === 'config/write' || method.startsWith('account/login') || method === 'account/logout') {
+      return this.reject(id, 'Manage your account with codex login in a separate terminal.')
+    }
+    if (id != null) {
+      check(!this.requests.has(id))
+      this.requests.set(id, { method, side: dest, selection })
+    }
+    this.send(dest, m)
+  }
+
+  private async server(side: Side, m: Wire) {
+    const { method, params: a, id, result: r } = m
+    if (!method) {
+      const req = this.requests.get(id)
+      check(req && req.side === side)
+      this.requests.delete(id)
+      if (req.method === 'thread/start') {
+        check(!m.error && r.modelProvider === 'openai' && r.thread?.id && !r.thread.ephemeral &&
+          r.thread.id !== this.ids.external && r.thread.modelProvider === 'openai' && typeof r.model === 'string')
+        this.ids.native = r.thread.id
+        this.current = r.model
+      } else if (req.method === 'model/list') {
+        const { models } = nativeModels(r)
+        this.native = models
+        if (!this.active && !this.pending) {
+          this.catalog = new Set([...models, ...this.extra.map(x => x.model)])
+          this.until = this.now() + 30000
+        }
+        m = { ...m, result: { ...r, data: [...r.data, ...this.extra] } }
+      } else if (req.method === 'turn/start') {
+        check(!m.error && this.active?.side === side && r.turn?.id)
+        this.active.id = r.turn.id
+      } else if (req.method === 'thread/settings/update') {
+        check(!m.error && r)
+        if (req.selection) {
+          check(req.selection === this.pending)
+          req.selection.ack = true
+        }
+      } else if (req.method === 'config/batchWrite') {
+        check(!m.error && r.status === 'ok' && !r.overriddenMetadata)
+      }
+      this.send('client', m)
+      if (req.selection) await this.confirm(req.selection)
+      return
+    }
+
+    const p = this.pending
+    if (method === 'thread/settings/updated' && a.threadId === this.ids[side]) {
+      const settings = a.threadSettings
+      if (side !== (p?.side ?? this.side)) return
+      check(settings.modelProvider === (side === 'native' ? 'openai' : 'omb') &&
+        settings.model === (p?.model ?? this.current))
+      if (p) p.effective = true
+    } else if (method === 'turn/started' || method === 'turn/completed' || method === 'item/completed') {
+      const active = this.active
+      check(active && active.side === side && a.threadId === this.ids[side])
+      if (method === 'turn/started') {
+        check(a.turn.id && (!active.id || a.turn.id === active.id))
+        active.id = a.turn.id
+      } else if (method === 'item/completed') {
+        check(active.id && a.turnId === active.id)
+        this.history.item(a.item)
+      } else {
+        check(active.id && a.turn.id === active.id)
+        this.history.complete(a.turn.status)
+        this.active = undefined
+      }
+    } else if (side === 'external' && (!this.active || this.active.side !== side ||
+        !/^(item|turn|thread\/tokenUsage)\//.test(method))) return
+    if (side === 'external') {
+      check(a.threadId === this.ids.external)
+      m = { ...m, params: { ...a, threadId: this.ids.native } }
+    }
+    this.send('client', m)
+    if (p && method === 'thread/settings/updated') await this.confirm(p)
+  }
+}

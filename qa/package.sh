@@ -16,6 +16,17 @@ npm install --prefix "$lab/consumer" --omit=optional --ignore-scripts --no-audit
 du -sh "$lab/consumer/node_modules"
 mkdir "$lab/standalone"
 cp qa/package.py qa/update.py "$lab/"
+if [[ ${2:-package} == package || ${2:-package} == codex-package ]]; then
+  npm install --prefix "$lab/codex-cli" --no-fund --no-audit --ignore-scripts --fetch-retries=1 @openai/codex@0.180.0
+  cp qa/codex_auth.py "$lab/"
+  if [[ ${2:-package} == codex-package ]]; then
+    cp qa/codex_fixed.py "$lab/"
+    sed '/^signed_out()$/,$d' qa/codex_guest.py > "$lab/codex_mock.py"
+    sed -i '/^setup()$/,$d' "$lab/package.py"
+    echo 'npx = ["npx", "--yes", "--package=" + str(next(original.parent.glob("*.tgz"))), "openmodelbridge"]' >> "$lab/package.py"
+  fi
+  cat qa/codex_package.py >> "$lab/package.py"
+fi
 if [[ ${2:-package} == update ]]; then
   sed -i '/^assert .CheaperInference. in dialog/i exec(open("../update.py").read())' "$lab/package.py"
 fi

@@ -61,6 +61,8 @@ if [[ $probe == confined-guest ]]; then
   cp "$lab/gateway" "$lab/dist/"
   cp "$lab"/node_modules/@openai/codex-linux-x64/vendor/*/bin/codex "$lab/bin/codex"
   cp scripts/codex-{guest.mjs,guest.py,launch.sh,stage.sh} "$lab/scripts/"
+  # Confined loopback only. The synthetic account has its own local CA.
+  sed -i '/^function authenticated()/i nativeEnv.CODEX_CA_CERTIFICATE = nativeHome + "/workspace.crt"' "$lab/scripts/codex-guest.mjs"
   cp qa/codex_guest.py "$lab/"
   rmdir "$guest"
   sudo -n unshare -n -- bash -ec '

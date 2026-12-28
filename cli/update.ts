@@ -20,7 +20,7 @@ export function notice() {
 }
 
 const problems: Record<string, string> = {
-  busy: 'Close all Claude sessions with /exit and finish any pending removal, then retry.',
+  busy: 'Close all Claude sessions and Codex terminals with /exit and finish any pending removal, then retry.',
   offline: 'Cannot reach npm or find a stable release. Try again later.',
   invalid: 'Package integrity or compatibility check failed. The installed version is unchanged.',
   rollback: 'Health checks or activation failed. The previous version was retained.',
@@ -39,7 +39,8 @@ export async function update() {
   checkLauncher()
   const installed = installation()
   const original = json(dir + '/install.json').original
-  const Claude = detectVersion(original)
+  const currentCLI = () => original ? detectVersion(original) : installed.claude
+  const Claude = currentCLI()
   const blocked = installed.claude !== Claude
   if (blocked) console.log('Claude Code ' + Claude + ' requires a compatible update.')
   try {
@@ -57,12 +58,12 @@ export async function update() {
     }
     console.log('OpenModelBridge v' + Current + ' → v' + Latest)
     if ((await ask('Install this update? [y/N] ')).toLowerCase() !== 'y') return
-    if (detectVersion(original) !== Claude) throw Error('changed')
+    if (currentCLI() !== Claude) throw Error('changed')
     const result = await control<Offer>('upgrade', { Model: Latest, Claude })
     if (result.Problem) throw Error(result.Problem)
     if (json(dir + '/package.json').version !== Latest) throw Error()
     console.log('Updated OpenModelBridge to v' + Latest + '.')
-    if (json(dir + '/package.json').claude !== detectVersion(original)) {
+    if (original && json(dir + '/package.json').claude !== detectVersion(original)) {
       console.error('Launch remains blocked until a compatible release is available.')
       process.exitCode = 1
     }

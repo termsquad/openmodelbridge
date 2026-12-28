@@ -20,6 +20,7 @@ export const {
   launcherPath,
   originalCLI,
   installLauncher,
+  linkClient,
   checkLauncher,
   lockFile,
   removeLauncher,

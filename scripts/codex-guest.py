@@ -10,9 +10,11 @@ import tempfile
 
 def main():
     root = Path(__file__).resolve().parent.parent
-    binary = str(root / 'bin/codex')
-    driver = str(root / 'scripts/codex-guest.mjs')
-    setup = subprocess.run(['node', driver, 'catalog', binary], stdout=subprocess.PIPE)
+    binary, node = sys.argv[1:] if len(sys.argv) == 3 else (str(root / 'bin/codex'), 'node')
+    driver = str(Path(__file__).with_suffix('.mjs'))
+    setup = subprocess.run([node, driver, 'catalog', binary], stdout=subprocess.PIPE)
+    if setup.returncode == 3:
+        return subprocess.call([node, driver, 'native', binary])
     if setup.returncode:
         return setup.returncode
     with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as listener:
@@ -28,7 +30,7 @@ def main():
                 if struct.unpack('3i', cred)[:2] != (tui.pid, os.getuid()):
                     raise RuntimeError()
                 os.unlink(path)
-                observer = subprocess.Popen(['node', driver, 'observe', binary, str(peer.fileno()),
+                observer = subprocess.Popen([node, driver, 'observe', binary, str(peer.fileno()),
                                              setup.stdout.decode()], pass_fds=(peer.fileno(),),
                                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                             stderr=subprocess.DEVNULL, start_new_session=True)

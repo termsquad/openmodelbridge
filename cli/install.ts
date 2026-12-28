@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { preparePlugin } from './plugin.js'
 import { checkVersion, installation, protocol } from './compatibility.js'
 import { accountBuild } from './target.js'
+import { codexBinary } from './codex-linux.js'
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
 import { createHash } from 'node:crypto'
@@ -40,6 +41,7 @@ import {
   originalCLI,
   launcherPath,
   installLauncher,
+  linkClient,
   removeLauncher,
   checkLauncher,
   checkPlatform,
@@ -60,13 +62,14 @@ export async function ask(prompt: string) {
     term.close()
   }
 }
-export async function setup() {
+export async function setup(codex = false) {
+  if (codex && !accountBuild) throw Error('Activation blocked. Use the Linux account package.')
   if (!stdin.isTTY || !stdout.isTTY) throw Error('Use an independent interactive terminal.')
   checkPairShell()
   // Refuse conflicting launchers before creating a new profile.
   const create = !existsSync(profileDir) && !existsSync(meta)
   if (create) {
-    originalCLI()
+    originalCLI(undefined, codex ? 'codex' : 'claude')
   }
   checkPlatform()
   selectProfile(create)
@@ -74,21 +77,53 @@ export async function setup() {
   try {
     if (existsSync(removing) || existsSync(finalRemoval))
       throw Error('Removal pending. Run uninstall to finish.')
-    await configure()
+    await configure(codex)
   } finally {
     end()
   }
 }
 
-async function configure() {
+async function configure(codex: boolean) {
   const firstInstall = !existsSync(meta)
   const version = json(root + 'package.json').version
   if (!firstInstall && installation().version !== version)
     throw Error('Existing installation differs. Use omb update to check for updates.')
-  const { original, file } = originalCLI(firstInstall ? undefined : json(meta).original)
-  checkVersion(original)
+  const client = codex ? 'codex' : 'claude'
+  const registration = dir + '/codex.json'
+  const installed = firstInstall ? undefined : codex
+    ? existsSync(registration) && json(registration).binary
+    : json(meta).original
+  const { original, file } = originalCLI(installed || undefined, client, !firstInstall && !installed)
+  const binary = codex ? codexBinary(original) : undefined
+  if (!codex) checkVersion(original)
+  if (!firstInstall && !installed) {
+    checkLauncher()
+    if (!existsSync(dir + '/dist/codex-launch.js')) throw Error('Existing installation needs an update.')
+    const release = lockFile('sessions')
+    try {
+      if (codex) {
+        write(registration, { binary })
+        try { linkClient('codex') } catch (error) { rmSync(registration); throw error }
+      } else {
+        const before = existsSync(settings) ? json(settings) : {}
+        if (Object.keys(before).length) throw Error('Existing Claude settings require review.')
+        const m = json(meta)
+        const own = profile(before)
+        preparePlugin(dir + '/dist', original)
+        linkClient('claude')
+        try {
+          write(settings, own)
+          write(meta, { ...m, original, installed: own, statusConsent: true })
+        } catch (error) {
+          rmSync(launcherPath())
+          if (existsSync(settings)) write(settings, before)
+          throw error
+        }
+      }
+    } finally { release() }
+  }
   if (firstInstall) {
-    const before = existsSync(settings) ? json(settings) : {}
+    const before = !codex && existsSync(settings) ? json(settings) : {}
     const own = profile(before)
     if (
       existsSync(dir) ||
@@ -136,11 +171,11 @@ async function configure() {
         )
       write(dir + '/state.json', { Sessions: {} })
       cpSync(root + 'plugin', dir + '/dist/plugin', { recursive: true })
-      preparePlugin(dir + '/dist', original)
+      if (!codex) preparePlugin(dir + '/dist', original)
       const installed = merge(before, own)
       serviceCreated = provisionService()
       write(meta, {
-        original,
+        original: codex ? undefined : original,
         before: {
           model: before.model,
           permissions: before.permissions,
@@ -148,22 +183,25 @@ async function configure() {
           statusLine: before.statusLine,
           env: before.env ? {} : undefined,
         },
-        installed: { ...own, modelPicker: before.modelPicker, statusLine: before.statusLine },
-        statusConsent,
+        installed: codex ? {} : { ...own, modelPicker: before.modelPicker, statusLine: before.statusLine },
+        statusConsent: !codex && statusConsent,
         service: serviceCreated,
       })
+      if (codex) write(registration, { binary })
       pid = (await ensure()).PID
-      write(settings, installed)
-      if (statusConsent) await line(true)
-      installLauncher(file)
+      if (!codex) {
+        write(settings, installed)
+        if (statusConsent) await line(true)
+      }
+      installLauncher(file, client)
       launched = true
-      checkVersion(launcherPath())
-      if (file) console.log('Added OpenModelBridge to PATH in ' + file + '. Open a new terminal before using claude.')
+      if (!codex) checkVersion(launcherPath())
+      if (file) console.log('Added OpenModelBridge to PATH in ' + file + '. Open a new terminal before using ' + client + '.')
     } catch (e) {
       if (launched) removeLauncher()
       if (pid || serviceCreated) stopGateway(serviceCreated, pid)
       if (existsSync(service)) rmSync(service)
-      if (existsSync(settings)) write(settings, before)
+      if (!codex && existsSync(settings)) write(settings, before)
       rmSync(dir, { recursive: true })
       throw e
     }
@@ -171,6 +209,14 @@ async function configure() {
   const state = await ensure()
   if (state.Frozen) throw Error('Removal pending. Run uninstall to continue or cancel.')
   const m = json(meta)
+  if (codex) {
+    checkLauncher()
+    console.log('Codex manages ChatGPT sign-in. Use codex login in a separate terminal.')
+    await providerMenu(state)
+    console.log('Ready. Open codex in a project directory and use /model.')
+    return
+  }
+  if (!firstInstall && !installed) await line(true)
   if (
     !firstInstall &&
     !m.statusConsent &&
@@ -254,10 +300,10 @@ export async function finish() {
   const digest = (value: Settings) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
   if (!resuming || !json(removing).clean) {
     const m = json(meta)
-    const current = json(settings)
+    const current = m.original ? json(settings) : {}
     if (!resuming) {
       checkLauncher()
-      const restored = restoredProfile(m, current)
+      const restored = m.original ? restoredProfile(m, current) : {}
       await control('purge')
       write(removing, { restored: digest(restored) })
     }

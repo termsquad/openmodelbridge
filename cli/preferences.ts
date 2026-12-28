@@ -48,7 +48,9 @@ export function syncPicker() {
     // from another session must never reintroduce a disconnected provider.
     const data = await control('status')
     if (data.Frozen) return
-    const previous = json(meta).before.modelPicker ?? {}
+    const installed = json(meta)
+    if (!installed.original) return
+    const previous = installed.before.modelPicker ?? {}
     const options = [...(previous.options ?? []), ...rows(data)]
     apply({ key: 'modelPicker', value: { ...previous, options } }, false)
   })

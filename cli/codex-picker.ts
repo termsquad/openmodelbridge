@@ -1,4 +1,4 @@
-// Lab only. Observe one private connection between the pinned TUI and its
+// Observe one private connection between the pinned TUI and its
 // app-server. Neither HTTP inference nor an arbitrary settings file is input.
 import { randomUUID } from 'node:crypto'
 import { codes, names } from './config.js'
@@ -29,7 +29,7 @@ type Pending = {
   consent?: string
 }
 
-function nativeModels(result: unknown) {
+export function nativeModels(result: unknown) {
   const { data, nextCursor } = fields(result)
   check(Array.isArray(data) && nextCursor == null)
   const models = new Set<string>()
@@ -49,14 +49,14 @@ function nativeModels(result: unknown) {
   return { models, defaultModel }
 }
 
-function destination(id: string, native: ReadonlySet<string>) {
+export function destination(id: string, native: ReadonlySet<string>) {
   if (native.has(id)) return 'OpenAI (' + id + ')'
   const match = /^omb\/(ci|cc|rp|fw)\/([a-zA-Z0-9._:/-]{1,140})$/.exec(id)
   check(match)
   return names[codes.indexOf(match[1])] + ' (' + match[2] + ')'
 }
 
-function confirmation(id: string, threadId: string, from: string, to: string, fork: boolean) {
+export function confirmation(id: string, threadId: string, from: string, to: string, fork: boolean) {
   return {
     id, method: 'mcpServer/elicitation/request',
     params: {

@@ -1,12 +1,33 @@
 # OpenModelBridge
 
-**Your favorite models, in Claude Code.**
+**Your favorite models in Claude Code and Codex CLI.**
 
-**Codex CLI integration remains experimental and disabled for accounts.** In [isolated tests](docs/validation/codex/auth.md), Codex 0.180.0 displayed two native models and four external providers together in `/model`. All six destinations used local mocks. The four external providers shared one OMB thread. Crossing to or from OpenAI required a [confirmation](docs/validation/codex/consent.md), a new child thread and an automatic client restart. A separate live check verified ChatGPT sign-in, one native turn and model discovery with the unmodified CLI. This build leaves the original `codex` command and profile untouched.
+**Experimental Codex support requires a local Linux archive built from this branch.** See [Codex setup](#codex-setup) and [validation](docs/validation/codex/launcher.md). The original Codex CLI owns sign-in, the terminal and the model picker.
 
 [OpenModelBridge](https://github.com/termsquad/openmodelbridge) is an experimental local extension for the original Claude Code CLI. One Go process routes Messages requests. A TypeScript installer configures the native model picker, a local mod and a compact status line.
 
-**Private Linux x64 preview.** The npm package is unpublished. Use an isolated test account and a trusted local archive. The preview supports native Claude plus four external providers. Inference with Command Code, RouterPlus and Fireworks Nexus has been tested with mocks only. The [live test report](https://github.com/termsquad/openmodelbridge/blob/feat/linux-mvp/docs/validation/readiness/README.md) covers a separate validation build. Subscription support through a local gateway and contractual authorization remain unconfirmed.
+**Private Linux x64 preview.** Use an isolated test account and a trusted local archive. The preview supports native Claude or ChatGPT plus four external providers. Inference with Command Code, RouterPlus and Fireworks Nexus has been tested with mocks only. The [live test report](https://github.com/termsquad/openmodelbridge/blob/feat/linux-mvp/docs/validation/readiness/README.md) covers a separate validation build. Subscription support through a local gateway and contractual authorization remain unconfirmed.
+
+## Codex setup
+
+Use the Linux prerequisites below, Python 3 and Codex CLI **0.180.0**. Claude Code is optional. Run the following from the directory where you installed this branch's local archive. If you also use Claude, install both integrations from the same build.
+
+```sh
+npx openmodelbridge setup codex
+```
+
+In a new terminal, run `codex login` to sign in with ChatGPT in the dedicated profile. OpenModelBridge requires no OpenAI API key. Use `omb` to connect an external provider if you skipped that step during setup. Each external connection is shared with Claude Code. Disabling or disconnecting a provider affects both integrations after confirmation.
+
+Run `codex` in a trusted project directory under your home, without project-level `.codex` overrides. Use `/model` to change models. Reopen Codex after connecting providers to load the new catalog. ChatGPT runs directly in Codex. The external provider runs in a separate, isolated Codex thread. The terminal stays open during switches. Confirm before sharing prior context with another provider. If you decline, reselect the previous model before sending a turn.
+
+Mixed sessions support new interactive conversations. Only completed text turns can transfer between ChatGPT and an external thread. Tools, attachments, interrupted turns or more than 1 MiB or 256 pending messages block this transfer. Start a fresh conversation in those cases. Mixed sessions do not support resume or forks. See the [earlier live trial](docs/validation/codex/paired.md) for what was verified with real accounts.
+
+| Command in a separate terminal | Next `codex` launch |
+| --- | --- |
+| `omb codex off` | Use the original `~/.codex` profile, login and picker. |
+| `omb codex on` | Use the dedicated profile under `~/.local/share/openmodelbridge-codex` and connected models. This is the default. |
+
+Both commands leave Claude's mode, open sessions and in-memory connections alone. Both modes keep the version and tool isolation checks. Uninstall removes the managed launchers and retains the profiles.
 
 ## Install the preview
 
@@ -20,7 +41,7 @@ Use an unprivileged account with its real home at `/home/<user>` and no inherite
 
 Setup uses `~/.local/bin` if that directory comes before Claude Code on PATH and both command names are free. If Claude Code already occupies that location or another directory takes precedence, setup leaves the original in place and installs both links in `~/.local/share/openmodelbridge/bin`. It adds a marked PATH entry to the default Bash or Zsh startup file in your home directory. A conflicting `~/.local/bin/omb`, unsafe startup file or unsupported shell in this second mode stops setup. Uninstall removes only the managed block. A modified block requires review before removal.
 
-Until publication, use the local archive in an empty directory outside your projects. Keep the archive for removal. Replace the sample path with its absolute path.
+Use the local archive in an empty directory outside your projects. Keep the archive for removal. Replace the sample path with its absolute path.
 
 ```sh
 npm_config_omit=optional npm_config_ignore_scripts=true npx --yes --package=/path/to/openmodelbridge-0.1.0-experimental.9.tgz openmodelbridge setup
@@ -35,7 +56,7 @@ npm install --omit=optional --ignore-scripts /path/to/openmodelbridge-0.1.0-expe
 npx openmodelbridge setup
 ```
 
-Use the short commands only from the directory with the local installation while unpublished. Both paths need npm dependencies or a populated npm cache. Open a new terminal in your test project, verify that `command -v claude` resolves to the installed launcher in the directory chosen above, then run `claude`. Aliases, shell command caches and custom startup scripts can override PATH. The launcher replaces itself with the original executable. Setup installs removable links and a local plugin. The launcher loads the bundled plugin for each session with [`--plugin-dir`](https://code.claude.com/docs/en/plugins/loading).
+Use the short commands only from the directory with the local installation. Both paths need npm dependencies or a populated npm cache. Open a new terminal in your test project, verify that `command -v claude` resolves to the installed launcher in the directory chosen above, then run `claude`. Aliases, shell command caches and custom startup scripts can override PATH. The launcher replaces itself with the original executable. Setup installs removable links and a local plugin. The launcher loads the bundled plugin for each session with [`--plugin-dir`](https://code.claude.com/docs/en/plugins/loading).
 
 OpenModelBridge selects a dedicated Claude Code profile for its own processes. The default profile has its own history and login. Use Claude Code's official subscription sign-in in the new profile. No Anthropic API key is required. Never export the dedicated profile globally. In a synthetic test the original executable created an empty `~/.claude/daemon.json` object. Settings and history stayed intact.
 

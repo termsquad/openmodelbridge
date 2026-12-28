@@ -14,6 +14,17 @@ fi
 [[ $mode == codex || $mode == preflight ]] || exit 2
 exec 9>"$HOME/codex.lock"
 flock -n 9 || { echo 'A Codex session is already running.' >&2; exit 1; }
+if [[ $mode == codex ]]; then
+  enabled=$(node --input-type=module -e 'const {integrationMode}=await import(process.argv[1]); console.log(integrationMode("codex"))' "$root/dist/launcher.js")
+  [[ $enabled == on || $enabled == off ]] || exit 2
+  if [[ $enabled == off ]]; then
+    export CODEX_HOME="$HOME/original"
+    mkdir -p "$CODEX_HOME"
+    if [[ $# == 0 ]]; then
+      exec "$root/bin/codex" --sandbox read-only --ask-for-approval never --ignore-user-config
+    fi
+  fi
+fi
 if [[ $mode == codex && ${1-} == login ]]; then
   if (( $# > 2 )) || [[ $# == 2 && $2 != @(status|--device-auth|-h|--help) ]]; then
     echo 'Use codex login, codex login --device-auth or codex login status in this guest.' >&2

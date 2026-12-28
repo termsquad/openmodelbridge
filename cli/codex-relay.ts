@@ -21,7 +21,7 @@ export function codexRequestAllowed(req: Pick<IncomingMessage, 'method' | 'url' 
     !blocked.some(name => Object.hasOwn(h, name))
 }
 
-export function relayCodex(listener: Server, picker: CodexPicker) {
+export function relayCodex(listener: Server, picker: Pick<CodexPicker, 'externalThread'>) {
   const identity = {
     ca: readFileSync(dir + '/service.crt'),
     cert: readFileSync(dir + '/client.crt'),

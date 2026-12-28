@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { codexVersion, codexModels, codexBlocked, codexWorkspacePolicy } from '../dist/codex.js'
+import { codexVersion, codexModels, codexWorkspacePolicy } from '../dist/codex.js'
 import { manageProvider } from '../dist/providers.js'
 
 test('Codex pin, catalog isolation and launch guard', () => {
@@ -9,7 +9,6 @@ test('Codex pin, catalog isolation and launch guard', () => {
     assert.throws(() => codexVersion(bad))
   const state = { Available: [true,true,false,true], Providers: [{},{ Models: ['a/b'] },{ Models: ['x'] },{ Models: ['a/b'] }] }
   assert.deepEqual(codexModels(state).map(x => x.model), ['omb/ci/a/b','omb/rp/a/b'])
-  assert.match(codexBlocked, /blocked/)
 })
 
 test('Codex workspace policy admits the pinned executable without exposing the profile', () => {
@@ -62,11 +61,11 @@ test('direct provider shortcuts cannot skip the confirmation', async () => {
   }
 })
 
-test('account entry points refuse Codex without starting an installer', () => {
+test('Codex setup and toggle require an independent interactive terminal', () => {
   for (const [script, ...args] of [['cli', 'setup', 'codex'], ['omb', 'codex', 'on']]) {
     const file = fileURLToPath(new URL('../dist/' + script + '.js', import.meta.url))
     const result = spawnSync(process.execPath, [file, ...args], { encoding: 'utf8' })
     assert.equal(result.status, 1)
-    assert.match(result.stderr, /Codex integration blocked/)
+    assert.match(result.stderr, /terminal|Activation blocked/)
   }
 })

@@ -159,6 +159,8 @@ export function profile(before: Settings) {
     profileDir,
     previousPreview + '-claude',
     home + '/.claude',
+    home + '/.codex',
+    home + '/.local/share/openmodelbridge-codex',
     home + '/.local/share/keyrings',
     home + '/.config/systemd/user',
     runtime,
@@ -271,6 +273,7 @@ export function stopGateway(managed: boolean, pid: number) {
 
 const bin = home + '/.local/bin'
 const entry = dir + '/dist/launch.js'
+const codexEntry = dir + '/dist/codex-launch.js'
 const menu = dir + '/dist/omb.js'
 const shellFile = dir + '/shell.json'
 const block = '\n# OpenModelBridge PATH\nexport PATH="$HOME/.local/share/openmodelbridge/bin:$PATH"\n'
@@ -315,7 +318,7 @@ function editPath(file: string, operation: 'add' | 'check' | 'remove', created =
   }
 }
 
-export function originalCLI(installed?: string) {
+export function originalCLI(installed?: string, client: 'claude' | 'codex' = 'claude', adding = false) {
   if (typeof process.execve !== 'function')
     throw Error('Unsupported platform. Node with execve is required.')
   if (accountBuild && !/^[a-zA-Z0-9_./+-]+$/.test(node))
@@ -328,12 +331,12 @@ export function originalCLI(installed?: string) {
   // Never chain two launchers or share a listener with the earlier preview.
   if (lstatSync(previousPreview + '/install.json', { throwIfNoEntry: false }))
     throw Error('Existing preview detected. Uninstall it with its original package before setup.')
-  if (lstatSync(bin + '/omb', { throwIfNoEntry: false }))
+  if (!adding && lstatSync(bin + '/omb', { throwIfNoEntry: false }))
     throw Error('Existing omb in ~/.local/bin. Setup stopped.')
   let free = false
   for (const path of (process.env.PATH ?? '').split(':')) {
-    const candidate = join(path, 'claude')
-    if (candidate === bin + '/claude') {
+    const candidate = join(path, client)
+    if (candidate === bin + '/' + client && (!adding || commandDir() === bin)) {
       if (!lstatSync(candidate, { throwIfNoEntry: false })) {
         free = true
         continue
@@ -346,8 +349,9 @@ export function originalCLI(installed?: string) {
     } catch {
       continue
     }
-    if (!isAbsolute(path) || realpathSync(candidate) === entry) break
-    if (free) return { original: candidate }
+    if (!isAbsolute(path) || realpathSync(candidate).startsWith(dir + '/')) break
+    if (free || (adding && commandDir() !== bin)) return { original: candidate }
+    if (adding) throw Error('Existing PATH does not put ~/.local/bin before ' + client + '.')
     if (!accountBuild) break
     const shell = process.env.SHELL || userInfo().shell
     const file = shell?.endsWith('/bash') ? home + '/.bashrc'
@@ -355,36 +359,49 @@ export function originalCLI(installed?: string) {
     shellPath(file)
     return { original: candidate, file }
   }
-  throw Error('Unsupported platform. Install Claude Code and put its executable on PATH.')
+  throw Error('Unsupported platform. Install ' + (client === 'codex' ? 'Codex' : 'Claude Code') + ' and put its executable on PATH.')
 }
 
-export function installLauncher(file?: string) {
+export function linkClient(client: 'claude' | 'codex') {
+  const script = client === 'codex' ? codexEntry : entry
+  symlinkSync(script, commandDir() + '/' + client)
+}
+
+export function installLauncher(file?: string, client: 'claude' | 'codex' = 'claude') {
   const target = file ? dir + '/bin' : bin
   mkdirSync(target, { recursive: true, mode: 0o700 })
   if (realpathSync(target) !== target || lstatSync(target).uid !== process.getuid!() ||
       lstatSync(target).mode & 0o022) throw Error()
-  for (const script of [entry, menu]) {
+  for (const script of [entry, menu, ...(accountBuild ? [codexEntry] : [])]) {
     const js = readFileSync(script, 'utf8').replace('#!/usr/bin/env node', '#!' + node)
     writeFileSync(script, js)
     chmodSync(script, 0o700)
   }
-  symlinkSync(entry, target + '/claude')
+  symlinkSync(client === 'codex' ? codexEntry : entry, target + '/' + client)
   try {
     symlinkSync(menu, target + '/omb')
     if (file) editPath(file, 'add')
   } catch (error) {
-    rmSync(target + '/claude')
+    if (lstatSync(target + '/omb', { throwIfNoEntry: false })?.isSymbolicLink() && readlinkSync(target + '/omb') === menu)
+      rmSync(target + '/omb')
+    rmSync(target + '/' + client)
     throw error
   }
 }
+function launcherLinks() {
+  const paths = [[commandDir() + '/omb', menu]]
+  if (JSON.parse(readFileSync(dir + '/install.json', 'utf8')).original) paths.push([launcherPath(), entry])
+  if (existsSync(dir + '/codex.json')) paths.push([commandDir() + '/codex', codexEntry])
+  return paths
+}
 export function checkLauncher() {
-  if (readlinkSync(launcherPath()) !== entry || readlinkSync(commandDir() + '/omb') !== menu)
+  if (launcherLinks().some(([path, target]) => readlinkSync(path) !== target))
     throw Error('Configuration changed. Launcher replacement detected.')
   if (existsSync(shellFile)) editPath(JSON.parse(readFileSync(shellFile, 'utf8')).file, 'check')
 }
 export function removeLauncher(resuming = false) {
   if (!resuming) checkLauncher()
-  const links = [[commandDir() + '/omb', menu], [launcherPath(), entry]]
+  const links = launcherLinks()
   for (const [path, target] of links) {
     if (lstatSync(path, { throwIfNoEntry: false }) && readlinkSync(path) !== target)
       throw Error('Configuration changed. Launcher replacement detected.')
@@ -432,7 +449,7 @@ export function lockFile(name: 'preferences' | 'sessions' | 'retire', shared = f
     { stdio: ['ignore', 'ignore', 'ignore', fd] })
   if (result.status !== 0) {
     closeSync(fd)
-    throw Error(name === 'sessions' ? 'Close all Claude sessions and retry uninstall.'
+    throw Error(name === 'sessions' ? 'Close all Claude sessions and Codex terminals, then retry.'
       : 'Configuration changed. Another operation is in progress.')
   }
   return () => closeSync(fd)

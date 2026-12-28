@@ -12,6 +12,8 @@ import terminal
 
 assert os.getuid() and [n for _, n in socket.if_nameindex()] == ['lo']
 calls = []
+mixed_calls = []
+account = None
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -35,7 +37,10 @@ class Provider(BaseHTTPRequestHandler):
 
     def do_POST(self):
         assert self.path == '/v1/messages'
-        body = json.loads(self.rfile.read(int(self.headers['content-length'])))
+        raw = self.rfile.read(int(self.headers['content-length']))
+        if account:
+            account.verify(self.server.server_port, self.headers, self.path, raw)
+        body = json.loads(raw)
         if self.server.server_port == 19006:
             assert self.headers['x-api-key'] == 'fixture-3' and body['model'] == 'other'
             assert 'SHARED_MARKER' in str(body['messages'])
@@ -43,8 +48,13 @@ class Provider(BaseHTTPRequestHandler):
             assert self.headers['x-api-key'] == 'fixture-1' and self.headers['x-ci-model-lock'] == '1'
             assert body['model'] == 'vendor/second'
         assert body['stream']
-        assert 'OWNER_MARKER' in str(body['messages'])
-        if calls.count('inference'):
+        if account:
+            assert mixed_calls == ['native']
+            assert all(t in str(body['messages']) for t in ('FIRST_MARKER', 'NATIVE_OK', 'SHARED_MARKER'))
+            mixed_calls.append('external')
+        else:
+            assert 'OWNER_MARKER' in str(body['messages'])
+        if not account and calls.count('inference'):
             assert 'SECOND_MARKER' in str(body['messages']) and 'OMB_OK' in str(body['messages'])
         calls.append('inference')
         self.send_response(200)
@@ -57,6 +67,110 @@ class Provider(BaseHTTPRequestHandler):
                       dict(type='message_delta', delta=dict(stop_reason='end_turn'), usage=dict(output_tokens=2)),
                       dict(type='message_stop')]:
             self.wfile.write(('data: ' + json.dumps(event) + '\n\n').encode())
+
+
+class Native(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        if self.server.server_port == 19012:
+            return account.workspace(self)
+        self.send_error(426 if self.headers.get('Upgrade') == 'websocket' else 404)
+
+    def do_POST(self):
+        if self.server.server_port == 19012:
+            return account.workspace(self)
+        raw = self.rfile.read(int(self.headers['content-length']))
+        account.verify(19010, self.headers, self.path, raw)
+        body = json.loads(raw)
+        if body.get('text', {}).get('format', {}).get('schema', {}).get('required') == ['title']:
+            self.send_error(403)
+            return
+        assert body['model'] == 'lab-native'
+        assert 'FIRST_MARKER' in str(body['input'])
+        assert 'DENIED_MARKER' not in str(body['input'])
+        if mixed_calls:
+            assert mixed_calls == ['native', 'external']
+            assert 'SHARED_MARKER' in str(body['input']) and 'OMB_OK' in str(body['input'])
+        mixed_calls.append('native')
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.end_headers()
+        def event(name, **fields):
+            self.wfile.write(('data: '+json.dumps(dict(type=name, **fields))+'\n\n').encode())
+        rid = 'resp_' + str(len(mixed_calls))
+        item = dict(type='message', id='msg_' + rid, role='assistant', phase='final_answer',
+                    content=[dict(type='output_text', text='NATIVE_OK')])
+        event('response.created', response=dict(id=rid))
+        event('response.output_item.added', output_index=0, item={**item, 'content': []})
+        event('response.output_text.delta', output_index=0, content_index=0, delta='NATIVE_OK')
+        event('response.output_item.done', output_index=0, item=item)
+        event('response.completed', response=dict(id=rid, status='completed', output=[item]))
+
+
+def paired_terminal(native, during_session=None):
+    global account
+    import ssl
+    import subprocess
+    from codex_auth import AccountFixture
+    from codex_fixed import configure
+    os.environ['CODEX_HOME'] = str(native)
+    account = AccountFixture(native)
+    del os.environ['CODEX_HOME']
+    configure(native, ['lab-native'], 0, 'features.enable_request_compression = false',
+              selected=0, native_provider='openai')
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+                    '-nodes', '-days', '1', '-subj', '/CN=workspace', '-addext', 'subjectAltName=IP:127.0.0.1',
+                    '-addext', 'basicConstraints=critical,CA:FALSE', '-keyout', 'workspace.key',
+                    '-out', 'workspace.crt'], cwd=native, check=True, stderr=subprocess.DEVNULL)
+    with ThreadingHTTPServer(('127.0.0.1', 19010), Native) as direct, ThreadingHTTPServer(('127.0.0.1', 19012), Native) as api:
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(native/'workspace.crt', native/'workspace.key')
+        api.socket = tls.wrap_socket(api.socket, server_side=True)
+        for server in (direct, api):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        pid, fd = terminal.start('codex')
+        try:
+            wait_for(fd, 'Codex')
+            terminal.read(fd, 1)
+            submit(fd, 'FIRST_MARKER')
+            wait_for(fd, 'NATIVE_OK')
+            terminal.read(fd, .6)
+            print('PASS initial ChatGPT turn')
+            if during_session:
+                during_session()
+            def pick(name):
+                submit(fd, '/model')
+                labels = ['LabGPT', 'first', 'second', 'other']
+                menu = wait_for(fd, 'SelectModel', *labels).split('SelectModel', 1)[1]
+                os.write(fd, str(1 + sorted(labels, key=menu.index).index(name)).encode())
+                wait_for(fd, 'OpenModelBridge', 'Donotshare', 'Sharecontext')
+                os.write(fd, b'\x1b[B')
+                terminal.read(fd, .2)
+                os.write(fd, b'\r')
+                terminal.read(fd, .6)
+            pick('second')
+            assert mixed_calls == ['native']
+            submit(fd, 'SHARED_MARKER')
+            wait_for(fd, 'OMB_OK')
+            terminal.read(fd, .6)
+            print('PASS transferred native history to external thread')
+            pick('LabGPT')
+            assert mixed_calls == ['native', 'external']
+            submit(fd, 'LAST_MARKER')
+            wait_for(fd, 'NATIVE_OK')
+            assert mixed_calls == ['native', 'external', 'native']
+            account.check_unchanged()
+            print('PASS native picker round trip in one terminal with isolated accounts')
+            submit(fd, '/exit')
+            assert os.waitpid(pid, 0)[1] == 0
+            pid = None
+        finally:
+            if pid:
+                terminal.stop(pid, fd)
+            else:
+                os.close(fd)
 
 
 def wait_for(fd, *tokens):
@@ -120,6 +234,26 @@ def signed_out():
 
 
 signed_out()
+
+
+def toggle(mode):
+    pid, fd = terminal.start('omb', 'codex', mode)
+    try:
+        wait_for(fd, 'OpenModelBridgeis' + mode, 'Reopencodex')
+        assert os.waitpid(pid, 0)[1] == 0
+        pid = None
+    finally:
+        if pid:
+            terminal.stop(pid, fd)
+        else:
+            os.close(fd)
+
+
+toggle('off')
+toggle('off')
+signed_out()
+toggle('on')
+toggle('on')
 # The external bootstrap refuses to run if it sees the native profile.
 native = Path.home() / '.codex'
 native.mkdir(mode=0o700, exist_ok=True)
@@ -144,6 +278,8 @@ with ThreadingHTTPServer(('127.0.0.1', 19001), Provider) as ci, ThreadingHTTPSer
     try:
         wait_for(fd, 'Codex')
         terminal.read(fd, 1)
+        toggle('off')
+        assert calls == ['catalog']
         def select_model(name):
             submit(fd, '/model')
             labels = ['first', 'second', 'other']
@@ -182,5 +318,7 @@ with ThreadingHTTPServer(('127.0.0.1', 19001), Provider) as ci, ThreadingHTTPSer
         else:
             os.close(fd)
     signed_out()
+    toggle('on')
     assert not (native / 'auth.json').exists()
     assert calls.count('inference') == 3
+    paired_terminal(native)
