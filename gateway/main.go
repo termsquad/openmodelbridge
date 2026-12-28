@@ -21,6 +21,14 @@ import (
 // Empty builds stay disabled. Only the staged package binds to the OS account.
 var pairHome string
 
+// The account package and ordinary source builds cannot start a probe.
+func allowCodexProbe(bound string) bool {
+	if labBuild {
+		return bound == ""
+	}
+	return regexp.MustCompile("^/tmp/omb[.][a-zA-Z0-9]+/home$").MatchString(bound)
+}
+
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "--check-memory" {
 		if pairHome != "@account" || !platformReady() || !memoryOnlySwap(os.ReadFile) {
@@ -29,11 +37,13 @@ func main() {
 		return
 	}
 	inherited := len(os.Args) == 3 && os.Args[2] == "--handoff-v2" && pairHome == "@account"
+	probe := len(os.Args) == 3 && os.Args[2] == "--codex-probe" && allowCodexProbe(pairHome)
 	connecting := len(os.Args) == 4 && (os.Args[2] == "--connect" || os.Args[2] == "--store")
-	if !platformReady() || (!inherited && !connecting && len(os.Args) != 2) || os.Chdir(os.Args[1]) != nil {
+	if !platformReady() || (!inherited && !connecting && !probe && len(os.Args) != 2) || os.Chdir(os.Args[1]) != nil {
 		os.Exit(1)
 	}
 	g := newGateway(".")
+	g.codexProbe = probe
 	switch {
 	case labBuild && pairHome == "":
 		interfaces, err := net.Interfaces()
@@ -102,8 +112,12 @@ func main() {
 			return
 		}
 		g.updates.touch()
-		if labBuild && r.URL.Path == "/v1/responses" {
+		if (labBuild || probe) && r.URL.Path == "/v1/responses" {
 			g.responses(w, r)
+			return
+		}
+		if probe {
+			reject(w, 403)
 			return
 		}
 		g.messages(w, r)
@@ -196,6 +210,11 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	i := a.Slot
+	if s.codexProbe && a.Op != "status" && a.Op != "codex-start" &&
+		!(a.Op == "connect" && i == cheaper && len(s.codex) == 0) {
+		reject(w, 403)
+		return
+	}
 	if i < 0 || i >= len(codes) || ((labBuild || pairHome != "" || s.origins[commandCode] == "") && a.Keyring) || s.origins[i] == "" {
 		reject(w, 400)
 		return
@@ -206,7 +225,7 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 	}
 	switch a.Op {
 	case "codex-start", "codex-prepare", "codex-selection", "codex-cancel", "codex-leave":
-		if !labBuild || !s.codexControl(a) {
+		if (!labBuild && !s.codexProbe) || !s.codexControl(a) {
 			reject(w, 403)
 			return
 		}

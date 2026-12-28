@@ -2,14 +2,17 @@
 import { spawn } from 'node:child_process'
 import { accessSync, constants, globSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
 import { createServer, Server } from 'node:net'
+import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { codexVersion } from './codex.js'
 import { relayCodex } from './codex-relay.js'
 import type { CodexPicker } from './codex-picker.js'
-import { dir, guard, home, lab, run } from './linux.js'
+import { checkPairShell, dir, guard, home, lab, privatePair, run } from './linux.js'
+import { accountBuild } from './target.js'
 
 const namespace = () => readlinkSync('/proc/self/ns/net')
 const helper = fileURLToPath(import.meta.url)
+const privateProbe = privatePair && !accountBuild
 
 // A fork can reference earlier ancestors. Resolve only IDs verified by
 // the supervisor at each handoff. Never mount the native profile.
@@ -29,9 +32,10 @@ export function approvedRollout(root: string, id: string) {
 
 export function externalServer(binary: string, picker: CodexPicker) {
   guard()
+  checkPairShell()
   const profile = home + '/.local/share/openmodelbridge-codex'
   const cwd = process.cwd()
-  if (!lab || realpathSync(binary) !== binary || realpathSync(profile) !== profile ||
+  if ((!lab && (!privateProbe || picker.externalResume)) || realpathSync(binary) !== binary || realpathSync(profile) !== profile ||
       process.env.CODEX_HOME !== profile || cwd === '/' || cwd.startsWith(home + '/') ||
       home.startsWith(cwd + '/') || cwd === home) throw Error('Invalid external profile.')
   if (lstatSync(profile + '/auth.json', { throwIfNoEntry: false })) throw Error('External profile has credentials.')
@@ -58,6 +62,8 @@ export function externalServer(binary: string, picker: CodexPicker) {
     '--unshare-user', '--unshare-net', '--unshare-pid', '--die-with-parent',
     '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc',
     '--tmpfs', '/tmp', '--tmpfs', '/var/tmp', '--tmpfs', home,
+    ...(privateProbe ? ['--tmpfs', '/home', '--ro-bind', dirname(helper), dirname(helper),
+      '--ro-bind', dirname(binary), dirname(binary)] : []),
     '--bind', profile, profile, ...(resume ? ['--bind', profile, target] : []),
     ...history, '--bind', cwd, cwd, '--chdir', cwd,
     '--', process.execPath, helper, binary, namespace(), ...chain,
@@ -82,9 +88,10 @@ export function externalServer(binary: string, picker: CodexPicker) {
 // on the host network. No connection is accepted until the parent is ready.
 if (process.argv[1] === helper) {
   const chain = process.argv.slice(4)
-  if (!lab || !process.send || chain.length === 1 || namespace() === process.argv[3])
+  if ((!lab && (!privateProbe || chain.length)) || !process.send || chain.length === 1 || namespace() === process.argv[3])
     process.exit(1)
   guard()
+  checkPairShell()
   const profile = process.env.CODEX_HOME!
   for (const path of [dir, home + '/.codex', profile + '/auth.json'])
     if (lstatSync(path, { throwIfNoEntry: false })) process.exit(1)

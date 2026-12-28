@@ -41,6 +41,9 @@ func (s *gateway) codexRoute(id string) (int, string, string) {
 
 func (s *gateway) codexStart(id, model string) bool {
 	slot, _, _ := s.codexRoute(model)
+	if s.codexProbe && (slot != cheaper || len(s.codex) != 0) {
+		return false
+	}
 	if !validSession.MatchString(id) || slot < 0 || s.codex[id] != nil || s.Frozen {
 		return false
 	}
@@ -94,6 +97,22 @@ func (s *gateway) codexControl(a action) bool {
 	return true
 }
 
+// A private connectivity check never sends Codex instructions, environment
+// context, tools, or history. Build a fixed text request from scratch.
+const probeText = "Reply with exactly OMB_OK"
+
+func probePayload(input responseRequest) obj {
+	if len(input.Input) == 0 {
+		return nil
+	}
+	last := input.Input[len(input.Input)-1]
+	if last.Type != "message" || last.Role != "user" || len(last.Content) != 1 ||
+		last.Content[0].Type != "input_text" || last.Content[0].Text != probeText {
+		return nil
+	}
+	return obj{"stream": true, "max_tokens": 64, "messages": []obj{{"role": "user", "content": probeText}}}
+}
+
 func (s *gateway) responses(w http.ResponseWriter, r *http.Request) {
 	thread := r.Header.Get("Thread-Id")
 	if r.Method != "POST" || r.URL.Path != "/v1/responses" || r.URL.RawQuery != "" ||
@@ -118,6 +137,9 @@ func (s *gateway) responses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	payload, tools := input.messages()
+	if s.codexProbe && payload != nil {
+		payload, tools = probePayload(input), nil
+	}
 	if payload == nil {
 		reject(w, 400)
 		return
@@ -126,6 +148,7 @@ func (s *gateway) responses(w http.ResponseWriter, r *http.Request) {
 	slot, model, key := s.codexRoute(input.Model)
 	t := s.codex[thread]
 	if s.Frozen || slot < 0 || t == nil || t.model != input.Model || t.busy ||
+		(s.codexProbe && (slot != cheaper || t.revision != 0)) ||
 		(t.revision == 0 && !time.Now().Before(t.startUntil)) {
 		s.mu.Unlock()
 		reject(w, 403)
