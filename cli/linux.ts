@@ -361,17 +361,16 @@ export function linkClient(client: 'claude' | 'codex', preflight = false, file?:
     // Shadow only that command and retain the other launcher's original path.
     if (preflight && existsSync(file) && readFileSync(file, 'utf8').includes('# OpenModelBridge PATH'))
       throw Error('Existing OpenModelBridge PATH entry.')
-    if (!preflight) {
-      prepareCommandDirectory(dir + '/bin')
-      editPath(file, 'add', false, client)
-    }
+    if (!preflight) prepareCommandDirectory(dir + '/bin')
   }
   const stat = lstatSync(path, { throwIfNoEntry: false })
-  if (stat) {
-    if (!preflight && stat.isSymbolicLink() && readlinkSync(path) === script) return
+  if (stat && (preflight || !stat.isSymbolicLink() || readlinkSync(path) !== script))
     throw Error('Configuration changed. Launcher path is in use.')
-  }
-  if (!preflight) symlinkSync(script, path)
+  if (preflight) return
+  // Recovery may find our link already in place. Only expose it on PATH
+  // after verifying it or creating it without replacing an existing entry.
+  if (!stat) symlinkSync(script, path)
+  if (file) editPath(file, 'add', false, client)
 }
 
 function prepareCommandDirectory(target: string) {
