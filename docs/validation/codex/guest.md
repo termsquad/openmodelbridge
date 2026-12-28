@@ -30,8 +30,9 @@ every inference request.
 ## Scope
 
 The guest's inference picker is external-only. For a separate sign-in
-check, the owner can run `codex login` and `codex login status` in the
-same guest terminal. These commands run the pinned official executable
+check, the owner can run `codex login` or `codex login --device-auth`
+in a remote terminal and verify with `codex login status`. Keep codes
+and login URLs private. These commands run the pinned official executable
 directly, in the guest's fresh home outside the workspace. Codex manages
 its own account profile. The external server cannot mount it. Signing in
 does not add ChatGPT models to the external catalog or route native
@@ -59,7 +60,7 @@ Run in separate disposable guests.
 ```sh
 termsquad sandbox quota
 termsquad sandbox list
-termsquad sandbox run --max-minutes 4 -- bash qa/codex-check.sh confined-guest
+termsquad sandbox run --max-minutes 5 -- bash -ec 'bash qa/codex-login-dispatch.sh && bash qa/codex-check.sh confined-guest'
 termsquad sandbox run --max-minutes 7 -- bash qa/run.sh package
 ```
 
@@ -157,3 +158,12 @@ present. It never requests sign-in. Both guests confirmed cleanup.
 | --- | ---: | --- |
 | `86c7a1b6-956c-4d4f-a9ba-258107e50f6f` | 1 | Original wrapper rejected the official status command |
 | `a444f865-bb36-49dd-8482-7dd52dbe257e` | 0 | Official status, argument restrictions, provider menu, three external turns and confirmed transfer. 48 Node tests, Go checks and vet passed |
+
+The follow-up on `4c799fc` checks exact login arguments with a stub
+before the isolated CLI test. Neither test starts device authorization.
+Both guests confirmed cleanup.
+
+| Guest | Exit | Observation |
+| --- | ---: | --- |
+| `94bc702a-f822-41b7-9ea2-82fcccad9683` | 1 | Original wrapper silently rejected device login |
+| `067bd456-af9c-4320-b0ad-6cf54baaefd7` | 0 | Login, device login, help and status forwarded. Extra arguments rejected with guidance. Confined guest, 48 Node tests and Go checks passed |

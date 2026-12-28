@@ -15,7 +15,10 @@ fi
 exec 9>"$HOME/codex.lock"
 flock -n 9 || { echo 'A Codex session is already running.' >&2; exit 1; }
 if [[ $mode == codex && ${1-} == login ]]; then
-  [[ $# == 1 || ( $# == 2 && $2 == status ) ]] || exit 2
+  if (( $# > 2 )) || [[ $# == 2 && $2 != @(status|--device-auth|-h|--help) ]]; then
+    echo 'Use codex login, codex login --device-auth or codex login status in this guest.' >&2
+    exit 2
+  fi
   # Use the official CLI in the fresh guest home. Keep workspace settings
   # and the external app-server out of account authentication.
   cd "$HOME"
