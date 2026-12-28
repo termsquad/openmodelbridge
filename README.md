@@ -2,17 +2,24 @@
 
 **Your favorite models in Claude Code and Codex CLI.**
 
-**Experimental Codex support requires a local Linux archive built from this branch.** See [Codex setup](#codex-setup), the [account trial](docs/validation/codex/account.md) and [resume checks](docs/validation/codex/recovery.md). The original Codex CLI owns sign-in, the terminal and the model picker.
+[OpenModelBridge](https://github.com/termsquad/openmodelbridge) adds external models to the original CLIs and their native model pickers. A local Go gateway routes external requests. Claude Code and Codex manage their own sign-ins.
 
-[OpenModelBridge](https://github.com/termsquad/openmodelbridge) is an experimental local extension for the original Claude Code CLI. One Go process routes Messages requests. A TypeScript installer configures the native model picker, a local mod and a compact status line.
+**Public npm preview for Claude Code.** [OpenModelBridge on npm](https://www.npmjs.com/package/openmodelbridge) ships `0.1.0-experimental.9`. On December 28, 2026 both `latest` and `next` resolved to that version. See [Linux requirements](#install-the-preview) before installing.
 
-**Private Linux x64 preview.** Use an isolated test account and a trusted local archive. The preview supports native Claude or ChatGPT plus four external providers. Inference with Command Code, RouterPlus and Fireworks Nexus has been tested with mocks only. The [live test report](https://github.com/termsquad/openmodelbridge/blob/feat/linux-mvp/docs/validation/readiness/README.md) covers a separate validation build. Subscription support through a local gateway and contractual authorization remain unconfirmed.
+```sh
+npx openmodelbridge@0.1.0-experimental.9 setup
+```
+
+**Codex support starts with the experimental.10 candidate.** Use a local archive built from this branch until that version is published. If you already use experimental.9, follow the [preview migration steps](docs/updates.md#moving-from-experimental9-to-experimental10) first.
+
+Use an isolated Linux x64 account. The [live Codex trial](docs/validation/codex/account-keyring.md) covered ChatGPT and CheaperInference, tool results, resume and keyring recovery. Command Code, RouterPlus and Fireworks Nexus have mock coverage only. Technical tests do not establish contractual approval for subscription use.
 
 ## Codex setup
 
-Use the Linux prerequisites below, Python 3 and Codex CLI **0.180.0**. Claude Code is optional. Run the following from the directory where you installed this branch's local archive. If you also use Claude, install both integrations from the same build.
+Use the [Linux prerequisites](#install-the-preview), Python 3 and Codex CLI **0.180.0**. Claude Code is optional. Install the candidate archive in an empty directory and run the following there. If you also use Claude, install both integrations from the same build.
 
 ```sh
+npm install --omit=optional --ignore-scripts /path/to/openmodelbridge-0.1.0-experimental.10.tgz
 npx openmodelbridge setup codex
 ```
 
@@ -41,7 +48,7 @@ Both commands leave Claude's mode, open sessions and shared provider connections
 
 ## Install the preview
 
-Use **0.1.0-experimental.9** on a fresh isolated account. Repeating setup does not upgrade the launcher. Earlier private builds use an incompatible gateway handoff. Remove them with their original archive before installing this preview.
+The npm command above installs Claude Code support. For the **0.1.0-experimental.10 candidate**, use the archive instructions below. Repeating setup keeps the installed version. If adding a second CLI is interrupted, rerun setup from the same package or run uninstall to recover the pending registration.
 
 If you tested the previous name, use that preview's original local package to uninstall it first. Setup stops if it finds an existing preview installation. OpenModelBridge keeps its own profile in `~/.local/share/openmodelbridge-claude`. It leaves earlier profiles, credentials and history in place. Sign in through Claude Code and use `omb` to connect providers in the new profile. Historical validation reports retain the names used during testing.
 
@@ -54,7 +61,7 @@ Setup uses `~/.local/bin` if that directory comes before Claude Code on PATH and
 Use the local archive in an empty directory outside your projects. Keep the archive for removal. Replace the sample path with its absolute path.
 
 ```sh
-npm_config_omit=optional npm_config_ignore_scripts=true npx --yes --package=/path/to/openmodelbridge-0.1.0-experimental.9.tgz openmodelbridge setup
+npm_config_omit=optional npm_config_ignore_scripts=true npx --yes --package=/path/to/openmodelbridge-0.1.0-experimental.10.tgz openmodelbridge setup
 ```
 
 Alternatively, install the preview locally to use the shorter commands. Keep this directory for removal.
@@ -62,7 +69,7 @@ Alternatively, install the preview locally to use the shorter commands. Keep thi
 ```sh
 mkdir -p ~/openmodelbridge-preview
 cd ~/openmodelbridge-preview
-npm install --omit=optional --ignore-scripts /path/to/openmodelbridge-0.1.0-experimental.9.tgz
+npm install --omit=optional --ignore-scripts /path/to/openmodelbridge-0.1.0-experimental.10.tgz
 npx openmodelbridge setup
 ```
 
@@ -104,7 +111,7 @@ Claude Code and Codex share one connection per external provider. Each CLI manag
 - **Linux keyring** uses an unlocked, persistent default Secret Service collection, `/usr/bin/secret-tool` (libsecret-tools) and `/usr/bin/busctl`. Use a trusted, password-protected keyring. After a gateway restart, the provider is available again when the keyring is unlocked. If you see **Keyring unavailable**, unlock it and run `omb providers` to refresh the picker. Reopen Codex to reload the model list.
 - **Memory only** applies to new connections without the required tools or session bus. These keys expire when the gateway exits. To move an existing temporary connection to a working Linux keyring, enter the key once more in `omb`. An upgrade does not automatically copy keys to persistent storage.
 
-Disabling a provider keeps its key. Disconnecting it or uninstalling OpenModelBridge removes saved entries. Unlock the keyring first. If removal is interrupted, unlock it and repeat the same command.
+Disabling a provider keeps its key. If a keyring write starts and cannot be confirmed, the provider stays disabled and the bridge keeps its reference to the entry. Retry with `omb` or disconnect the provider to clear the entry. Disconnecting or uninstalling removes saved entries. Unlock the keyring first. If removal is interrupted, unlock it and repeat the same command.
 
 If you disconnect the active provider or it retires the selected model, use `/model` to explicitly choose an available destination. The gateway retains the previous model ID for that switch. It cannot route to a removed model. The new provider may receive prior context.
 
@@ -163,11 +170,11 @@ Cache and input/output counts come from [Claude Code's local status fields](http
 
 ## Updates
 
-After official npm publication, install with `npx openmodelbridge setup`. The gateway checks npm's stable `latest` version in the background every six hours during use. The status line adds `Update available: v0.2.0 · omb update` only for a newer stable release.
+The gateway checks the npm `latest` tag every six hours during use. The status line offers `omb update` only for a newer stable version. A prerelease on either tag is ineligible. For experimental.9 → experimental.10, follow the [preview migration steps](docs/updates.md#moving-from-experimental9-to-experimental10).
 
-Close Claude sessions with `/exit`. Run `omb update` in a separate terminal, review both versions and answer `y` to install. If the command is missing, use `npx openmodelbridge@latest update` from a clean directory. Both commands require an existing installation with the update protocol. Never run registry commands for an unpublished package name.
+Close Claude and Codex sessions with `/exit`. Run `omb update` in a separate terminal, review both versions and answer `y` to install. If the command is missing, use `npx openmodelbridge@latest update` from a clean directory. Both commands require an existing installation with the update protocol.
 
-One confirmation updates the gateway, CLI, plugin and its hook modules together. The next `claude` session loads the new commands. Settings, history and connected providers stay in place. Normal system or gateway restarts still clear RAM-only credentials. See [updates and publishing](docs/updates.md) for compatibility limits, rollback and the disabled release workflow.
+A compatible stable update replaces the gateway, CLI and plugin together. Settings, history and connected providers stay in place. Normal system or gateway restarts still clear RAM-only credentials. See [updates and publishing](docs/updates.md) for compatibility limits, rollback and the release workflow.
 
 ## Safe removal
 
@@ -187,7 +194,7 @@ The installation command stays `npx openmodelbridge setup` across the roadmap. T
 
 | Order | Target | Status |
 | --- | --- | --- |
-| 1 | Linux x64 | Private preview, isolated testing only |
+| 1 | Linux x64 | Public Claude Code preview and experimental Codex candidate |
 | 2 | macOS | Go cross-compilation only |
 | 3 | Windows with WSL2 | Detected separately, activation blocked |
 | 4 | Native Windows | Go cross-compilation only |

@@ -16,7 +16,16 @@ npm install --prefix "$lab/consumer" --omit=optional --ignore-scripts --no-audit
 du -sh "$lab/consumer/node_modules"
 mkdir "$lab/standalone"
 cp qa/package.py qa/update.py "$lab/"
-if [[ ${2:-package} == package || ${2:-package} == codex-package ]]; then
+if [[ ${2:-package} == migration ]]; then
+  mkdir "$lab/old"
+  npm pack openmodelbridge@0.1.0-experimental.9 --pack-destination "$lab/old" --registry=https://registry.npmjs.org --ignore-scripts --silent
+  previous="$lab/old/openmodelbridge-0.1.0-experimental.9.tgz"
+  echo "63821420e662c7152c924db7677ffa515b610ad3cbb078b7561d85011ce7088a  $previous" | sha256sum -c -
+  npm install --prefix "$lab/old" --omit=optional --ignore-scripts --no-audit --no-fund --cache "$lab/cache" "$previous"
+  npm install --prefix "$lab/codex-cli" --no-fund --no-audit --ignore-scripts --fetch-retries=1 @openai/codex@0.180.0
+  sed -i '/^setup()$/,$d' "$lab/package.py"
+  cat qa/migration.py >> "$lab/package.py"
+elif [[ ${2:-package} == package || ${2:-package} == codex-package ]]; then
   npm install --prefix "$lab/codex-cli" --no-fund --no-audit --ignore-scripts --fetch-retries=1 @openai/codex@0.180.0
   cp qa/codex_auth.py "$lab/"
   if [[ ${2:-package} == codex-package ]]; then

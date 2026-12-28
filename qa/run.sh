@@ -40,7 +40,7 @@ wait "$compile"
 cp "$lab/compiled" dist/gateway
 (cd gateway && gofmt -w *.go && go test ./... && go vet ./...)
 cp gateway/*.go export/gateway/
-if [[ ${1:-main} == package || ${1:-main} == update || ${1:-main} == codex-package || ${1:-main} == keyring ]]; then
+if [[ ${1:-main} == package || ${1:-main} == update || ${1:-main} == migration || ${1:-main} == codex-package || ${1:-main} == keyring ]]; then
   cp -r scripts package-lock.json export/
   if [[ $1 == codex-package || $1 == keyring ]]; then
     if [[ $1 == keyring ]]; then
