@@ -14,6 +14,8 @@ assert os.getuid() and [n for _, n in socket.if_nameindex()] == ['lo']
 calls = []
 mixed_calls = []
 account = None
+tool_steps = []
+native_threads = set()
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -21,6 +23,14 @@ class Provider(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.server.server_port in (19002, 19007):
+            slot = 2 if self.server.server_port == 19002 else 4
+            assert self.headers['authorization'] == 'Bearer fixture-' + str(slot)
+            self.send_response(200)
+            self.end_headers()
+            row = dict(id='command-model', supported_endpoints=['/v1/messages']) if slot == 2 else dict(name='auto')
+            self.wfile.write(json.dumps(dict(data=[row])).encode())
+            return
         if self.server.server_port == 19006:
             assert self.headers['x-api-key'] == 'fixture-3'
             self.send_response(200)
@@ -36,21 +46,60 @@ class Provider(BaseHTTPRequestHandler):
                                                 for name in ('first', 'second')])).encode())
 
     def do_POST(self):
-        assert self.path == '/v1/messages'
+        port = self.server.server_port
+        prefix = {19002: '/provider', 19007: '/inference'}.get(port, '')
+        assert self.path == prefix + '/v1/messages'
         raw = self.rfile.read(int(self.headers['content-length']))
         if account:
             account.verify(self.server.server_port, self.headers, self.path, raw)
         body = json.loads(raw)
-        if self.server.server_port == 19006:
+        if port in (19002, 19007):
+            slot, model = (2, 'command-model') if port == 19002 else (4, 'auto')
+            assert self.headers['authorization'] == 'Bearer fixture-' + str(slot)
+            assert 'x-api-key' not in self.headers and body['model'] == model
+            if slot == 2:
+                assert self.headers['CommandCode-Session-Id'].startswith('codex-')
+        elif port == 19006:
             assert self.headers['x-api-key'] == 'fixture-3' and body['model'] == 'other'
             assert 'SHARED_MARKER' in str(body['messages'])
+            assert body['provider']['allow_fallbacks'] is False
         else:
             assert self.headers['x-api-key'] == 'fixture-1' and self.headers['x-ci-model-lock'] == '1'
             assert body['model'] == 'vendor/second'
         assert body['stream']
-        if account:
-            assert mixed_calls == ['native']
+        if account and port != 19001:
+            assert [19002, 19006, 19007][len(mixed_calls) - 6] == port
+            assert all(str(body['messages']).count(t) == 1 for t in
+                       ('FIRST_MARKER', 'NEXT_PROVIDER', 'RESTORED_LAST', 'WORKSPACE_TEXT'))
+            mixed_calls.append(body['model'])
+        elif account:
+            assert mixed_calls in (['native'], ['native', 'external', 'native', 'native'])
             assert all(t in str(body['messages']) for t in ('FIRST_MARKER', 'NATIVE_OK', 'SHARED_MARKER'))
+            if len(mixed_calls) == 4:
+                assert all(str(body['messages']).count(t) == 1 for t in
+                           ('FIRST_MARKER', 'SHARED_MARKER', 'LAST_MARKER', 'RESUMED_MARKER', 'NEXT_PROVIDER'))
+            blocks = [b for m in body['messages'] for b in m['content']]
+            expected = ['call_native'] + (['call_external'] if 'external' in tool_steps else [])
+            assert [b['id'] for b in blocks if b['type'] == 'tool_use'] == expected
+            assert [b['tool_use_id'] for b in blocks if b['type'] == 'tool_result'] == expected
+            assert 'WORKSPACE_TEXT' in str([b['content'] for b in blocks if b['type'] == 'tool_result'])
+            if 'external' not in tool_steps:
+                tool_steps.append('external')
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream')
+                self.end_headers()
+                args = dict(cmd="printf 'edited' >> edited.txt && cat edited.txt", login=False)
+                for event in [dict(type='message_start', message=dict(usage=dict(input_tokens=6))),
+                              dict(type='content_block_start', index=0, content_block=dict(
+                                  type='tool_use', id='call_external', name='exec_command', input={})),
+                              dict(type='content_block_delta', index=0, delta=dict(
+                                  type='input_json_delta', partial_json=json.dumps(args))),
+                              dict(type='content_block_stop', index=0),
+                              dict(type='message_delta', delta=dict(stop_reason='tool_use'), usage=dict(output_tokens=2)),
+                              dict(type='message_stop')]:
+                    self.wfile.write(('data: '+json.dumps(event)+'\n\n').encode())
+                return
+            assert 'edited' in str([b['content'] for b in blocks if b['type'] == 'tool_result'])
             mixed_calls.append('external')
         else:
             assert 'OWNER_MARKER' in str(body['messages'])
@@ -88,17 +137,41 @@ class Native(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         assert body['model'] == 'lab-native'
+        native_threads.add(self.headers['thread-id'])
+        assert None not in native_threads and len(native_threads) == 1
         assert 'FIRST_MARKER' in str(body['input'])
         assert 'DENIED_MARKER' not in str(body['input'])
         if mixed_calls:
-            assert mixed_calls == ['native', 'external']
+            assert mixed_calls in (['native', 'external'], ['native', 'external', 'native'],
+                                   ['native', 'external', 'native', 'native', 'external'])
             assert 'SHARED_MARKER' in str(body['input']) and 'OMB_OK' in str(body['input'])
+            if len(mixed_calls) == 3:
+                assert 'LAST_MARKER' in str(body['input']) and 'RESUMED_MARKER' in str(body['input'])
+                assert str(body['input']).count('SHARED_MARKER') == 1
+            if len(mixed_calls) == 5:
+                assert all(str(body['input']).count(t) == 1 for t in
+                           ('SHARED_MARKER', 'RESUMED_MARKER', 'NEXT_PROVIDER', 'RESTORED_LAST'))
+            results = [b for b in body['input'] if b['type'] == 'function_call_output']
+            assert [b['call_id'] for b in results] == ['call_native', 'call_external']
+            assert 'edited' in results[-1]['output']
         mixed_calls.append('native')
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
         def event(name, **fields):
             self.wfile.write(('data: '+json.dumps(dict(type=name, **fields))+'\n\n').encode())
+        if not tool_steps:
+            mixed_calls.pop()
+            tool_steps.append('native')
+            item = dict(type='function_call', id='fc_native', call_id='call_native', name='exec_command',
+                        arguments=json.dumps(dict(cmd='cat input.txt', login=False)))
+            event('response.created', response=dict(id='resp_tool'))
+            event('response.output_item.added', output_index=0, item={**item, 'arguments': ''})
+            event('response.function_call_arguments.delta', output_index=0, item_id=item['id'], delta=item['arguments'])
+            event('response.output_item.done', output_index=0, item=item)
+            event('response.completed', response=dict(id='resp_tool', status='completed', output=[item]))
+            return
+        assert 'WORKSPACE_TEXT' in str(body['input'])
         rid = 'resp_' + str(len(mixed_calls))
         item = dict(type='message', id='msg_' + rid, role='assistant', phase='final_answer',
                     content=[dict(type='output_text', text='NATIVE_OK')])
@@ -115,6 +188,8 @@ def paired_terminal(native, during_session=None):
     import subprocess
     from codex_auth import AccountFixture
     from codex_fixed import configure
+    workspace = Path.cwd() if during_session else Path.cwd() / 'workspace'
+    (workspace / 'input.txt').write_text('WORKSPACE_TEXT')
     os.environ['CODEX_HOME'] = str(native)
     account = AccountFixture(native)
     del os.environ['CODEX_HOME']
@@ -143,6 +218,8 @@ def paired_terminal(native, during_session=None):
             def pick(name):
                 submit(fd, '/model')
                 labels = ['LabGPT', 'first', 'second', 'other']
+                if during_session:
+                    labels.extend(['command-model', 'auto'])
                 menu = wait_for(fd, 'SelectModel', *labels).split('SelectModel', 1)[1]
                 os.write(fd, str(1 + sorted(labels, key=menu.index).index(name)).encode())
                 wait_for(fd, 'OpenModelBridge', 'Donotshare', 'Sharecontext')
@@ -161,11 +238,68 @@ def paired_terminal(native, during_session=None):
             submit(fd, 'LAST_MARKER')
             wait_for(fd, 'NATIVE_OK')
             assert mixed_calls == ['native', 'external', 'native']
+            assert (workspace / 'edited.txt').read_text() == 'edited'
+            print('PASS file read and edit crossed in order without re-execution')
             account.check_unchanged()
             print('PASS native picker round trip in one terminal with isolated accounts')
             submit(fd, '/exit')
             assert os.waitpid(pid, 0)[1] == 0
             pid = None
+            if during_session:
+                os.close(fd)
+                pid, fd = terminal.start('omb', 'codex', 'on')
+                wait_for(fd, 'Reopencodex')
+                assert os.waitpid(pid, 0)[1] == 0
+                os.close(fd)
+                pid, fd = terminal.start('codex', 'resume', '--last')
+                wait_for(fd, 'Codex')
+                assert mixed_calls == ['native', 'external', 'native']
+                terminal.read(fd, .6)
+                submit(fd, 'RESUMED_MARKER')
+                wait_for(fd, 'NATIVE_OK')
+                assert mixed_calls == ['native', 'external', 'native', 'native']
+                assert (workspace / 'edited.txt').read_text() == 'edited'
+                print('PASS native resume preserved the mixed history and both tool results')
+                terminal.read(fd, .6)
+                pick('second')
+                submit(fd, 'NEXT_PROVIDER')
+                wait_for(fd, 'OMB_OK')
+                assert mixed_calls == ['native', 'external', 'native', 'native', 'external']
+                assert (workspace / 'edited.txt').read_text() == 'edited'
+                print('PASS provider switch after resume preserved the entire conversation once')
+                submit(fd, '/exit')
+                assert os.waitpid(pid, 0)[1] == 0
+                pid = None
+                os.close(fd)
+                pid, fd = terminal.start('codex', 'resume', '--last')
+                wait_for(fd, 'CheaperInference', 'ChatGPT', 'yes/no')
+                os.write(fd, b'no\r')
+                assert os.waitpid(pid, 0)[1] == 0
+                os.close(fd)
+                assert len(mixed_calls) == 5
+                pid, fd = terminal.start('codex', 'resume', next(iter(native_threads)))
+                wait_for(fd, 'CheaperInference', 'ChatGPT', 'yes/no')
+                os.write(fd, b'yes\r')
+                wait_for(fd, 'Codex')
+                terminal.read(fd, .6)
+                assert len(mixed_calls) == 5
+                submit(fd, 'RESTORED_LAST')
+                wait_for(fd, 'NATIVE_OK')
+                assert len(mixed_calls) == 6 and mixed_calls[-1] == 'native'
+                assert (workspace / 'edited.txt').read_text() == 'edited'
+                account.check_unchanged()
+                print('PASS external-last resume asked before sharing and recovered after declining')
+                for label in ('command-model', 'other', 'auto'):
+                    terminal.read(fd, .6)
+                    pick(label)
+                    submit(fd, 'CHECK_' + label)
+                    wait_for(fd, 'OMB_OK')
+                    assert mixed_calls[-1] == label
+                assert len(mixed_calls) == 9
+                print('PASS all four external mock providers and ChatGPT in the packaged picker')
+                submit(fd, '/exit')
+                assert os.waitpid(pid, 0)[1] == 0
+                pid = None
         finally:
             if pid:
                 terminal.stop(pid, fd)
@@ -183,7 +317,8 @@ def wait_for(fd, *tokens):
             return screen.replace(' ', '')
     raise AssertionError(('missing terminal state', tokens, [
         tag for tag in ('error', 'trust', 'Codex', 'connected', 'profile', 'failed', 'closed', 'CheaperInference',
-                        'OpenModelBridge', 'Select', 'Unable', 'login', 'provider') if tag.lower() in screen.lower()]))
+                        'OpenModelBridge', 'Select', 'first', 'second', 'other', 'Unable', 'login',
+                        'provider') if tag.lower() in screen.lower()]))
 
 
 def submit(fd, value):
@@ -204,6 +339,10 @@ def connect(key, code=b'ci'):
         os.write(fd, key + b'\r')
         if code == b'rp':
             wait_for(fd, 'RouterPlusconnected')
+        elif code == b'cc':
+            wait_for(fd, 'CommandCodekeyconfigured')
+        elif code == b'fw':
+            wait_for(fd, 'FireworksNexusconnected')
         elif key:
             wait_for(fd, 'CheaperInferenceconnected', '2modelsin/model')
         result = os.waitpid(pid, 0)

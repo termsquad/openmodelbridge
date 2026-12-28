@@ -2,7 +2,7 @@
 
 **Your favorite models in Claude Code and Codex CLI.**
 
-**Experimental Codex support requires a local Linux archive built from this branch.** See [Codex setup](#codex-setup) and [validation](docs/validation/codex/launcher.md). The original Codex CLI owns sign-in, the terminal and the model picker.
+**Experimental Codex support requires a local Linux archive built from this branch.** See [Codex setup](#codex-setup) and [validation](docs/validation/codex/recovery.md). The original Codex CLI owns sign-in, the terminal and the model picker.
 
 [OpenModelBridge](https://github.com/termsquad/openmodelbridge) is an experimental local extension for the original Claude Code CLI. One Go process routes Messages requests. A TypeScript installer configures the native model picker, a local mod and a compact status line.
 
@@ -20,7 +20,13 @@ In a new terminal, run `codex login` to sign in with ChatGPT in the dedicated pr
 
 Run `codex` in a trusted project directory under your home, without project-level `.codex` overrides. Use `/model` to change models. Reopen Codex after connecting providers to load the new catalog. ChatGPT runs directly in Codex. The external provider runs in a separate, isolated Codex thread. The terminal stays open during switches. Confirm before sharing prior context with another provider. If you decline, reselect the previous model before sending a turn.
 
-Mixed sessions support new interactive conversations. Only completed text turns can transfer between ChatGPT and an external thread. Tools, attachments, interrupted turns or more than 1 MiB or 256 pending messages block this transfer. Start a fresh conversation in those cases. Mixed sessions do not support resume or forks. See the [earlier live trial](docs/validation/codex/paired.md) for what was verified with real accounts.
+Mixed conversations can transfer text and successful `exec_command` calls, including the original arguments and their text results. A command that reads files can include their contents in the transfer. Codex does not rerun previous commands to recover context. Unsupported tools, attachments, interrupted turns and transfers over 1 MiB or 256 items block handoff. See the [earlier live trial](docs/validation/codex/paired.md) for what was verified with real accounts.
+
+### Resume a mixed conversation
+
+From the same project directory, run `codex resume --last` or `codex resume <thread-id>` with the original ChatGPT thread ID. Keep ChatGPT signed in and an external provider connected. Resume opens in ChatGPT. If the last turn used an external provider, review the prompt before sharing outstanding messages and tool results with ChatGPT. Declining exits without sending a turn. You can reopen the same conversation later.
+
+Resume requires a completed native turn and an intact history from this build. The model can receive transferred context that the native terminal omits from its scrollback. Recovered history must fit the transfer limits. Compacted histories, forks and conversations started with only external providers are unsupported.
 
 | Command in a separate terminal | Next `codex` launch |
 | --- | --- |

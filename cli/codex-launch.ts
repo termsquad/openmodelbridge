@@ -5,15 +5,18 @@ import { isAbsolute } from 'node:path'
 import { accountBuild } from './target.js'
 import { checkLauncher, checkPairShell, dir, guard, lockFile, node } from './platform.js'
 import { integrationMode } from './launcher.js'
+import { resumeRecord } from './codex-resume.js'
+import { destination } from './codex-picker.js'
 import { json } from './runtime.js'
 import { removing } from './preferences.js'
 import { checkCodex, nativeCommand, protectedCodexDirectory, workspace } from './codex-linux.js'
 
-function run() {
+async function run() {
   process.umask(0o077)
   guard()
   if (!accountBuild || process.env.CODEX_HOME || process.env.CODEX_THREAD_ID || process.env.CLAUDECODE) throw Error()
   const release = lockFile('sessions', true)
+  let releaseThread: (() => void) | undefined
   try {
     checkPairShell()
     checkLauncher()
@@ -48,21 +51,40 @@ function run() {
       const command = nativeCommand(binary, native, args, false)
       return spawnSync(command[0], command.slice(1), { stdio: 'inherit', env: { ...env, CODEX_HOME: native } }).status
     }
-    if (args.length) throw Error()
+    let resume: string[] = []
+    if (args.length) {
+      if (args.length !== 2 || args[0] !== 'resume') throw Error()
+      try {
+        const { id } = resumeRecord(args[1])
+        releaseThread = lockFile(`codex-${id}`)
+        const { external } = resumeRecord(id)
+        if (external) {
+          const { ask } = await import('./install.js')
+          const from = destination(external.model, new Set())
+          if (await ask(`Resume in ChatGPT and share the remaining messages and tool results from ${from}? [yes/no] `) !== 'yes')
+            return 0
+        }
+        resume = [id]
+      } catch {
+        console.error('Cannot resume here. Check the project and close any terminal using this conversation.')
+        return 1
+      }
+    }
     protectedCodexDirectory(safeDir)
     const profile = mkdtempSync(safeDir + '/session-')
-    const result = spawnSync('/usr/bin/python3', ['-I', dir + '/dist/codex-guest.py', binary, node], {
+    const result = spawnSync('/usr/bin/python3', ['-I', dir + '/dist/codex-guest.py', binary, node, ...resume], {
       stdio: 'inherit', env: { ...env, CODEX_HOME: profile },
     })
     return result.status
   } finally {
+    releaseThread?.()
     release()
   }
 }
 
 if (process.argv[1]) {
   try {
-    process.exitCode = run() ?? 1
+    process.exitCode = (await run()) ?? 1
   } catch {
     console.error('OpenModelBridge blocked Codex. Check the original CLI, profile and workspace. Run codex in a project directory.')
     process.exitCode = 1

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { PairedSession, TextHandoff } from '../dist/codex-session.js'
+import { projectHistory } from '../dist/codex-resume.js'
 
 const text = value => [{ type: 'text', text: value }]
 const model = 'omb/ci/vendor/model'
@@ -88,6 +89,72 @@ test('only completed visible messages cross once, in order', async () => {
   assert.deepEqual(deliveries[0].map(item => [item.role, item.content[0].text]), [
     ['user', 'question 1'], ['assistant', 'answer 1'], ['user', 'question 2'], ['assistant', 'answer 2'],
   ])
+})
+
+test('resume verifies persisted items against the original transfer across multiple switches', async () => {
+  const history = new TextHandoff()
+  const original = []
+  for (const n of [1, 2]) {
+    history.start(text('question ' + n))
+    history.item({ type: 'agentMessage', text: 'answer ' + n })
+    history.complete('completed')
+    await history.deliver(async items => original.push(...items))
+  }
+  const receipt = history.receipt()
+  assert.equal(receipt.count, 4)
+  assert.doesNotMatch(JSON.stringify(receipt), /question|answer/)
+  for (const rows of [original.slice(1), original.slice().reverse(), [...original, original[0]]])
+    assert.throws(() => new TextHandoff().restore(rows, receipt))
+  const restored = new TextHandoff()
+  const record = payload => JSON.stringify({ type: 'response_item', payload })
+  const lines = [
+    record({ type: 'message', role: 'developer', content: [] }),
+    record({ type: 'reasoning', encrypted_content: 'opaque' }),
+    ...original.map(v => record({ ...v, internal_chat_message_metadata_passthrough: { private: true } })),
+  ].join('\n')
+  restored.restore(projectHistory(lines, 4), receipt)
+  await restored.deliver(async rows => assert.deepEqual(rows, original))
+  assert.throws(() => projectHistory(lines + '\n{"type":"compacted"}', 4))
+  assert.throws(() => projectHistory(record({ type: 'custom_tool_call' }), 4))
+})
+
+test('completed command history preserves exact arguments and output without metadata', async () => {
+  const command = { type: 'function_call', name: 'exec_command', arguments: '{"cmd":"cat input.txt"}', call_id: 'a' }
+  const result = { type: 'function_call_output', call_id: 'a', output: 'file contents' }
+  const completed = { type: 'commandExecution', id: 'a', status: 'completed', exitCode: 0 }
+  for (const events of [[command, completed, result], [command], [command, result], [result, command, completed],
+    [command, completed, result, result], [command, completed, { ...result, call_id: 'x' }],
+    [command, { ...completed, status: 'failed' }, result], [{ ...command, name: 'unknown' }, completed, result]]) {
+    const h = new TextHandoff()
+    h.start(text('read'))
+    for (const event of events)
+      if (event.type === 'commandExecution') h.item(event)
+      else h.raw({ ...event, internal_chat_message_metadata_passthrough: { private: true } })
+    h.item({ type: 'agentMessage', text: 'done' })
+    h.complete('completed')
+    if (events.length === 3 && events[0] === command && events[1] === completed && events[2] === result) {
+      assert.equal(h.ready, true)
+      await h.deliver(async items => assert.deepEqual(items.slice(1, -1), [command, result]))
+    } else assert.equal(h.ready, false)
+  }
+})
+
+test('resume distinguishes Codex context from actual prompts and transferred messages', () => {
+  const event = (type, fields = {}) => ({ type: 'event_msg', payload: { type, ...fields } })
+  const response = value => ({ type: 'response_item', payload: {
+    type: 'message', role: 'user', content: [{ type: 'input_text', text: value }],
+  } })
+  const lines = [
+    response('transferred'),
+    event('task_started', { turn_id: 'turn' }),
+    response('workspace metadata'),
+    response('submitted'),
+    { type: 'response_item', payload: { type: 'message', role: 'assistant',
+      content: [{ type: 'output_text', text: 'answer' }] } },
+    event('task_complete', { turn_id: 'turn' }),
+  ].map(v => JSON.stringify(v))
+  assert.deepEqual(projectHistory(lines.join('\n'), 4).map(v => v.content[0].text), ['transferred', 'submitted', 'answer'])
+  assert.throws(() => projectHistory(lines.slice(0, -1).join('\n'), 4))
 })
 
 test('unsafe or incomplete turns cannot be silently omitted from a transfer', async () => {

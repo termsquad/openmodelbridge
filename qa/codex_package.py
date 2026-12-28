@@ -46,17 +46,27 @@ for standalone in ((True,) if loopback else (True, False)):
     assert native_profile.is_dir()
     if loopback:
         import codex_mock as mock
-        with mock.ThreadingHTTPServer(('127.0.0.1', 19001), mock.Provider) as ci, \
-                mock.ThreadingHTTPServer(('127.0.0.1', 19006), mock.Provider) as rp:
-            for server in (ci, rp):
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            for port in (19001, 19002, 19006, 19007):
+                server = stack.enter_context(mock.ThreadingHTTPServer(('127.0.0.1', port), mock.Provider))
                 mock.threading.Thread(target=server.serve_forever, daemon=True).start()
             mock.connect(b'fixture-1')
+            mock.connect(b'fixture-2', b'cc')
             mock.connect(b'fixture-3', b'rp')
+            mock.connect(b'fixture-4', b'fw')
             def disable_while_open():
                 assert 'Close all Claude sessions and Codex' in dialog([*npx, 'uninstall'], 'Close all Claude sessions', '')
                 assert 'OpenModelBridge is off' in dialog([str(menu), 'codex', 'off'], 'Reopen codex', '')
                 mock.signed_out()
             mock.paired_terminal(bridge_profile, disable_while_open)
+            records = list(app.glob('codex-*.json'))
+            assert len(list(app.glob('codex-last-*.json'))) == 1
+            for record in records:
+                data = record.read_text()
+                assert record.stat().st_mode & 0o077 == 0
+                assert all(t not in data for t in ('FIRST_MARKER', 'OMB_OK', 'WORKSPACE_TEXT',
+                                                   'input.txt', 'edited.txt', 'fixture-', 'NATIVE_OK'))
             assert 'OpenModelBridge is on' in dialog([str(menu), 'codex', 'on'], 'Reopen codex', '')
             assert 'Logged in using ChatGPT' in dialog([str(command), 'login', 'status'], 'Logged in using ChatGPT', '')
     (app / 'codex-mode.json').write_text('"corrupt"')

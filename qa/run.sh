@@ -45,6 +45,8 @@ if [[ ${1:-main} == package || ${1:-main} == update || ${1:-main} == codex-packa
   if [[ $1 == codex-package ]]; then
     # Never export this loopback-only archive. Keep the synthetic CA out of the product.
     sed -i -e 's|https://api.cheaperinference.com|http://127.0.0.1:19001|' \
+      -e 's|https://api.commandcode.ai|http://127.0.0.1:19002|' \
+      -e 's|https://api.fireworks.ai|http://127.0.0.1:19007|' \
       -e 's|https://api.routerplus.com|http://127.0.0.1:19006|' gateway/state.go
     sed -i '/^function authenticated()/i nativeEnv.CODEX_CA_CERTIFICATE = nativeHome + "/workspace.crt"' scripts/codex-guest.mjs
   elif [[ $1 == update ]]; then

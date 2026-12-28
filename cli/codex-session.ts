@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import type { CodexCheckpoint } from './codex-resume.js'
 import { confirmation, destination, nativeModels } from './codex-picker.js'
 import type { Settings } from './config.js'
 
@@ -27,42 +28,88 @@ function check(value: unknown): asserts value {
 export class TextHandoff {
   private items: Wire[] = []
   private size = 0
-  private current?: { user: string, replies: string[] }
+  private current?: { replied: boolean, pending: Map<string, boolean> }
   private unsupported = false
+  private calls = new Set<string>()
+  private hash = createHash('sha256')
+  private count = 0
+
+  receipt() {
+    check(this.ready)
+    return { count: this.count, digest: this.hash.copy().digest('hex') }
+  }
+
+  restore(items: Wire[], expected: { count: number, digest: string }) {
+    check(!this.count && items.length === expected.count)
+    for (const item of items) {
+      if (item.type === 'function_call') this.calls.add(item.call_id)
+      this.append(item)
+    }
+    check(this.receipt().digest === expected.digest)
+  }
 
   get ready() { return !this.unsupported && !this.current }
 
+  private append(item: Wire) {
+    if (this.unsupported) return
+    const data = JSON.stringify(item)
+    this.hash.update(data)
+    this.count++
+    this.size += Buffer.byteLength(data)
+    if (this.size > 2 ** 20 || this.items.length >= 256) this.unsupported = true
+    else this.items.push(item)
+  }
+
   start(input: Wire[]) {
     check(!this.current)
+    this.current = { replied: false, pending: new Map() }
     if (!Array.isArray(input) || input.length !== 1 || input[0].type !== 'text' ||
         typeof input[0].text !== 'string' || !input[0].text) this.unsupported = true
-    this.current = { user: input?.[0]?.text, replies: [] }
+    else this.append({ type: 'message', role: 'user', content: [{ type: 'input_text', text: input[0].text }] })
+  }
+
+  // The rendered command may differ from the actual function arguments.
+  // Pair the original wire items with a successful execution on this turn.
+  raw(item: Wire) {
+    const turn = this.current
+    check(turn)
+    if (this.unsupported || item.type === 'message' || item.type === 'reasoning') return
+    const id = item.call_id
+    if (item.type === 'function_call' && item.name === 'exec_command' && !item.namespace &&
+        typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,180}$/.test(id) && !this.calls.has(id) &&
+        typeof item.arguments === 'string' && item.arguments.length <= 2 ** 20) {
+      try {
+        if (typeof JSON.parse(item.arguments)?.cmd !== 'string') throw Error()
+      } catch { this.unsupported = true; return }
+      this.calls.add(id)
+      turn.pending.set(id, false)
+      turn.replied = false
+      this.append({ type: 'function_call', name: item.name, arguments: item.arguments, call_id: id })
+    } else if (item.type === 'function_call_output' && turn.pending.get(id) && typeof item.output === 'string') {
+      turn.pending.delete(id)
+      this.append({ type: 'function_call_output', call_id: id, output: item.output })
+    } else this.unsupported = true
   }
 
   item(item: Wire) {
-    check(this.current)
-    if (item.type === 'userMessage' || item.type === 'reasoning') return
-    if (item.type === 'agentMessage' && typeof item.text === 'string' && item.text)
-      this.current.replies.push(item.text)
-    else this.unsupported = true
+    const turn = this.current
+    check(turn)
+    if (this.unsupported || item.type === 'userMessage' || item.type === 'reasoning') return
+    if (item.type === 'commandExecution' && turn.pending.get(item.id) === false &&
+        item.status === 'completed' && item.exitCode === 0)
+      turn.pending.set(item.id, true)
+    else if (item.type === 'agentMessage' && !turn.pending.size && typeof item.text === 'string' && item.text) {
+      turn.replied = true
+      this.append({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: item.text }] })
+    } else this.unsupported = true
   }
 
   complete(status: string) {
     const turn = this.current
     check(turn)
     this.current = undefined
-    if (status !== 'completed' || !turn.replies.length) this.unsupported = true
-    if (!this.unsupported) {
-      this.size += Buffer.byteLength(turn.user) + turn.replies.reduce((n, m) => n + Buffer.byteLength(m), 0)
-      if (this.size > 2 ** 20 || this.items.length + turn.replies.length > 255) this.unsupported = true
-    }
-    if (this.unsupported) {
-      this.items = []
-      return
-    }
-    this.items.push({ type: 'message', role: 'user', content: [{ type: 'input_text', text: turn.user }] })
-    for (const text of turn.replies)
-      this.items.push({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] })
+    if (status !== 'completed' || !turn.replied || turn.pending.size) this.unsupported = true
+    if (this.unsupported) this.items = []
   }
 
   async deliver(send: (items: Wire[]) => Promise<unknown>) {
@@ -91,7 +138,7 @@ export class PairedSession {
 
   constructor(private send: Send, private rpc: Rpc, private control: Control,
     private extra: Wire[], external: { thread: Wire, model: string, modelProvider: string },
-    private now = () => performance.now()) {
+    private now = () => performance.now(), private checkpoint?: CodexCheckpoint) {
     check(external.modelProvider === 'omb' && external.thread.id && external.thread.ephemeral === false)
     check(extra.some(r => !r.hidden && r.model === external.model))
     this.ids.external = external.thread.id
@@ -125,8 +172,11 @@ export class PairedSession {
       } else if (p.prepared) await this.change('codex-selection', p)
       this.externalModel = p.model
     }
-    if (this.side !== p.side)
+    if (this.side !== p.side) {
+      if (p.side === 'native') this.checkpoint?.invalidate()
       await this.history.deliver(items => this.rpc(p.side, 'thread/inject_items', { threadId: this.ids[p.side], items }))
+      if (p.side === 'native') this.checkpoint?.save(this.history.receipt(), p.model)
+    }
     this.current = p.model
     this.side = p.side
     this.pending = undefined
@@ -178,11 +228,18 @@ export class PairedSession {
       this.send(this.active.side, m)
       return
     }
-    if (method === 'thread/start') {
+    if (method === 'thread/resume') {
+      const resume = this.checkpoint?.resume
+      check(resume && !this.ids.native && a.threadId === resume.id && !a.history && !a.path &&
+        ![...this.requests.values()].some(r => r.method === method))
+      m = { id, method, params: { threadId: resume.id, modelProvider: 'openai', model: resume.model,
+        cwd: process.cwd(), excludeTurns: false } }
+    } else if (method === 'thread/start') {
       if (a.ephemeral || this.ids.native || [...this.requests.values()].some(r => r.method === method))
         return this.reject(id, 'Use a new Codex terminal for a separate conversation.')
       check(!a.modelProvider || a.modelProvider === 'openai')
-      m = { ...m, params: { ...a, modelProvider: 'openai', allowProviderModelFallback: false } }
+      check(!this.checkpoint?.resume)
+      m = { ...m, params: { ...a, modelProvider: 'openai', allowProviderModelFallback: false, experimentalRawEvents: true } }
     } else if (method === 'model/list') {
       this.catalog.clear()
       this.until = 0
@@ -195,7 +252,7 @@ export class PairedSession {
         dest = this.native.has(model) ? 'native' : 'external'
         destination(model, this.native)
         if (dest !== this.side && !this.history.ready)
-          return this.reject(id, 'This conversation contains tools, attachments, an incomplete turn or too much history. Start a new Codex conversation to change providers.')
+          return this.reject(id, 'An unsupported tool, attachment, incomplete turn or history limit prevents transfer. Start a new Codex conversation to change providers.')
         this.catalog.clear()
         const prepared = dest === 'external' && this.admitted && this.externalModel !== model
         selection = this.pending = { model, side: dest, ack: false, effective: false, prepared, expires: this.now() + 30000 }
@@ -227,6 +284,7 @@ export class PairedSession {
           return this.reject(id, 'External turns require text input.')
         m = { ...m, params: { threadId: this.ids.external, input: a.input.map((i: Wire) => ({ type: 'text', text: i.text })) } }
       }
+      this.checkpoint?.invalidate()
       this.active = { side: dest }
       this.catalog.clear()
       this.history.start(a.input)
@@ -235,7 +293,8 @@ export class PairedSession {
       dest = this.active.side
       m = { ...m, params: { ...a, threadId: this.ids[dest] } }
     } else if ((method.startsWith('turn/') || method.startsWith('thread/')) &&
-      !['thread/read', 'thread/list', 'thread/loaded/list', 'thread/unsubscribe', 'thread/turns/list', 'thread/name/set'].includes(method)) {
+      !['thread/read', 'thread/list', 'thread/loaded/list', 'thread/unsubscribe', 'thread/turns/list',
+        'thread/items/list', 'thread/name/set'].includes(method)) {
       return this.reject(id, 'This action is unavailable in a mixed Codex session.')
     } else if (method === 'config/write' || method.startsWith('account/login') || method === 'account/logout') {
       return this.reject(id, 'Manage your account with codex login in a separate terminal.')
@@ -253,11 +312,27 @@ export class PairedSession {
       const req = this.requests.get(id)
       check(req && req.side === side)
       this.requests.delete(id)
-      if (req.method === 'thread/start') {
+      if (req.method === 'thread/start' || req.method === 'thread/resume') {
         check(!m.error && r.modelProvider === 'openai' && r.thread?.id && !r.thread.ephemeral &&
           r.thread.id !== this.ids.external && r.thread.modelProvider === 'openai' && typeof r.model === 'string')
         this.ids.native = r.thread.id
         this.current = r.model
+        if (this.checkpoint) {
+          this.checkpoint.bind(r.thread.id)
+          if (req.method === 'thread/resume') {
+            const resume = this.checkpoint.resume
+            check(resume && this.current === resume.model && r.thread.cwd === process.cwd() && !r.thread.forkedFromId)
+            const items = this.checkpoint.read()
+            this.history.restore(items, resume)
+            if (resume.external) {
+              this.checkpoint.invalidate()
+              await this.rpc('native', 'thread/inject_items', {
+                threadId: r.thread.id, items: items.slice(resume.external.prefix),
+              })
+              this.checkpoint.save(this.history.receipt(), this.current)
+            }
+          }
+        }
       } else if (req.method === 'model/list') {
         const { models } = nativeModels(r)
         this.native = models
@@ -284,6 +359,16 @@ export class PairedSession {
     }
 
     const p = this.pending
+    if (method === 'rawResponse/completed') return
+    if (method === 'rawResponseItem/completed') {
+      if (a.item.type === 'message' || a.item.type === 'reasoning') return
+      // inject_items echoes already verified history outside user turns.
+      check(a.threadId === this.ids[side])
+      if (!this.active) return
+      check(this.active.side === side && this.active.id && a.turnId === this.active.id)
+      this.history.raw(a.item)
+      return
+    }
     if (method === 'thread/settings/updated' && a.threadId === this.ids[side]) {
       const settings = a.threadSettings
       if (side !== (p?.side ?? this.side)) return
@@ -302,6 +387,10 @@ export class PairedSession {
       } else {
         check(active.id && a.turn.id === active.id)
         this.history.complete(a.turn.status)
+        if (this.history.ready && this.checkpoint) {
+          if (side === 'native') this.checkpoint.save(this.history.receipt(), this.current)
+          else this.checkpoint.saveExternal(this.history.receipt(), this.current, this.ids.external)
+        }
         this.active = undefined
       }
     } else if (side === 'external' && (!this.active || this.active.side !== side ||

@@ -10,6 +10,7 @@ import { accountBuild } from '../dist/target.js'
 import { codexModels, codexWorkspacePolicy } from '../dist/codex.js'
 import { externalServer, nativeCommand } from '../dist/codex-linux.js'
 import { PairedSession } from '../dist/codex-session.js'
+import { CodexCheckpoint } from '../dist/codex-resume.js'
 import { CodexPicker } from '../dist/codex-picker.js'
 import { control, ensure, guard } from '../dist/runtime.js'
 import { codexGuest } from '../dist/platform.js'
@@ -159,8 +160,9 @@ async function pair(socket, initial) {
     if (catalog.nextCursor) throw Error()
     const models = catalog.data.filter(m => !m.hidden && m.id === m.model && m.model.startsWith('omb/'))
     const external = await rpc('external', 'thread/start', { model: initial, modelProvider: 'omb',
-      allowProviderModelFallback: false, ephemeral: false, cwd: process.cwd() })
-    session = new PairedSession(send, rpc, control, models, external)
+      allowProviderModelFallback: false, ephemeral: false, experimentalRawEvents: true, cwd: process.cwd() })
+    const checkpoint = accountBuild ? new CodexCheckpoint(nativeHome, process.argv[6]) : undefined
+    session = new PairedSession(send, rpc, control, models, external, undefined, checkpoint)
     const [cmd, ...args] = nativeCommand(binary, nativeHome, ['app-server', '--stdio'], true)
     attach('native', spawn(cmd, args, { env: nativeEnv, stdio: ['pipe', 'pipe', 'ignore'] }))
     socket.on('message', data => receive('client', data))

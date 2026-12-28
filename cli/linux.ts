@@ -439,7 +439,7 @@ export function launchCommand(original: string, args: string[]) {
 
 // flock operates on the open file description. The parent keeps its copy
 // across async work and the kernel releases it even on abrupt termination.
-export function lockFile(name: 'preferences' | 'sessions' | 'retire', shared = false) {
+export function lockFile(name: 'preferences' | 'sessions' | 'retire' | `codex-${string}`, shared = false) {
   // The profile outlives installation and removal, including the final rmdir.
   const fd = name === 'retire'
     ? openSync(profileDir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
