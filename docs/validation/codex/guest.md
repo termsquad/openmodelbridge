@@ -29,8 +29,13 @@ every inference request.
 
 ## Scope
 
-This guest is external-only. No OpenAI credential, ChatGPT account,
-Claude installation or default user profile participates. The
+The guest's inference picker is external-only. For a separate sign-in
+check, the owner can run `codex login` and `codex login status` in the
+same guest terminal. These commands run the pinned official executable
+directly, in the guest's fresh home outside the workspace. Codex manages
+its own account profile. The external server cannot mount it. Signing in
+does not add ChatGPT models to the external catalog or route native
+inference through OMB. The
 [five-provider path](confinement.md) remains a separate simulation.
 The guest provides one active terminal, a clean workspace and a fresh
 Codex profile per launch. Profiles are retained inside the disposable
@@ -141,3 +146,14 @@ the accepted stream format. All three guests confirmed cleanup.
 | `7d1f960b-b0fc-445e-a58f-2f55bd51d88c` | 1 | Original decoder failed all six diagnostic checks |
 | `d1b2665a-72a8-4d7b-b037-2e42c48ab5b6` | 1 | The test used a malformed string in the message field for a provider error |
 | `468cfb48-bf97-4df4-a10d-b7fed0910f74` | 0 | Separate cases for malformed events and nested provider errors. Go tests, Codex lab tests, formatting and vet passed |
+
+## Guest login dispatch
+
+The `confined-guest` case on top of `9800205` checks signed-out status
+before and after external mock turns with a native profile directory
+present. It never requests sign-in. Both guests confirmed cleanup.
+
+| Guest | Exit | Observation |
+| --- | ---: | --- |
+| `86c7a1b6-956c-4d4f-a9ba-258107e50f6f` | 1 | Original wrapper rejected the official status command |
+| `a444f865-bb36-49dd-8482-7dd52dbe257e` | 0 | Official status, argument restrictions, provider menu, three external turns and confirmed transfer. 48 Node tests, Go checks and vet passed |

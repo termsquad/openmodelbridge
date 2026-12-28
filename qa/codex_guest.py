@@ -103,6 +103,34 @@ def connect(key, code=b'ci'):
 
 
 os.environ['PATH'] = str(Path.cwd() / 'commands') + ':' + os.environ['PATH']
+
+
+def signed_out():
+    pid, fd = terminal.start('codex', 'login', 'status')
+    try:
+        screen = wait_for(fd, 'Notloggedin')
+        assert 'CheaperInference' not in screen and 'OpenModelBridge' not in screen
+        assert os.waitpid(pid, 0)[1] == 1 << 8
+        pid = None
+    finally:
+        if pid:
+            terminal.stop(pid, fd)
+        else:
+            os.close(fd)
+
+
+signed_out()
+# The external bootstrap refuses to run if it sees the native profile.
+native = Path.home() / '.codex'
+native.mkdir(mode=0o700, exist_ok=True)
+assert not (native / 'auth.json').exists()
+for args in (('login', '--with-api-key'), ('login', 'status', '--help'), ('exec', 'test')):
+    pid, fd = terminal.start('codex', *args)
+    try:
+        assert os.waitpid(pid, 0)[1] == 2 << 8
+    finally:
+        os.close(fd)
+print('PASS official signed-out status and rejection of other arguments')
 with ThreadingHTTPServer(('127.0.0.1', 19001), Provider) as ci, ThreadingHTTPServer(('127.0.0.1', 19006), Provider) as rp:
     for server in (ci, rp):
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -153,3 +181,6 @@ with ThreadingHTTPServer(('127.0.0.1', 19001), Provider) as ci, ThreadingHTTPSer
             terminal.stop(pid, fd)
         else:
             os.close(fd)
+    signed_out()
+    assert not (native / 'auth.json').exists()
+    assert calls.count('inference') == 3

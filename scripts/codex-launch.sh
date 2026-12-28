@@ -11,10 +11,19 @@ shift
 if [[ $mode == omb ]]; then
   exec node "$root/dist/omb.js" "$@"
 fi
-[[ $# == 0 && ( $mode == codex || $mode == preflight ) ]] || exit 2
-export CODEX_HOME="$HOME/.local/share/openmodelbridge-codex"
+[[ $mode == codex || $mode == preflight ]] || exit 2
 exec 9>"$HOME/codex.lock"
 flock -n 9 || { echo 'A Codex session is already running.' >&2; exit 1; }
+if [[ $mode == codex && ${1-} == login ]]; then
+  [[ $# == 1 || ( $# == 2 && $2 == status ) ]] || exit 2
+  # Use the official CLI in the fresh guest home. Keep workspace settings
+  # and the external app-server out of account authentication.
+  cd "$HOME"
+  [[ ! -L .codex && $( "$root/bin/codex" --version ) == 'codex-cli 0.180.0' ]] || exit 2
+  exec "$root/bin/codex" "$@"
+fi
+[[ $# == 0 ]] || exit 2
+export CODEX_HOME="$HOME/.local/share/openmodelbridge-codex"
 mkdir "$CODEX_HOME"
 archive=$(mktemp -d "$HOME/.local/share/codex-session.XXXXXXXX")
 trap 'mv -T "$CODEX_HOME" "$archive"' EXIT
