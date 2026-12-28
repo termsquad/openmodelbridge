@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -79,24 +78,6 @@ func protectProcess(inherited bool) *os.File {
 		os.Exit(1)
 	}
 	return lock
-}
-
-// Never pass provider keys in process arguments or return them in management responses.
-func keyring(action string, i int, key string) (string, bool) {
-	if labBuild || pairHome != "" {
-		return "", false
-	}
-	args := []string{action}
-	if action == "store" {
-		args = append(args, "--label=OpenModelBridge "+codes[i])
-	}
-	args = append(args, "application", "openmodelbridge", "provider", codes[i])
-	cmd := exec.Command("/usr/bin/secret-tool", args...)
-	if action == "store" {
-		cmd.Stdin = strings.NewReader(key)
-	}
-	b, err := cmd.Output()
-	return strings.TrimSuffix(string(b), "\n"), err == nil
 }
 
 // Read only after disabling core dumps, including on hosts with a pipe handler.

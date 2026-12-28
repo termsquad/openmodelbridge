@@ -12,6 +12,8 @@ import { accountBuild } from './target.js'
 const namespace = () => readlinkSync('/proc/self/ns/net')
 const helper = fileURLToPath(import.meta.url)
 const privateProbe = codexGuest && privatePair && !accountBuild
+// Minimal images may have no /run/user mount point under the read-only root.
+const hiddenRuntime = existsSync('/run/user') ? '/run/user' : '/run'
 
 export function protectedCodexDirectory(path: string) {
   if (!lstatSync(path, { throwIfNoEntry: false })) mkdirSync(path, { mode: 0o700 })
@@ -51,7 +53,7 @@ export function codexBinary(command: string) {
 export function workspace(binary: string) {
   const cwd = process.cwd()
   const privatePaths = [dir, home + '/.codex', home + '/.claude', home + '/.local/share/openmodelbridge-claude',
-    home + '/.local/share/openmodelbridge-codex', home + '/.local/bin', binary]
+    home + '/.local/share/openmodelbridge-codex', home + '/.local/share/keyrings', home + '/.local/bin', binary]
   if (realpathSync(cwd) !== cwd || !cwd.startsWith(home + '/') ||
       privatePaths.some(p => p === cwd || p.startsWith(cwd + '/') || cwd.startsWith(p + '/')) ||
       lstatSync(cwd + '/.codex', { throwIfNoEntry: false })) throw Error('Unsafe Codex workspace.')
@@ -77,7 +79,7 @@ export function nativeCommand(binary: string, profile: string, args: string[], s
     throw Error('Unsafe native argument.')
   return ['bwrap', '--unshare-user', '--unshare-pid', '--die-with-parent',
     '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/var/tmp',
-    '--tmpfs', '/home', '--bind', profile, profile, '--ro-bind', binary, binary, ...codeModeMount(binary),
+    '--tmpfs', hiddenRuntime, '--tmpfs', '/home', '--bind', profile, profile, '--ro-bind', binary, binary, ...codeModeMount(binary),
     '--bind', cwd, cwd, '--chdir', cwd,
     '--', binary, ...args, '-c', 'features.hooks=false', '-c', 'features.plugins=false',
     '-c', 'features.skip_host_skill_discovery=true',
@@ -139,7 +141,7 @@ export function externalServer(binary: string, picker: Pick<CodexPicker, 'extern
   const child = spawn('bwrap', [
     '--unshare-user', '--unshare-net', '--unshare-pid', '--die-with-parent',
     '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc',
-    '--tmpfs', '/tmp', '--tmpfs', '/var/tmp', '--tmpfs', home,
+    '--tmpfs', '/tmp', '--tmpfs', '/var/tmp', '--tmpfs', hiddenRuntime, '--tmpfs', home,
     ...(privateProbe || accountBuild ? ['--tmpfs', '/home', '--ro-bind', dirname(helper), dirname(helper),
       '--ro-bind', binary, binary, '--ro-bind', process.execPath, process.execPath] : []),
     '--bind', profile, profile, ...(resume ? ['--bind', profile, target] : []),

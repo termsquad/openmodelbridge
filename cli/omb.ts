@@ -2,7 +2,7 @@
 import { existsSync } from 'node:fs'
 import { manageProvider } from './providers.js'
 import { accountBuild } from './target.js'
-import { names, codes, parseCommand } from './config.js'
+import { names, codes, parseCommand, providerStatus } from './config.js'
 import { syncPicker, removing } from './preferences.js'
 import { checkLauncher, checkPairShell, codexGuest, guard, selectProfile, lockFile } from './platform.js'
 import { control, dir, ensure, json } from './runtime.js'
@@ -53,8 +53,9 @@ async function main() {
       if (!codexGuest) await syncPicker()
       for (const i of slots) {
         const item = current.Providers[i]
-        const status = item.Disabled ? 'Disabled' : current.Available[i] ? 'Key configured' : 'Not connected'
-        console.log(codes[i], names[i], '·', status, '·', current.Available[i] ? item.Models?.length ?? 0 : 0, 'models')
+        const status = providerStatus(current, i, 'Key configured')
+        const storage = item.Keyring ? ' · Linux keyring' : current.Available[i] ? ' · Memory only' : ''
+        console.log(codes[i], names[i], '·', status, '·', current.Available[i] ? item.Models?.length ?? 0 : 0, 'models' + storage)
       }
       console.log('Use omb providers <refresh|disable|enable|disconnect> <code>. Run omb to connect.')
     } else if (toggle || line) {

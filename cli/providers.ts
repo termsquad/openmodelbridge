@@ -10,7 +10,7 @@ export async function manageProvider(
   const [op, Slot] = parseCommand(input)
   if (!Slot || op === 'connect') throw Error('Run omb to connect a provider.')
   if (op === 'disable' || op === 'disconnect') {
-    const effect = op === 'disconnect' ? 'forget the key' : 'keep the key in memory'
+    const effect = op === 'disconnect' ? 'forget the key' : 'keep the key'
     const answer = await ask(`This affects all enabled integrations. ${input} and ${effect}? [yes/no] `)
     if (answer !== 'yes') return false
   }

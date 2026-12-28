@@ -40,9 +40,14 @@ wait "$compile"
 cp "$lab/compiled" dist/gateway
 (cd gateway && gofmt -w *.go && go test ./... && go vet ./...)
 cp gateway/*.go export/gateway/
-if [[ ${1:-main} == package || ${1:-main} == update || ${1:-main} == codex-package ]]; then
+if [[ ${1:-main} == package || ${1:-main} == update || ${1:-main} == codex-package || ${1:-main} == keyring ]]; then
   cp -r scripts package-lock.json export/
-  if [[ $1 == codex-package ]]; then
+  if [[ $1 == codex-package || $1 == keyring ]]; then
+    if [[ $1 == keyring ]]; then
+      bash qa/keyring-deps.sh "$lab"
+      cp qa/keyring_fixture.py "$lab/"
+      set -- codex-package
+    fi
     # Never export this loopback-only archive. Keep the synthetic CA out of the product.
     sed -i -e 's|https://api.cheaperinference.com|http://127.0.0.1:19001|' \
       -e 's|https://api.commandcode.ai|http://127.0.0.1:19002|' \

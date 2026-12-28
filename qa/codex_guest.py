@@ -16,6 +16,7 @@ mixed_calls = []
 account = None
 tool_steps = []
 native_threads = set()
+isolation = ''
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -89,7 +90,7 @@ class Provider(BaseHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/event-stream')
                 self.end_headers()
-                args = dict(cmd="printf 'edited' >> edited.txt && cat edited.txt", login=False)
+                args = dict(cmd=isolation + "printf 'edited' >> edited.txt && cat edited.txt", login=False)
                 for event in [dict(type='message_start', message=dict(usage=dict(input_tokens=6))),
                               dict(type='content_block_start', index=0, content_block=dict(
                                   type='tool_use', id='call_external', name='exec_command', input={})),
@@ -168,7 +169,7 @@ class Native(BaseHTTPRequestHandler):
             mixed_calls.pop()
             tool_steps.append('native')
             item = dict(type='function_call', id='fc_native', call_id='call_native', name='exec_command',
-                        arguments=json.dumps(dict(cmd='cat input.txt', login=False)))
+                        arguments=json.dumps(dict(cmd=isolation + 'cat input.txt', login=False)))
             event('response.created', response=dict(id='resp_tool'))
             event('response.output_item.added', output_index=0, item={**item, 'arguments': ''})
             event('response.function_call_arguments.delta', output_index=0, item_id=item['id'], delta=item['arguments'])

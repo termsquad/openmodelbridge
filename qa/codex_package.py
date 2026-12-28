@@ -15,6 +15,10 @@ codex = home / '.local/bin/codex'
 native_profile = home / '.codex'
 bridge_profile = app.parent / 'openmodelbridge-codex/native'
 loopback = (original.parent / 'codex_mock.py').is_file()
+keyring = (original.parent / 'keyring_fixture.py').is_file()
+if keyring:
+    import keyring_fixture as vault
+    vault.start()
 for standalone in ((True,) if loopback else (True, False)):
     if not standalone:
         assert 'Ready.' in dialog([*npx, 'setup'], 'Provider number or name', '')
@@ -58,6 +62,12 @@ for standalone in ((True,) if loopback else (True, False)):
             mock.connect(b'fixture-2', b'cc')
             mock.connect(b'fixture-3', b'rp')
             mock.connect(b'fixture-4', b'fw')
+            if keyring:
+                assert 'Ready.' in dialog([*npx, 'setup'], 'Provider number or name', '')
+                vault.exercise(dialog, menu)
+                mock.connect(b'fixture-4', b'fw')
+                mock.isolation = (f'test ! -S /run/user/{os.getuid()}/bus && '
+                                  f'test ! -r {home}/.local/share/keyrings/login.keyring && ')
             def disable_while_open():
                 assert 'Close all Claude sessions and Codex' in dialog([*npx, 'uninstall'], 'Close all Claude sessions', '')
                 assert 'OpenModelBridge is off' in dialog([str(menu), 'codex', 'off'], 'Reopen codex', '')
@@ -77,4 +87,7 @@ for standalone in ((True,) if loopback else (True, False)):
     (app / 'codex-mode.json').write_text('"on"')
     assert 'OpenModelBridge removed.' in dialog([*npx, 'uninstall'], 'Continue removal', 'yes')
     assert not app.exists() and not command.is_symlink() and bridge_profile.is_dir()
+    if keyring:
+        assert vault.count() == 0
+        print('PASS uninstall cleared all four Linux keyring entries')
 print('PASS: Codex setup, independent modes, guarded launch and removal')

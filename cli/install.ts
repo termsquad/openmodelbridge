@@ -21,6 +21,7 @@ import { line, syncPicker, removing } from './preferences.js'
 import {
   names,
   providerSlot,
+  providerStatus,
   externalSlots,
   readyLabel,
   merge,
@@ -45,7 +46,7 @@ import {
   removeLauncher,
   checkLauncher,
   checkPlatform,
-  useKeyring,
+  checkCredentialMemory,
   service,
   provisionService,
   stopGateway,
@@ -243,11 +244,7 @@ export async function providerMenu(state: Snapshot) {
   if (!privatePair) console.log('Offline laboratory only. Use synthetic credentials.')
   console.log('\nOpenModelBridge · Providers')
   for (const i of slots) {
-    const status = state.Providers[i].Disabled
-      ? 'Disabled'
-      : state.Available[i]
-        ? readyLabel(i)
-        : 'Not connected'
+    const status = providerStatus(state, i)
     console.log(i + '. ' + names[i] + ' · ' + status)
   }
   console.log('Switching providers may share previous context and incur charges.')
@@ -264,7 +261,16 @@ export async function providerMenu(state: Snapshot) {
     if (Slot === 2) console.log('Provider API access required. The public catalog cannot verify your key.')
     if (Slot === 3) console.log('RouterPlus may route your request through its upstream providers.')
     if (Slot === 4) console.log('Nexus Auto lets Fireworks choose a model each turn, including via account-level Provider Keys.')
-    const Keyring = useKeyring()
+    checkCredentialMemory()
+    const storage = accountBuild ? await control<string>('storage', { Slot }) : 'memory'
+    if (storage !== 'keyring' && (storage !== 'memory' || state.Providers[Slot].Keyring)) {
+      console.error('Unlock the default Linux keyring and check secret-tool and busctl, then retry omb.')
+      throw Error()
+    }
+    const Keyring = storage === 'keyring'
+    console.log(Keyring
+      ? 'Saved keys use Linux Secret Service and survive gateway restarts.'
+      : 'Memory only. Enter credentials again after every gateway restart.')
     if (state.Available[Slot])
       console.log('Enter a replacement key or press Enter to keep the current key.')
     // Only the protected helper reads the terminal and sends the key.

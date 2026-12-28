@@ -19,6 +19,13 @@ export function readyLabel(slot: number) {
   return codes[slot] === 'cc' ? 'Key configured' : 'Connected'
 }
 
+export function providerStatus(data: Snapshot, slot: number, ready = readyLabel(slot)) {
+  const p = data.Providers[slot]
+  if (p.Disabled) return 'Disabled'
+  if (data.Available[slot]) return ready
+  return p.Keyring ? 'Keyring unavailable' : 'Not connected'
+}
+
 export function providerSlot(input: string, slots: number[]) {
   const value = input.trim().toLowerCase()
   if (value === 'fireworks' || value === 'nexus') return slots.find((i) => codes[i] === 'fw')

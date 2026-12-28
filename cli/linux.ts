@@ -68,8 +68,7 @@ export function checkPairShell() {
 
 const runtime = '/run/user/' + process.getuid?.()
 export function guard() {
-  // Standard desktop sessions may start setup. Neither the gateway nor Claude
-  // needs the desktop bus. Leave the invoking shell's environment untouched.
+  // Only the gateway's keyring helpers reconstruct the standard bus address.
   if (accountBuild) {
     const { XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS } = process.env
     if ((XDG_RUNTIME_DIR && XDG_RUNTIME_DIR !== runtime) ||
@@ -140,18 +139,8 @@ export function checkPlatform() {
     throw Error('Existing policy or project settings require review.')
   }
 }
-export function useKeyring() {
-  const Keyring =
-    !lab &&
-    !privatePair &&
-    existsSync('/usr/bin/secret-tool') &&
-    !!process.env.DBUS_SESSION_BUS_ADDRESS
-  if (!Keyring) {
-    if (unsafeSwap()) throw Error('Memory-only mode requires no swap or verified RAM-only zram.')
-    console.log('Memory only. Enter credentials again after every gateway restart.')
-  }
-
-  return Keyring
+export function checkCredentialMemory() {
+  if (unsafeSwap()) throw Error('Credentials require no swap or verified RAM-only zram.')
 }
 export function profile(before: Settings) {
   const identity = [
@@ -256,8 +245,6 @@ export function startGateway(managed: boolean) {
       env: {
         HOME: home,
         PATH: '/usr/bin:/bin',
-        DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
-        XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
       },
     })
     child.unref()

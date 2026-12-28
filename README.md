@@ -37,7 +37,7 @@ Resume requires a completed native turn and an intact history from this build. T
 | `omb codex off` | Use the original `~/.codex` profile, login and picker. |
 | `omb codex on` | Use the dedicated profile under `~/.local/share/openmodelbridge-codex` and connected models. This is the default. |
 
-Both commands leave Claude's mode, open sessions and in-memory connections alone. Both modes keep the version and tool isolation checks. Uninstall removes the managed launchers and retains the profiles.
+Both commands leave Claude's mode, open sessions and shared provider connections alone. Both modes keep the version and tool isolation checks. Uninstall removes the managed launchers and retains the profiles.
 
 ## Install the preview
 
@@ -47,7 +47,7 @@ If you tested the previous name, use that preview's original local package to un
 
 The preview targets native Linux x64 and Claude Code 2.1.354. It requires Node.js 22.15+ on the 22.x line or Node.js 24+, npm, OpenSSL, socat, Bash with `mapfile -d` at `/bin/bash`, util-linux flock and Bubblewrap with working unprivileged user and network namespaces. The archive includes the Go gateway and compiled CLI. Installation needs no compiler, administrator privileges or TermSquad account.
 
-Use an unprivileged account with its real home at `/home/<user>` and no inherited provider credentials or overrides. External keys are memory-only. Swap must be disabled or limited to zram devices that explicitly report no backing device. Disk swap, mixed swap and unknown backing storage block activation. Standard desktop variables pointing to `/run/user/<uid>` and its `bus` socket are removed from OpenModelBridge child processes. Custom addresses remain unsupported. Do not disable host security controls to make a workstation eligible.
+Use an unprivileged account with its real home at `/home/<user>` and no inherited provider credentials or overrides. Swap must be disabled or limited to zram devices that explicitly report no backing device. Disk swap, mixed swap and unknown backing storage block activation. Desktop sessions must use the standard runtime directory `/run/user/<uid>` and its `bus` socket. Only the gateway's keyring helpers receive that address. Do not disable host security controls to make a workstation eligible.
 
 Setup uses `~/.local/bin` if that directory comes before Claude Code on PATH and both command names are free. If Claude Code already occupies that location or another directory takes precedence, setup leaves the original in place and installs both links in `~/.local/share/openmodelbridge/bin`. It adds a marked PATH entry to the default Bash or Zsh startup file in your home directory. A conflicting `~/.local/bin/omb`, unsafe startup file or unsupported shell in this second mode stops setup. Uninstall removes only the managed block. A modified block requires review before removal.
 
@@ -99,6 +99,13 @@ The launcher supplies the sandbox policy and tool deny rules through [command-li
 
 The hidden prompt runs in a short-lived instance of the Go binary with core dumps disabled. It sends the key directly to the gateway over the authenticated local connection. The Node CLI receives the result and provider status. Only enter the key after the hidden prompt appears.
 
+Claude Code and Codex share one connection per external provider. Each CLI manages its own native sign-in. Check the storage mode before entering a key or run `omb providers` later.
+
+- **Linux keyring** uses an unlocked, persistent default Secret Service collection, `/usr/bin/secret-tool` (libsecret-tools) and `/usr/bin/busctl`. Use a trusted, password-protected keyring. After a gateway restart, the provider is available again when the keyring is unlocked. If you see **Keyring unavailable**, unlock it and run `omb providers` to refresh the picker. Reopen Codex to reload the model list.
+- **Memory only** applies to new connections without the required tools or session bus. These keys expire when the gateway exits. To move an existing temporary connection to a working Linux keyring, enter the key once more in `omb`. An upgrade does not automatically copy keys to persistent storage.
+
+Disabling a provider keeps its key. Disconnecting it or uninstalling OpenModelBridge removes saved entries. Unlock the keyring first. If removal is interrupted, unlock it and repeat the same command.
+
 If you disconnect the active provider or it retires the selected model, use `/model` to explicitly choose an available destination. The gateway retains the previous model ID for that switch. It cannot route to a removed model. The new provider may receive prior context.
 
 Setup opens the provider menu. You can press Enter to skip it. To add another provider or update a key later, run **`omb`** in a private terminal. No arguments are needed.
@@ -118,7 +125,7 @@ Use any code above in place of `ci` in the shortcuts below. Command Code exposes
 
 Select **Fireworks Nexus · auto** in `/model` to let [Nexus Auto](https://docs.fireworks.ai/nexus/auto) choose a model per turn. Like the [Nexus CLI](https://github.com/fw-ai-external/nexus-cli/blob/main/packages/setup-cli/lib/fireworks/model-list.mjs#L200-L218), the picker includes Auto even if a successful catalog only lists individual models. The status line names the selected route. Fireworks can use Provider Keys configured on its account. OpenModelBridge sends only the Fireworks key to Fireworks. It never uses Auto as a recovery route.
 
-Never pass keys on the command line or paste them into Claude Code. Memory-only credentials disappear when the gateway exits. Run `omb` to reconnect.
+Never pass keys on the command line or paste them into Claude Code or Codex.
 
 For inference requests, HTTP 401 indicates a credential problem, 403 indicates denied access and 429 indicates a rate or usage limit. The gateway returns a sanitized provider name and message. It never switches providers or replays requests. It signals that transient failures may be retried by the client. A 429 needs a valid retry delay or explicit retry hint. An upstream refusal to retry takes precedence.
 

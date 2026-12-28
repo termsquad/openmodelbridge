@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { privatePair, profileDir, selectProfile } from './platform.js'
 import { existsSync, readFileSync } from 'node:fs'
-import { type Speed, codes, names, parseCommand, readyLabel, render } from './config.js'
+import { type Speed, codes, names, parseCommand, providerStatus, render } from './config.js'
 import { control, dir, ensure, guard } from './runtime.js'
 import { setup, slots } from './install.js'
 import { line, syncPicker, removing } from './preferences.js'
@@ -109,7 +109,7 @@ async function main() {
         return {
           name: names[i],
           code: codes[i],
-          status: p.Disabled ? 'Disabled' : data.Available[i] ? readyLabel(i) : 'Not connected',
+          status: providerStatus(data, i),
           count: data.Available[i] ? (p.Models?.length ?? 0) : 0,
           stale: p.Stale,
         }

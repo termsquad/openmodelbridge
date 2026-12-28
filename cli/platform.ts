@@ -36,7 +36,7 @@ export const {
   stopGateway,
   profile,
   checkPlatform,
-  useKeyring,
+  checkCredentialMemory,
   service,
   provisionService,
 } = linux

@@ -84,7 +84,8 @@ export class CodexControls {
     if (state.Frozen) throw Error()
     const lines = externalSlots.map(i => {
       const item = state.Providers[i]
-      const status = item.Disabled ? 'disabled' : state.Available[i] ? (item.Models?.length ?? 0) + ' models' : 'offline'
+      const status = item.Disabled ? 'disabled' : state.Available[i] ? (item.Models?.length ?? 0) + ' models'
+        : item.Keyring ? 'keyring unavailable' : 'offline'
       return names[i] + ' · ' + status
     })
     this.show(lines.join('\n') + '\nUse omb in a separate terminal to connect or rotate a key.',
@@ -105,7 +106,7 @@ export class CodexControls {
             this.show(name + ' is ' + status + '. Reopen Codex to reload the model list.')
           }
           if (action === 'Disable' || action === 'Disconnect') {
-            const effect = action === 'Disconnect' ? 'forget the key' : 'keep the key in memory'
+            const effect = action === 'Disconnect' ? 'forget the key' : 'keep the key'
             this.show(action + ' ' + name + ' and ' + effect + '? This affects Claude Code and Codex.',
               ['Cancel', 'Confirm'], apply)
           } else await apply()

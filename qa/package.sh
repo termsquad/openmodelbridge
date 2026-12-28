@@ -36,5 +36,8 @@ sudo -n unshare -n -m bash -eu -c '
   ip link set lo up
   cd "$1/consumer"
   mount -t tmpfs -o "mode=700,uid=$2,gid=$3" tmpfs "$4"
+  if test -f "$1/keyring_fixture.py"; then
+    install -d -o "$2" -g "$3" -m 700 "/run/user/$2"
+  fi
   exec setpriv --reuid="$2" --regid="$3" --clear-groups env -i HOME="$4" PATH="$4/.local/bin:$1:/usr/local/bin:/usr/bin:/bin" LANG=C.UTF-8 TERM=xterm-256color npm_config_cache="$1/cache" npm_config_offline=true npm_config_omit=optional npm_config_ignore_scripts=true DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 python3 -B ../package.py
 ' _ "$lab" "$(id -u)" "$(id -g)" "$(getent passwd "$(id -u)" | cut -d: -f6)"
