@@ -37,9 +37,12 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 		return true
 	}
 	complete := false
+	// Only fixed descriptions may reach the terminal. Provider errors,
+	// unknown block names and malformed events can contain private data.
+	failure := "Invalid provider event sequence."
 	defer func() {
 		if !complete {
-			send("failed", obj{"response": obj{"id": id, "status": "failed", "error": obj{"code": "server_error", "message": "Invalid provider stream."}}})
+			send("failed", obj{"response": obj{"id": id, "status": "failed", "error": obj{"code": "server_error", "message": failure}}})
 		}
 	}()
 	scan := bufio.NewScanner(src)
@@ -60,6 +63,7 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 		}
 		if strings.HasPrefix(line, "data:") {
 			if data != "" {
+				failure = "Malformed provider event."
 				return
 			}
 			data = line[5:]
@@ -90,11 +94,16 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 			}
 		}
 		if json.Unmarshal([]byte(data), &e) != nil || (event != "" && event != e.Type) {
+			failure = "Malformed provider event."
 			return
 		}
 		event, data = "", ""
 		if e.Type == "ping" {
 			continue
+		}
+		if e.Type == "error" {
+			failure = "Provider reported a stream error."
+			return
 		}
 		if (!began && e.Type != "message_start") || (ended && e.Type != "message_stop") {
 			return
@@ -127,6 +136,7 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 				fn, ok := tools[e.Block.Name]
 				if !ok || !validID.MatchString(e.Block.ID) || callIDs[e.Block.ID] || len(calls) >= 128 ||
 					(len(e.Block.Input) > 0 && string(e.Block.Input) != "{}") {
+					failure = "Invalid tool call from provider."
 					return
 				}
 				callIDs[e.Block.ID] = true
@@ -137,6 +147,7 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 				hasTool = true
 				continue
 			default:
+				failure = "Unsupported content block from provider."
 				return
 			}
 			if !send("output_item.added", obj{"output_index": index, "item": item}) {
@@ -152,12 +163,14 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 			if kind == "tool_use" && e.Delta.Type == "input_json_delta" {
 				callBytes += len(e.Delta.JSON)
 				if callBytes > 4<<20 {
+					failure = "Provider tool arguments exceeded the size limit."
 					return
 				}
 				part.WriteString(e.Delta.JSON)
 				continue
 			}
 			if kind != "text" || e.Delta.Type != "text_delta" || part.Len()+len(e.Delta.Text) > 4<<20 {
+				failure = "Invalid or oversized content delta from provider."
 				return
 			}
 			part.WriteString(e.Delta.Text)
@@ -175,6 +188,7 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 					part.WriteString("{}")
 				}
 				if !json.Valid([]byte(part.String())) || !strings.HasPrefix(strings.TrimSpace(part.String()), "{") {
+					failure = "Invalid tool arguments from provider."
 					return
 				}
 				item["arguments"] = part.String()
@@ -190,7 +204,11 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 			index++
 			item = nil
 		case "message_delta":
-			if item != nil || index == 0 || (hasTool && e.Delta.Stop != "tool_use") || (!hasTool && e.Delta.Stop != "end_turn") {
+			if item != nil || index == 0 {
+				return
+			}
+			if (hasTool && e.Delta.Stop != "tool_use") || (!hasTool && e.Delta.Stop != "end_turn") {
+				failure = "Unexpected stop reason from provider."
 				return
 			}
 			out = e.Usage.Output
@@ -219,7 +237,9 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 			complete = send("completed", obj{"response": resp})
 			return
 		default:
+			failure = "Unsupported provider event."
 			return
 		}
 	}
+	failure = "Incomplete provider stream."
 }

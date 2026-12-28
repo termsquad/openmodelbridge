@@ -128,3 +128,16 @@ showed an invalid provider stream. Its precise cause remains unknown.
 These checks do not establish reliability, charges or support for every
 catalog entry. The original CLI reported signed-out status. No ChatGPT
 turn or cross-provider handoff took place in this guest.
+
+## Stream error checks
+
+The follow-up on `c328d5f` replaces a single generic failure with
+fixed diagnostics. No provider error text, unknown identifier or tool
+arguments are included in these messages. The change does not broaden
+the accepted stream format. All three guests confirmed cleanup.
+
+| Guest | Exit | Observation |
+| --- | ---: | --- |
+| `7d1f960b-b0fc-445e-a58f-2f55bd51d88c` | 1 | Original decoder failed all six diagnostic checks |
+| `d1b2665a-72a8-4d7b-b037-2e42c48ab5b6` | 1 | The test used a malformed string in the message field for a provider error |
+| `468cfb48-bf97-4df4-a10d-b7fed0910f74` | 0 | Separate cases for malformed events and nested provider errors. Go tests, Codex lab tests, formatting and vet passed |

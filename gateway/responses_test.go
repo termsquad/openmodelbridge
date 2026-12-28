@@ -154,6 +154,26 @@ data: {"type":"message_stop"}
 
 `
 
+func TestCodexStreamFailureReasons(t *testing.T) {
+	for _, trial := range []struct{ stream, reason string }{
+		{strings.Replace(textStream, `"type":"text"`, `"type":"private-block"`, 1), "Unsupported content block"},
+		{strings.Replace(textStream, `"type":"text"`, `"type":"tool_use","id":"c","name":"private-tool"`, 1), "Invalid tool call"},
+		{strings.Replace(textStream, "end_turn", "private-stop", 1), "Unexpected stop reason"},
+		{strings.Split(textStream, "data: {\"type\":\"message_stop\"}")[0], "Incomplete provider stream"},
+		{"event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"private-error\"}}\n\n", "Provider reported a stream error"},
+		{"data: {\"type\":\"error\",\"message\":\"private-error\"}\n\n", "Malformed provider event"},
+		{"data: private-json\n\n", "Malformed provider event"},
+	} {
+		w := httptest.NewRecorder()
+		respondSSE(w, strings.NewReader(trial.stream), nil)
+		body := w.Body.String()
+		if !strings.Contains(body, trial.reason) || !strings.Contains(body, "response.failed") ||
+			strings.Contains(body, "private-") || strings.Contains(body, "response.completed") {
+			t.Errorf("missing or unsafe failure message for %s", trial.reason)
+		}
+	}
+}
+
 func TestCodexToolRoundTrip(t *testing.T) {
 	var input responseRequest
 	raw := `{"tools":[{"type":"function","name":"exec_command","parameters":{"type":"object"}}],` + prompt[:len(prompt)-1] +
