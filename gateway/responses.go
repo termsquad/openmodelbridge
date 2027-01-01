@@ -32,7 +32,7 @@ func (s *gateway) codexRoute(id string) (int, string, string) {
 	}
 	slot, model := s.route(id)
 	if slot > 0 {
-		if key := s.credential(slot); key != "" {
+		if key := s.credential(slot); s.ready(slot, key) {
 			return slot, model, key
 		}
 	}
@@ -131,6 +131,7 @@ func (s *gateway) responses(w http.ResponseWriter, r *http.Request) {
 		reject(w, 403)
 		return
 	}
+	endpoint, api, caps := s.endpoint(slot, model, true)
 	t.busy = true
 	t.revision++
 	t.pending = proposal{}
@@ -156,15 +157,29 @@ func (s *gateway) responses(w http.ResponseWriter, r *http.Request) {
 		reject(w, 400)
 		return
 	}
-	req, err := http.NewRequestWithContext(r.Context(), "POST", s.origins[slot]+"/v1/messages", bytes.NewReader(body))
+	var names map[string]bool
+	if slot >= openDesign {
+		body, names = adapt(slot, api, caps, body, input.Reasoning)
+		if body == nil {
+			reject(w, 400)
+			return
+		}
+	}
+	req, err := http.NewRequestWithContext(r.Context(), "POST", endpoint, bytes.NewReader(body))
 	if err != nil {
 		reject(w, 500)
 		return
 	}
 	externalHeaders(req, slot, key, "codex-"+thread, false)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Anthropic-Version", "2023-06-01")
-	res, err := s.client.Do(req)
+	if api == messagesAPI {
+		req.Header.Set("Anthropic-Version", "2023-06-01")
+	}
+	if slot == kimi && !copyAgent(req, r) {
+		reject(w, 403)
+		return
+	}
+	res, err := s.request(slot, req)
 	if err != nil {
 		reject(w, 502)
 		return
@@ -178,7 +193,16 @@ func (s *gateway) responses(w http.ResponseWriter, r *http.Request) {
 		reject(w, 502)
 		return
 	}
-	respondSSE(w, res.Body, tools, input.Input...)
+	src := res.Body
+	if api == responsesAPI {
+		src = responseReader(src)
+		defer src.Close()
+	}
+	if api != messagesAPI {
+		src = chatReader(src, model, names)
+		defer src.Close()
+	}
+	respondProviderSSE(w, src, tools, slot, input.Input...)
 }
 
 func (s *gateway) mockCodexResponse(w http.ResponseWriter, r *http.Request, body []byte) {

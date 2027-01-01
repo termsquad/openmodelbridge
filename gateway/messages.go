@@ -65,7 +65,11 @@ func reject(w http.ResponseWriter, status int) {
 
 // Use only fixed descriptions. Upstream text and headers can echo private input.
 func providerError(w http.ResponseWriter, slot, status int, headers http.Header) {
-	name := [...]string{"Anthropic", "CheaperInference", "Command Code", "RouterPlus", "Fireworks Nexus"}[slot]
+	names := [...]string{"Anthropic", "CheaperInference", "Command Code", "RouterPlus", "Fireworks Nexus", "OpenDesign", "OpenCode Go", "OMP Pass", "Z.AI", "Kimi Code", "MiniMax", "Xiaomi MiMo", "Alibaba Cloud", "StepFun", "OpenRouter", "DeepSeek", "Charm Hyper", "Wafer Serverless"}
+	name := "Custom Provider"
+	if slot < len(names) {
+		name = names[slot]
+	}
 	kind, detail := "api_error", "Provider unavailable."
 	retry := false
 	switch status {
@@ -221,11 +225,20 @@ func (s *gateway) messages(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	slot, model := s.route(id)
 	binding, known := s.binding(session)
-	allowed := known && slot >= 0 && !(count && (slot == commandCode || slot == fireworks)) && (!s.Frozen || (slot == 0 && s.grant == session && id == "claude-sonnet-4-6"))
+	allowed := known && slot >= 0 && !(count && (slot == commandCode || slot == fireworks || slot >= openDesign && slot != wafer)) && (!s.Frozen || (slot == 0 && s.grant == session && id == "claude-sonnet-4-6"))
 	key := ""
+	var endpoint string
+	var api protocol
+	var caps capability
+	if slot >= 0 {
+		endpoint, api, caps = s.endpoint(slot, model, false)
+		if count {
+			endpoint += "/count_tokens"
+		}
+	}
 	if allowed && slot > 0 {
 		key = s.credential(slot)
-		allowed = key != ""
+		allowed = s.ready(slot, key)
 	}
 	if allowed && !s.Frozen {
 		if count {
@@ -272,6 +285,14 @@ func (s *gateway) messages(w http.ResponseWriter, r *http.Request) {
 			body["messages"] = history
 		}
 	}
+	if slot == openRouter {
+		for _, field := range []string{"provider", "models", "route", "fallbacks", "plugins", "preset"} {
+			if _, ok := body[field]; ok {
+				reject(w, 400)
+				return
+			}
+		}
+	}
 	if slot == routerPlus && !count {
 		// Limit RouterPlus to its first eligible route for the selected ID.
 		if _, override := body["provider"]; override {
@@ -286,22 +307,40 @@ func (s *gateway) messages(w http.ResponseWriter, r *http.Request) {
 		reject(w, 400)
 		return
 	}
-	req, err := http.NewRequestWithContext(r.Context(), "POST", s.origins[slot]+r.URL.Path, bytes.NewReader(payload))
+	var names map[string]bool
+	if slot >= openDesign {
+		payload, names = adapt(slot, api, caps, payload, nil)
+		if payload == nil {
+			reject(w, 400)
+			return
+		}
+	}
+	req, err := http.NewRequestWithContext(r.Context(), "POST", endpoint, bytes.NewReader(payload))
 	if err != nil {
 		reject(w, 500)
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Anthropic-Version", "2023-06-01")
+	if api == messagesAPI {
+		req.Header.Set("Anthropic-Version", "2023-06-01")
+	}
 	if slot == 0 {
 		if !nativeHeaders(req, r) {
 			reject(w, 401)
 			return
 		}
 	} else {
-		externalHeaders(req, slot, key, session, count)
+		affinity := session
+		if slot == openCode {
+			affinity = "claude-" + session
+		}
+		externalHeaders(req, slot, key, affinity, count)
+		if slot == kimi && !copyAgent(req, r) {
+			reject(w, 403)
+			return
+		}
 	}
-	res, err := s.client.Do(req)
+	res, err := s.request(slot, req)
 	if err != nil {
 		providerError(w, slot, http.StatusBadGateway, nil)
 		return
@@ -315,6 +354,12 @@ func (s *gateway) messages(w http.ResponseWriter, r *http.Request) {
 	if typ != "text/event-stream" && typ != "application/json" {
 		providerError(w, slot, res.StatusCode, nil)
 		return
+	}
+	if api == chatAPI {
+		if !chatResponse(w, res, model, names) {
+			return
+		}
+		defer res.Body.Close()
 	}
 	w.Header().Set("Content-Type", typ)
 	buf := make([]byte, 8192)
@@ -365,5 +410,9 @@ func externalHeaders(req *http.Request, slot int, key, session string, count boo
 	}
 	if slot == commandCode {
 		req.Header.Set("CommandCode-Session-Id", session)
+	}
+	if slot == openCode {
+		req.Header.Set("User-Agent", "OpenModelBridge/1.0")
+		req.Header.Set("x-opencode-session", session)
 	}
 }

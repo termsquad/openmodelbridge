@@ -144,7 +144,7 @@ func TestCodexAndClaudeShareProvider(t *testing.T) {
 }
 
 func TestCodexProviders(t *testing.T) {
-	for slot := 1; slot < len(codes); slot++ {
+	for slot := 1; slot <= fireworks; slot++ {
 		g, _ := sessionFixture(t)
 		id := "omb/" + codes[slot] + "/shared"
 		if !g.codexStart("s", id) {
