@@ -5,7 +5,7 @@ import { type Speed, providerEntries, parseCommand, providerStatus, render } fro
 import { control, dir, ensure, guard } from './runtime.js'
 import { setup, slots } from './install.js'
 import { line, syncPicker, removing } from './preferences.js'
-import { notice, update } from './update.js'
+import { notice } from './update.js'
 async function main() {
   process.umask(0o077)
   const [, , op, args = ''] = process.argv
@@ -14,7 +14,7 @@ async function main() {
     return
   }
   if (!op || op === '--help' || op === '-h') {
-    console.log('OpenModelBridge\n  npx openmodelbridge setup\n    Detect Claude Code and Codex CLI. Choose one or both and connect providers once.\n  npx openmodelbridge setup claude\n  npx openmodelbridge setup codex\n  omb\n  omb providers\n  omb claude off\n  omb claude on\n  omb codex off\n  omb codex on\n  omb update\n  npx openmodelbridge@latest update\n  npx openmodelbridge uninstall')
+    console.log('OpenModelBridge\n  npx openmodelbridge setup\n    Detect Claude Code and Codex CLI. Choose one or both and connect providers once.\n  npx openmodelbridge setup claude\n  npx openmodelbridge setup codex\n  omb\n  omb providers\n  omb claude off\n  omb claude on\n  omb codex off\n  omb codex on\n  omb update\n  npx openmodelbridge uninstall')
     return
   }
   if (op === 'setup' && process.argv.length > 3 &&
@@ -29,8 +29,6 @@ async function main() {
   switch (op) {
     case 'setup':
       return setup(args === 'claude' || args === 'codex' ? args : undefined)
-    case 'update':
-      return update()
     case 'uninstall':
       if (!existsSync(profileDir) && !existsSync(dir)) return
       selectProfile()
@@ -142,7 +140,7 @@ async function main() {
       return
     }
     default:
-      throw Error('Use openmodelbridge setup, update or uninstall.')
+      throw Error('Use npx openmodelbridge setup, omb update or npx openmodelbridge uninstall.')
   }
 }
 main().catch((e) => {

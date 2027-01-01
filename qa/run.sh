@@ -35,10 +35,15 @@ sed -i 's|occ/|omb/|g;s|occ[.]|omb.|g' "$lab/measure.py" "$lab/probe.py"
 sed -i 's|PATH=str(LAB)+|PATH=str(LAB/"home/.local/bin")+":"+str(LAB)+|' "$lab/measure.py"
 wait "$deps"
 node_modules/.bin/tsc
-node --test qa/*.test.mjs
 wait "$compile"
 cp "$lab/compiled" dist/gateway
-(cd gateway && gofmt -w *.go && go test ./... && go vet ./...)
+if [[ ${1:-main} == migration || ${1:-main} == update ]]; then
+  node --test qa/release.test.mjs
+  (cd gateway && go test -race -run 'TestLatestCache|TestPluginArchivePaths' ./...)
+else
+  node --test qa/*.test.mjs
+  (cd gateway && gofmt -w *.go && go test ./... && go vet ./...)
+fi
 cp gateway/*.go export/gateway/
 if [[ ${1:-main} == package || ${1:-main} == update || ${1:-main} == migration || ${1:-main} == codex-package || ${1:-main} == keyring || ${1:-main} == expanded ]]; then
   cp -r scripts package-lock.json export/
@@ -66,7 +71,7 @@ if [[ ${1:-main} == package || ${1:-main} == update || ${1:-main} == migration |
       -e 's|https://api.routerplus.com|http://127.0.0.1:19009/routerplus|' \
       -e 's|https://api.fireworks.ai|http://127.0.0.1:19009|' gateway/state.go
   fi
-  bash qa/package.sh "$lab" "$1"
+  bash qa/package.sh "$lab" "$1" "${2:-}"
   exit
 fi
 # Rehearse the private package only inside the same loopback-only fixture.

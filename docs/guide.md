@@ -1,17 +1,17 @@
 # OpenModelBridge user guide
 
-[Quick start](../README.md#install-the-preview) · [Codex](#switching-models-in-codex) · [Providers](#connecting-providers) · [Status line](#status-line) · [Security](#security-and-limits) · [Uninstall](#removing-openmodelbridge)
+[Quick start](../README.md#install-openmodelbridge) · [Codex](#switching-models-in-codex) · [Providers](#connecting-providers) · [Status line](#status-line) · [Security](#security-and-limits) · [Uninstall](#removing-openmodelbridge)
 
 ## Requirements
 
-The experimental npm package supports **native Linux x64** with **Claude Code 2.1.354**, **Codex CLI 0.180.0** or both. Codex requires Python 3 at `/usr/bin/python3`. macOS, WSL and native Windows are unsupported.
+The npm package supports **native Linux x64** with **Claude Code 2.1.354**, **Codex CLI 0.180.0** or both. Codex requires Python 3 at `/usr/bin/python3`. macOS, WSL and native Windows are unsupported.
 
 - Use a dedicated, unprivileged account with its real home under `/home`. Use a clean terminal without inherited provider credentials, endpoint overrides or a custom `CLAUDE_CONFIG_DIR`.
 - Install Node.js 22.15 or later in the 22.x series, or Node.js 24 or later, plus npm, OpenSSL, socat, util-linux `flock`, Bubblewrap and Bash with `mapfile -d` at `/bin/bash`.
 - Bubblewrap needs working unprivileged user and network namespaces. Swap must be off or use verified RAM-only zram without a backing device. Setup rejects disk-backed or unknown swap. Keep host security controls in place.
 - Run `npx openmodelbridge setup` from a clean directory without project-level overrides. Setup checks for conflicting policies. The package includes the compiled gateway and needs no compiler, administrator privileges or TermSquad account.
 
-If you used a private preview or the former OpenCCModels package, uninstall it with its original archive first. For experimental.9, follow the [migration steps](updates.md#moving-from-experimental9-to-experimental10).
+For compatible installations, close both assistants and use [`omb update`](updates.md#updating-an-existing-installation). This includes the previously published previews. For an incompatible private build or the former OpenCCModels package, use its original archive for removal.
 
 ## Choosing assistants
 

@@ -1,46 +1,32 @@
 # Updating OpenModelBridge
 
-[OpenModelBridge is available on npm](https://www.npmjs.com/package/openmodelbridge). The [experimental.10 release](https://github.com/termsquad/openmodelbridge/releases/tag/v0.1.0-experimental.10) supports Claude Code and Codex CLI. The [stable update validation](validation/updates/README.md) uses local packages and a simulated registry.
+[OpenModelBridge on npm](https://www.npmjs.com/package/openmodelbridge) uses a single distribution tag, `latest`. New releases use three-part SemVer such as `0.2.0`. Install with `npx openmodelbridge setup` on a [supported Linux account](guide.md#requirements).
 
-## Moving from experimental.9 to experimental.10
+## Updating an existing installation
 
-The installed experimental.9 gateway accepts only stable releases. Running a newer npx entry point cannot make it accept a prerelease. Repeating setup with a different version stops before replacing the launcher. Use the supported removal and setup sequence for this preview change.
+1. Finish active work, close all Claude Code and Codex sessions, and complete any pending removal.
+2. Run `omb update` in an independent terminal. Review the installed and proposed versions. Press `y` to confirm or Enter to decline.
+3. Reopen your assistants after confirmation. A successful update preserves the profiles, history, settings, provider connections, model selections and credentials. Linux keyring entries stay in place. The gateway transfers memory-only keys during the handoff.
 
-1. Verify the new version is available with `npm view openmodelbridge@0.1.0-experimental.10 version`. Finish active work, close all sessions and keep access to your provider keys.
-2. From a clean directory, run `npx openmodelbridge@0.1.0-experimental.9 uninstall` for the public package. For a private build, use its original archive. Review outstanding conversations and follow the prompts. Stop if removal is pending. Removal retains the dedicated Claude profile and history and forgets provider connections.
-3. Check the [requirements](guide.md#requirements) and run `npx openmodelbridge@0.1.0-experimental.10 setup`. Review the detected assistants and press Enter to accept both or use Space to change the selection. Reconnect a provider at the hidden prompt or skip it.
-4. Open a new terminal. Run `omb` for any remaining connections. If you selected Codex, run `codex login` for the dedicated profile.
+The public versions `0.1.0-experimental.9`, `0.1.0-experimental.10` and `0.2.0-beta.1` can update directly to `0.2.0` using the installed `omb update`. The update retains existing assistants. If you only configured Claude Code, run `npx openmodelbridge setup` after updating to add Codex.
 
-Run `npm view openmodelbridge dist-tags --json --registry=https://registry.npmjs.org` to check the current tags. A prerelease published under `next` can leave `latest` pointing to an older version.
-
-## User workflow
-
-1. Install with `npx openmodelbridge setup`. Repeat it with the same package to add another assistant. Existing integrations, credentials and preferences stay in place. Use `setup claude` or `setup codex` to target one assistant.
-2. When the status line shows `Update available: v0.2.0 · omb update`, finish active work and close Claude and Codex sessions with `/exit`.
-3. Run `omb update` in a separate terminal. Review the installed and proposed versions. Only `y` confirms. Press Enter to decline. The installer never runs unattended.
-4. If the command is unavailable on PATH, use `npx openmodelbridge@latest update` from a clean directory with the official npm registry. This invokes the same update protocol. It needs a functioning local gateway, its control identity and the existing installation. It cannot repair arbitrary file corruption.
-
-Both commands check `latest` immediately and accept stable versions only. An equal or newer installed version keeps its files. The updater skips prereleases and automatic downgrades. Check the original CLI versions and the [preview requirements](guide.md#requirements) if activation is blocked.
-
-The update protocol requires a bundled plugin and the detected Claude Code version. Setup, update and uninstall refuse incompatible installation formats. Use the original package to remove an incompatible installation. Never delete an unresolved profile to force an upgrade.
-
-**Private previews before experimental.9** lack the verified gateway handoff. Builds before experimental.8 also pin the former repository URL. Use the original archive for safe removal before installing the new preview. The repository check remains exact.
+The updater checks `latest` immediately and accepts only a newer stable release. Repeating setup with a different version stops before replacing the launcher. For an incompatible private build from before experimental.9, use its original archive for removal. Never delete an unresolved profile to force an upgrade.
 
 ## Recovering after a Claude Code change
 
-Both update commands can check for a release even when a recognized Claude Code version differs from the installed pin. The updater runs the recorded original executable with `--version` before the lookup and again after confirmation. It accepts only the expected three-number Claude Code banner. It sends this version to the local control endpoint. The registry never receives it.
+`omb update` can check for a release even when a recognized Claude Code version differs from the installed pin. The updater runs the recorded original executable with `--version` before the lookup and again after confirmation. It accepts only the expected three-number Claude Code banner. It sends this version to the local control endpoint. The registry never receives it.
 
 The gateway requires both the candidate metadata and the compiled launcher policy to match the detected version. Other compatibility checks still apply. The updater never edits Claude Code. Every subsequent launch, including a resume, independently requires the pinned version. If no compatible release exists, keep the profile intact and wait. A synthetic banner in the [recovery test](validation/compatibility/README.md) exercises the transition without certifying a second real Claude version.
 
 ## Plugin and hook updates
 
-Run `omb update` as usual. The recovery command follows the same path. There is no separate plugin update command. The launcher passes the plugin directory inside the active runtime to the original Claude Code process with [`--plugin-dir`](https://code.claude.com/docs/en/cli-reference). Claude loads that directory in place for the session. The updater does not edit Claude's plugin cache or settings. An organization that blocks session plugins or locks the plugin name is outside this setup. OpenModelBridge never overrides managed policy.
+`omb update` updates the bundled plugin with the runtime. The launcher passes the plugin directory inside the active runtime to the original Claude Code process with [`--plugin-dir`](https://code.claude.com/docs/en/cli-reference). Claude loads that directory in place for the session. The updater does not edit Claude's plugin cache or settings. An organization that blocks session plugins or locks the plugin name is outside this setup. OpenModelBridge never overrides managed policy.
 
 The package can change the OpenModelBridge plugin manifest, `hooks/hooks.json`, `hooks/register.js` and JavaScript helpers directly under `hooks/`. Claude Code 2.1.354 accepts one hooks entry point. This update contract keeps `./register.js` as that entry and supports [static relative imports](https://code.claude.com/docs/en/plugins/mods/create) for additional functionality. Registration keeps the existing CLI and Node placeholders. The installer binds them to permanent local paths. The profile's SessionStart and model-switch hook commands still point at the stable CLI path, so their handler code updates with the CLI. Changing the list of profile events, permissions or sandbox rules requires a separate migration.
 
 Before activation the installed updater checks the new files against the package's SHA-256 plugin fingerprint. It checks the plugin identity, module paths and required entry point. The original CLI runs [plugin validation](https://code.claude.com/docs/en/plugins/manifest-reference) and an [offline mod test](https://code.claude.com/docs/en/plugins/mods/create#test-the-mod) with a temporary home and empty configuration. Both slash commands must answer invalid arguments with display-only replies. Validation needs no login, inference or provider key. A temporary profile separates configuration. The npm publisher and its code must still be trusted.
 
-A failed candidate leaves the active tree untouched. The gateway exchanges the entire runtime directory, including the plugin, in one operation. The final health check can reverse that exchange before committing. Reopen Claude to load the new commands. Run [the upgrade tests](../qa/update.py) in a remote sandbox with `bash qa/run.sh update`.
+A failed candidate leaves the active tree untouched. The gateway exchanges the entire runtime directory, including the plugin, in one operation. The final health check can reverse that exchange before committing. Reopen Claude to load the new commands. Run [the upgrade tests](../qa/update.py) in a remote sandbox with `bash qa/run.sh update`. The [migration fixture](../qa/migration.py) uses the original public package, a signed-out synthetic account and an isolated HTTPS registry. Run `bash qa/run.sh migration VERSION` in a fresh guest for each source version.
 
 The packaged CLI includes [npm-shrinkwrap.json](https://docs.npmjs.com/cli/v11/configuring-npm/npm-shrinkwrap-json/) generated from the repository lockfile without development dependencies. Keep the lockfile current and review dependency changes before packaging. The updater does not run npm install inside the active runtime.
 
@@ -67,7 +53,7 @@ The [release workflow](../.github/workflows/release.yml) only responds to a publ
 Before each release, verify the settings on both services.
 
 1. Confirm that the proposed version is unused on npm and verify the reviewed release commit on the supported Linux account.
-2. Protect release tags and create a GitHub environment named `npm` with required reviewers and tag restrictions. Configure [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) for GitHub Actions, organization `termsquad`, repository `openmodelbridge`, workflow filename `release.yml`, environment `npm`, and direct publish permission. Do not configure a permanent token.
-3. Review the package version and matching lockfile. Use canonical SemVer without build metadata. A stable tag such as `v0.2.0` must be a normal release. A prerelease tag such as `v0.3.0-rc.1` must be marked as a prerelease. The workflow publishes stable versions under `latest`, beta versions under `beta` and other prereleases under `next`. Tag or flag mismatches stop the build.
-4. After approval, verify the variable and publish the matching [GitHub Release](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release). The workflow runs CI, builds the Linux x64 archive and installs it. Only the staging manifest drops the private flag. The protected job verifies the checksum and publishes to the selected channel with provenance on a GitHub-hosted runner using Node 24 and npm 11.5.1 or later. Only this job receives `id-token: write`.
-5. Verify the registry integrity, provenance and both tags. Check both setup entry points from a clean Linux account before announcing the release.
+2. Protect release tags and create a GitHub environment named `npm` with required reviewers and tag restrictions. Configure [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) for GitHub Actions, organization `termsquad`, repository `openmodelbridge`, workflow filename `release.yml`, environment `npm`, and direct publish permission. Removing obsolete tags also requires npm dist-tag permission. Do not configure a permanent token.
+3. Match the package version and lockfile. Use canonical SemVer without suffixes or build metadata. Publish a normal GitHub Release with the exact tag, for example `v0.2.0`. The workflow rejects prereleases and mismatched tags.
+4. After approval, verify the variable and publish the matching [GitHub Release](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release). The workflow runs CI, builds the Linux x64 archive and installs it. Only the staging manifest drops the private flag. The protected job verifies the checksum and publishes to `latest` with provenance on a GitHub-hosted runner using Node 24 and npm 11.5.1 or later. Only this job receives `id-token: write`.
+5. The workflow compares the public npm archive to the verified artifact before removing obsolete tags. Check the provenance and confirm that `latest` is the sole dist-tag. Historical versions remain available by exact version.
