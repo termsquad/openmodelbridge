@@ -29,7 +29,9 @@ Run `codex login` to sign in with ChatGPT, then run `codex` in a trusted project
 
 ## Providers
 
-Connect **CheaperInference**, **Command Code**, **RouterPlus** or **Fireworks Nexus**. Each compatible model appears under its provider’s name. Nexus also offers `auto` to choose a model each turn.
+The source tree supports [17 external providers](docs/guide.md#connecting-providers) and multiple [OpenAI-compatible endpoints](docs/guide.md#custom-providers). Use `omb` to connect them once for both assistants. Each compatible model appears under its provider’s name. Fireworks Nexus also offers `auto` to choose a model each turn.
+
+The [compatibility matrix](docs/validation/providers.md) identifies which routes have mock coverage and which have been tested with live accounts.
 
 **Never paste API keys into a conversation.** Use `omb` in a private terminal. Run `omb providers` to check whether your keys use the Linux keyring or stay in memory until the gateway stops.
 
@@ -44,7 +46,7 @@ Connect **CheaperInference**, **Command Code**, **RouterPlus** or **Fireworks Ne
 
 | In your terminal | Action |
 | --- | --- |
-| `omb` | Connect a provider or replace a key. |
+| `omb` | Connect a provider, edit a custom endpoint, select plan models or replace a key. |
 | `omb claude off` · `omb codex off` | Use that assistant’s original profile on the next launch. |
 | `omb claude on` · `omb codex on` | Return to its OpenModelBridge profile. |
 | `omb update` | Check for a stable update and confirm before installing. |

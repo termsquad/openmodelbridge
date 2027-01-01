@@ -48,7 +48,9 @@ Use `omb codex off` to return to the original `~/.codex` profile on the next lau
 
 ## Connecting providers
 
-Run `omb` in a private terminal and enter a number, name or short code. Wait for `API key (hidden)` before typing your key. An empty entry keeps the current key. Reopen `omb` to connect another provider.
+Run `omb` in a private terminal and enter a number, name or short code. Choose the region and access type that match your key. Wait for `API key (hidden)` before typing it. An empty entry keeps the current key. Reopen `omb` to connect another provider.
+
+When a provider returns the models available to your account, the picker uses that list. When only a general catalog is available, select the models included in your subscription. To change the selection, reopen `omb`, choose the provider and press `m`. The selection survives restarts. A model removed from the catalog requires a new selection if it returns.
 
 | Number | Provider | Code | Catalog and access |
 | --- | --- | --- | --- |
@@ -57,9 +59,23 @@ Run `omb` in a private terminal and enter a number, name or short code. Wait for
 | 3 | [RouterPlus](https://app.routerplus.com/docs/api-models) | `rp` | Chat models returned for the key in Anthropic format. |
 | 4 | [Fireworks Nexus](https://docs.fireworks.ai/nexus/open-models) | `fw` | Coding models, aliases and [Auto](https://docs.fireworks.ai/nexus/auto). Auto can use provider keys configured in your Fireworks account. |
 
+| 5 | [OpenDesign](https://open-design.ai/help/cloud-api/) | `od` | Cloud API key. Select workspace models for Go, Go Plus, Go Pro or Go Max. |
+| 6 | [OpenCode Go](https://opencode.ai/docs/console/go) | `oc` | Go key and workspace catalog. Go receives one stable session ID per conversation for routing and prompt caching. |
+| 7 | [OMP Pass](https://pass.omp.sh/) | `omp` | Personal Stencil key. The externally authorized chat model is `deepseek/deepseek-v4.1-flash`. |
+| 8 | [Z.AI GLM Coding Plan](https://docs.z.ai/devpack/latest-model) | `zai` | Coding Plan key. Choose Z.AI or BigModel for China. |
+| 9 | [Kimi Code](https://www.kimi.com/en/help/kimi-code/membership-guide) | `kimi` | Kimi Code key. Choose international or China and confirm membership models. Kimi requires the real client identifier. |
+| 10 | [MiniMax Token Plan](https://platform.minimax.io/docs/m-plan/faq) | `mm` | Use the subscription key for your region and confirm your plan’s models. |
+| 11 | [Xiaomi MiMo Token Plan](https://mimo.mi.com/platform/docs/en-US/tokenplan/quick-access) | `mimo` | Use a Token Plan key for the international or China cluster. |
+| 12 | [Alibaba Cloud Coding Plan](https://www.alibabacloud.com/help/en/model-studio/coding-plan) | `ali` | Dedicated plan key for interactive coding tools. Automated scripts, application backends and batch calls are prohibited. |
+| 13 | [StepFun](https://platform.stepfun.ai/docs/en/step-plan/tool-integrations) | `step` | Select Step Plan or the standard API and the region. The standard API uses pay-as-you-go billing. |
+| 14 | [OpenRouter](https://openrouter.ai/docs/guides/routing/provider-selection) | `or` | Uses your account’s model and routing preferences, including OpenRouter’s internal fallback settings. |
+| 15 | [DeepSeek API](https://api-docs.deepseek.com/guides/anthropic_api/) | `ds` | API key and live model list with Messages capabilities. |
+| 16 | [Charm Hyper](https://next-docs.charm.land/hyper/getting-started.html) | `hyper` | Hyper key and public catalog. Confirm access in `omb`. |
+| 17 | [Wafer Serverless](https://docs.wafer.ai/serverless) | `wafer` | Wafer key and live catalog. Models must support streamed Messages and tool calls. |
+
 Connections are shared. Disabling or disconnecting a provider affects both assistants after confirmation. Use `omb providers` in a terminal to see storage mode, status and model counts. With an external catalog, type `!omb providers` in Codex while idle. Reopen Codex to reload the picker. Access changes take effect at the gateway immediately.
 
-In Claude Code, use the arrow keys and Enter in `/providers`. Press Esc to leave a prompt. Management commands do not run inference. Catalogs refresh on demand after 24 hours. Replace `ci` below with any provider code.
+In Claude Code, use the arrow keys and Enter in `/providers`. Choose **More providers** to advance through the list. Press Esc to leave a prompt. Management commands do not run inference. Catalogs refresh on demand after 24 hours. Replace `ci` below with any provider code.
 
 | Shortcut | Effect |
 | --- | --- |
@@ -71,7 +87,21 @@ In Claude Code, use the arrow keys and Enter in `/providers`. Press Esc to leave
 
 In a private terminal use `omb providers refresh ci`, `omb providers disable ci`, `omb providers enable ci` or `omb providers disconnect ci`. Type `yes` to confirm disabling or disconnecting.
 
-If the active provider disconnects or removes a model, use `/model` to choose an available destination. The gateway never silently switches providers. HTTP 401 usually indicates a credential problem, 403 indicates denied access and 429 indicates a rate or usage limit.
+If the active provider disconnects or removes a model, use `/model` to choose an available destination. OpenModelBridge sends each request to the selected provider once. A provider may apply its own routing policy. HTTP 401 usually indicates a credential problem, 403 indicates denied access and 429 indicates a rate or usage limit.
+
+### Custom providers
+
+Choose **Custom Provider** in `omb` for each OpenAI-compatible endpoint. Enter a name and a Base URL that serves `chat/completions`. Use the API root, including its path prefix. For example, an Ollama server can use `http://127.0.0.1:11434/v1` and LM Studio can use `http://127.0.0.1:1234/v1`. For llama.cpp, vLLM, LiteLLM and Bifrost, use the URL configured for your server.
+
+1. Choose discovery or enter model IDs manually. If the server lacks `models`, enter the IDs it serves.
+2. Enter the key at the hidden prompt or explicitly confirm an unauthenticated connection.
+3. Select models with streaming and tool calling enabled. The server and model must both support them. Some servers require a tool parser or chat template.
+
+Remote services require public HTTPS. Loopback accepts HTTP or HTTPS. The gateway rejects redirects, embedded credentials, URL queries, private network destinations outside loopback and OpenModelBridge’s own ports.
+
+Each instance has independent settings, a catalog and a route code. Use `omb providers` to find the code, then choose that instance in `omb` to rename it, edit models or change its URL. Disconnecting a custom instance deletes its configuration and forgets its key. Disabling it retains both.
+
+A new URL, region or access type creates a new route and requires fresh credentials where applicable. Use the new code shown by `omb providers`. Existing conversations require explicit model selection before sending context to that destination. Renaming or editing the model list preserves the route.
 
 ### Key storage
 
@@ -108,7 +138,7 @@ Cache usage and token counts come from Claude Code. The input total includes cac
 - **Resume the original conversation.** Forks and branches are unsupported. In Claude Code, an unverified session ID, a missing startup hook or a gateway restart before the first turn can block inference. Start a fresh session if the original cannot be verified.
 - **Returning to Claude.** The gateway can omit unsigned reasoning from completed external turns in the outgoing copy. Saved history, signed reasoning, visible replies and tool exchanges stay intact. If that would empty a message or change an unfinished tool turn, the request stops. Finish the turn with the previous provider or start a new conversation.
 
-Live tests covered CheaperInference with [Claude Code](validation/readiness/README.md#manual-retest-on-5558b9b) and [Codex](validation/codex/account-keyring.md). Command Code, RouterPlus and Fireworks Nexus have mock coverage only. Technical tests do not establish contractual approval for subscription use. See [profile isolation](validation/profiles/README.md) and [recovery checks](validation/preview-recovery.md).
+Live tests covered CheaperInference with [Claude Code](validation/readiness/README.md#manual-retest-on-5558b9b) and [Codex](validation/codex/account-keyring.md). Command Code, RouterPlus, Fireworks Nexus and the new integrations have [mock coverage](validation/providers.md). Technical tests do not establish contractual approval for subscription use. See [profile isolation](validation/profiles/README.md) and [recovery checks](validation/preview-recovery.md).
 
 ## Removing OpenModelBridge
 
