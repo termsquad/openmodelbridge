@@ -95,3 +95,37 @@ def exercise(dialog, menu):
         assert ('fw' in picker()) == (op == 'enable')
         assert count() == (3 if op == 'disconnect' else 4)
     print('PASS disable retained the shared key and disconnect removed it')
+
+    # Separate custom routes can carry independent credentials for the same ID.
+    from codex_mock import wait_for
+    import terminal
+    import termios
+    for port in (19121, 19122):
+        pid, fd = terminal.start(str(menu))
+        try:
+            for prompt, answer in [('Providernumberorname', 'custom'), ('Providername', 'Local'),
+                                   ('BaseURL', f'http://127.0.0.1:{port}/v1'), ('discovermodels', 'm'),
+                                   ('withoutanAPIkey', 'n'), ('APIkey(hidden)', 'fixture-' + str(port)),
+                                   ('ModelIDs', 'shared')]:
+                wait_for(fd, prompt)
+                if prompt == 'APIkey(hidden)':
+                    assert not termios.tcgetattr(fd)[3] & termios.ECHO
+                os.write(fd, answer.encode() + b'\r')
+            wait_for(fd, '1modelsin/model')
+            assert os.waitpid(pid, 0)[1] == 0
+            pid = None
+        finally:
+            if pid:
+                terminal.stop(pid, fd)
+            else:
+                os.close(fd)
+    assert count() == 5
+    os.kill(status()['PID'], signal.SIGTERM)
+    time.sleep(.25)
+    dialog([str(menu), 'providers'], 'Run omb to connect', '')
+    assert status()['Available'][18:] == [True, True]
+    assert {'custom1', 'custom2'} <= picker()
+    for code, remaining in [('custom1', 4), ('custom2', 3)]:
+        dialog([str(menu), 'providers', 'disconnect', code], 'yes/no', 'yes')
+        assert count() == remaining and code not in picker()
+    print('PASS custom keyring isolation, restart and individual removal')

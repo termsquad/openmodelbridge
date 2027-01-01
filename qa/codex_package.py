@@ -110,6 +110,9 @@ for standalone in ((True,) if loopback else (True, False)):
                 mock.connect(b'fixture-4', b'fw')
                 mock.isolation = (f'test ! -S /run/user/{os.getuid()}/bus && '
                                   f'test ! -r {home}/.local/share/keyrings/login.keyring && ')
+            if (original.parent / 'provider_ui.py').is_file():
+                import provider_ui
+                provider_ui.connect(mock, stack, app, menu)
             def disable_while_open():
                 assert 'Close all Claude sessions and Codex' in dialog([*npx, 'uninstall'], 'Close all Claude sessions', '')
                 assert 'OpenModelBridge is off' in dialog([str(menu), 'codex', 'off'], 'Reopen codex', '')

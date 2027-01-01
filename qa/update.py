@@ -226,7 +226,10 @@ assert 'statusLine' not in json.loads(settings.read_text())
 initial = control('connect',Slot=1,Key='synthetic-only')
 for slot, code in enumerate(['cc','rp','fw'], 2):
     initial=control('connect',Slot=slot,Key='synthetic-'+code)
-assert initial['Available']==[True]*5+[False]*13
+initial = control('connect', Name='Local', Base='http://127.0.0.1:19121/v1',
+                  Key='synthetic-local', Manual=True, Selected=['vendor/fixture'])
+assert initial['Connected'] == 'custom1'
+assert initial['Available']==[True]*5+[False]*13+[True]
 with ThreadPoolExecutor(4) as pool:
     ops=[('providers',''),('status-line','on'),('providers',''),('status-line','on')]
     assert all(pool.map(lambda args: run('node',cli,*args).returncode==0, ops))
@@ -250,7 +253,7 @@ def intact():
     assert preserved==[p.read_bytes() for p in tracked]
     assert launcher.is_symlink() and (home/'.local/bin/omb').is_symlink()
     assert 'synthetic-' not in (app/'state.json').read_text()
-    assert control('status')['Available']==[True]*5+[False]*13
+    assert control('status')['Available']==[True]*5+[False]*13+[True]
     assert run('claude','--version').returncode==0
 
 for failure,reason in [('download','Download failed'),('corrupt','integrity'),('incompatible','compatibility'),
@@ -316,6 +319,8 @@ assert version_now()==version and control('status')['PID']!=initial['PID']
 assert 'Update available' not in render()
 intact()
 for slot in range(1,5):control('refresh',Slot=slot)
+assert control('refresh',Slot=18,Code='custom1')['Providers'][18]['Models']==['vendor/fixture']
+print('PASS: independent custom key and manual selection survived handoff')
 preserved=[p.read_bytes() for p in tracked]
 assert 'up to date' in dialog(['omb','update'],'up to date','')
 print('PASS: credentials, preferences, routing, profile, history and no-op update')
