@@ -65,7 +65,11 @@ func reject(w http.ResponseWriter, status int) {
 
 // Use only fixed descriptions. Upstream text and headers can echo private input.
 func providerError(w http.ResponseWriter, slot, status int, headers http.Header) {
-	name := [...]string{"Anthropic", "CheaperInference", "Command Code", "RouterPlus", "Fireworks Nexus"}[slot]
+	names := [...]string{"Anthropic", "CheaperInference", "Command Code", "RouterPlus", "Fireworks Nexus", "OpenDesign", "OpenCode Go", "OMP Pass", "Z.AI", "Kimi Code", "MiniMax", "Xiaomi MiMo", "Alibaba Cloud", "StepFun", "OpenRouter", "DeepSeek", "Charm Hyper", "Wafer Serverless"}
+	name := "Custom Provider"
+	if slot < len(names) {
+		name = names[slot]
+	}
 	kind, detail := "api_error", "Provider unavailable."
 	retry := false
 	switch status {
@@ -221,16 +225,53 @@ func (s *gateway) messages(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	slot, model := s.route(id)
 	binding, known := s.binding(session)
-	allowed := known && slot >= 0 && !(count && (slot == commandCode || slot == fireworks)) && (!s.Frozen || (slot == 0 && s.grant == session && id == "claude-sonnet-4-6"))
+	allowed := known && slot >= 0 && !(count && (slot == commandCode || slot == fireworks || slot >= openDesign && slot != wafer)) && (!s.Frozen || (slot == 0 && s.grant == session && id == "claude-sonnet-4-6"))
 	key := ""
+	var endpoint string
+	var api protocol
+	var caps capability
+	if slot >= 0 {
+		endpoint, api, caps = s.endpoint(slot, model, false)
+		if count {
+			endpoint += "/count_tokens"
+		}
+	}
 	if allowed && slot > 0 {
 		key = s.credential(slot)
-		allowed = key != ""
+		allowed = s.ready(slot, key)
+	}
+	if allowed && !s.Frozen && binding.Model != "" {
+		previous, _ := s.route(binding.Model)
+		allowed = previous == slot
+	}
+	var payload []byte
+	var names map[string]bool
+	if allowed && slot >= openDesign {
+		if slot == openRouter {
+			for _, field := range []string{"provider", "models", "route", "fallbacks", "plugins", "preset"} {
+				if _, ok := body[field]; ok {
+					s.mu.Unlock()
+					reject(w, 400)
+					return
+				}
+			}
+		}
+
+		body["model"], _ = json.Marshal(model)
+		payload, err = json.Marshal(body)
+		if err == nil {
+			payload, names = adapt(slot, api, caps, payload, nil)
+		}
+		if payload == nil || slot == kimi && !validAgent(r) {
+			s.mu.Unlock()
+			w.Header().Set("X-Should-Retry", "false")
+			http.Error(w, "OpenModelBridge cannot send this request to the selected provider. Check the model, reasoning settings and conversation history.", 400)
+			return
+		}
 	}
 	if allowed && !s.Frozen {
 		if count {
-			previous, _ := s.route(binding.Model)
-			allowed = previous == slot
+			allowed = binding.Model != ""
 		} else {
 			allowed = s.admit(session, id, slot)
 		}
@@ -280,28 +321,40 @@ func (s *gateway) messages(w http.ResponseWriter, r *http.Request) {
 		}
 		body["provider"] = json.RawMessage(`{"allow_fallbacks":false}`)
 	}
-	body["model"], _ = json.Marshal(model)
-	payload, err := json.Marshal(body)
-	if err != nil {
-		reject(w, 400)
-		return
+	if slot < openDesign {
+		body["model"], _ = json.Marshal(model)
+		payload, err = json.Marshal(body)
+		if err != nil {
+			reject(w, 400)
+			return
+		}
 	}
-	req, err := http.NewRequestWithContext(r.Context(), "POST", s.origins[slot]+r.URL.Path, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(r.Context(), "POST", endpoint, bytes.NewReader(payload))
 	if err != nil {
 		reject(w, 500)
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Anthropic-Version", "2023-06-01")
+	if api == messagesAPI {
+		req.Header.Set("Anthropic-Version", "2023-06-01")
+	}
 	if slot == 0 {
 		if !nativeHeaders(req, r) {
 			reject(w, 401)
 			return
 		}
 	} else {
-		externalHeaders(req, slot, key, session, count)
+		affinity := session
+		if slot == openCode {
+			affinity = "claude-" + session
+		}
+		externalHeaders(req, slot, key, affinity, count)
+		if slot == kimi && !copyAgent(req, r) {
+			reject(w, 403)
+			return
+		}
 	}
-	res, err := s.client.Do(req)
+	res, err := s.request(slot, req)
 	if err != nil {
 		providerError(w, slot, http.StatusBadGateway, nil)
 		return
@@ -315,6 +368,12 @@ func (s *gateway) messages(w http.ResponseWriter, r *http.Request) {
 	if typ != "text/event-stream" && typ != "application/json" {
 		providerError(w, slot, res.StatusCode, nil)
 		return
+	}
+	if api == chatAPI {
+		if !chatResponse(w, res, model, names) {
+			return
+		}
+		defer res.Body.Close()
 	}
 	w.Header().Set("Content-Type", typ)
 	buf := make([]byte, 8192)
@@ -365,5 +424,9 @@ func externalHeaders(req *http.Request, slot int, key, session string, count boo
 	}
 	if slot == commandCode {
 		req.Header.Set("CommandCode-Session-Id", session)
+	}
+	if slot == openCode {
+		req.Header.Set("User-Agent", "OpenModelBridge/1.0")
+		req.Header.Set("x-opencode-session", session)
 	}
 }

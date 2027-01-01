@@ -362,9 +362,9 @@ test('fork recovery rejects alternate sources before resuming the child', async 
   }
 })
 
-async function nativeFixture(catalog, initial, provider, visible) {
+async function nativeFixture(catalog, initial, provider, visible, state) {
   const calls = []
-  const picker = new CodexPicker(async op => calls.push(op), undefined, initial, {
+  const picker = new CodexPicker(async op => op === 'status' ? state : calls.push(op), undefined, initial, {
     nativeProvider: 'openai', nativeCatalog: catalog,
     handoff: async (id, model) => calls.push([id, model]),
   })
@@ -433,4 +433,17 @@ test('native discovery rejects incomplete, ambiguous or unsafe provider catalogs
       nativeProvider: 'openai', nativeCatalog: catalog, handoff: async () => assert.fail(),
     }), /Unverified/)
   }
+})
+
+test('transfer consent in the external picker names the exact regional destination', async () => {
+  const model = 'omb/step-4/step-5'
+  const state = { Providers: Array.from({ length: 18 }, () => ({})), Available: Array(18).fill(false) }
+  state.Providers[13] = { Code: 'step-4', Variant: 'api', Models: ['step-5'] }
+  state.Available[13] = true
+  const f = await nativeFixture(nativeCatalog(gpt), 'omb/step-3/step-5', 'omb', [model], state)
+  const form = await f.select(model)
+  assert.match(form.params.message, /Retired.*step-3.* to StepFun · International API · step-5\?/)
+  assert.deepEqual(f.calls, ['codex-start', 'codex-prepare'])
+  await f.client({ id: form.id, result: { action: 'accept', content: { share: 'Share context' } } })
+  assert.deepEqual(f.calls, ['codex-start', 'codex-prepare', 'codex-selection'])
 })

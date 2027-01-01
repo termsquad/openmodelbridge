@@ -13,11 +13,11 @@ import (
 // No transcript or credential is stored here. Restart invalidates all grants.
 // These records must never satisfy admission for the Claude Messages endpoint.
 type codexThread struct {
-	model      string
-	revision   uint64
-	startUntil time.Time
-	pending    proposal
-	busy       bool
+	model, conversation string
+	revision            uint64
+	startUntil          time.Time
+	pending             proposal
+	busy                bool
 }
 
 func codexMockModel(id string) bool {
@@ -32,7 +32,7 @@ func (s *gateway) codexRoute(id string) (int, string, string) {
 	}
 	slot, model := s.route(id)
 	if slot > 0 {
-		if key := s.credential(slot); key != "" {
+		if key := s.credential(slot); s.ready(slot, key) {
 			return slot, model, key
 		}
 	}
@@ -54,7 +54,14 @@ func (s *gateway) codexStart(id, model string) bool {
 // Called with the gateway lock held, only on the mTLS control plane.
 func (s *gateway) codexControl(a action) bool {
 	if a.Op == "codex-start" {
-		return a.Source == "startup" && s.codexStart(a.Session, a.Model)
+		if a.Conversation != "" && !validSession.MatchString(a.Conversation) {
+			return false
+		}
+		if a.Source != "startup" || !s.codexStart(a.Session, a.Model) {
+			return false
+		}
+		s.codex[a.Session].conversation = a.Conversation
+		return true
 	}
 	t := s.codex[a.Session]
 	if t == nil || t.model == "" {
@@ -131,6 +138,30 @@ func (s *gateway) responses(w http.ResponseWriter, r *http.Request) {
 		reject(w, 403)
 		return
 	}
+	endpoint, api, caps := s.endpoint(slot, model, true)
+	affinity := thread
+	if slot == openCode && t.conversation != "" {
+		affinity = t.conversation
+	}
+	payload["model"] = model
+	if slot == routerPlus {
+		payload["provider"] = obj{"allow_fallbacks": false}
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		s.mu.Unlock()
+		reject(w, 400)
+		return
+	}
+	var names map[string]bool
+	if slot >= openDesign {
+		body, names = adapt(slot, api, caps, body, input.Reasoning)
+		if body == nil || slot == kimi && !validAgent(r) {
+			s.mu.Unlock()
+			reject(w, 400)
+			return
+		}
+	}
 	t.busy = true
 	t.revision++
 	t.pending = proposal{}
@@ -147,24 +178,21 @@ func (s *gateway) responses(w http.ResponseWriter, r *http.Request) {
 		s.mockCodexResponse(w, r, b)
 		return
 	}
-	payload["model"] = model
-	if slot == routerPlus {
-		payload["provider"] = obj{"allow_fallbacks": false}
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		reject(w, 400)
-		return
-	}
-	req, err := http.NewRequestWithContext(r.Context(), "POST", s.origins[slot]+"/v1/messages", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(r.Context(), "POST", endpoint, bytes.NewReader(body))
 	if err != nil {
 		reject(w, 500)
 		return
 	}
-	externalHeaders(req, slot, key, "codex-"+thread, false)
+	externalHeaders(req, slot, key, "codex-"+affinity, false)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Anthropic-Version", "2023-06-01")
-	res, err := s.client.Do(req)
+	if api == messagesAPI {
+		req.Header.Set("Anthropic-Version", "2023-06-01")
+	}
+	if slot == kimi && !copyAgent(req, r) {
+		reject(w, 403)
+		return
+	}
+	res, err := s.request(slot, req)
 	if err != nil {
 		reject(w, 502)
 		return
@@ -178,7 +206,16 @@ func (s *gateway) responses(w http.ResponseWriter, r *http.Request) {
 		reject(w, 502)
 		return
 	}
-	respondSSE(w, res.Body, tools, input.Input...)
+	src := res.Body
+	if api == responsesAPI {
+		src = responseReader(src)
+		defer src.Close()
+	}
+	if api != messagesAPI {
+		src = chatReader(src, model, names, api == responsesAPI)
+		defer src.Close()
+	}
+	respondProviderSSE(w, src, tools, slot, input.Input...)
 }
 
 func (s *gateway) mockCodexResponse(w http.ResponseWriter, r *http.Request, body []byte) {

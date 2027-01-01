@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { PairedSession, TextHandoff } from '../dist/codex-session.js'
 import { projectHistory } from '../dist/codex-resume.js'
+import { codes } from '../dist/config.js'
+import { destination } from '../dist/codex-picker.js'
 
 const text = value => [{ type: 'text', text: value }]
 const model = 'omb/ci/vendor/model'
@@ -105,20 +107,20 @@ test('long histories transfer in complete turns and cannot retry a partial injec
   assert.equal(attempts, 2)
 })
 
-async function fixture(models = [model]) {
+async function fixture(models = [model], state) {
   const sent = [], transfers = [], ops = []
   let time = 0
   const session = new PairedSession(
     (dest, msg) => sent.push({ dest, msg }),
     async (...args) => { transfers.push(args) },
-    async op => { ops.push(op) },
-    models.map(model => ({ id: model, model, hidden: false })),
-    { thread: { id: 'secondary', ephemeral: false }, model, modelProvider: 'omb' }, () => time)
+    async op => { if (op === 'status') return state; ops.push(op) },
+    models.map(model => ({ id: model, model, hidden: false, displayName: 'stale picker label' })),
+    { thread: { id: 'secondary', ephemeral: false }, model: models[0], modelProvider: 'omb' }, () => time)
   const receive = session.receive.bind(session)
   await receive('client', { id: 1, method: 'thread/start', params: {} })
   await receive('native', { id: 1, result: { model: 'gpt', modelProvider: 'openai',
     thread: { id: 'primary', modelProvider: 'openai', ephemeral: false } } })
-  async function select() {
+  async function select(model = models[0]) {
     await receive('client', { id: 2, method: 'model/list' })
     await receive('native', { id: 2, result: { data: [{ id: 'gpt', model: 'gpt', hidden: false, isDefault: true }] } })
     await receive('client', { id: 3, method: 'thread/settings/update', params: {
@@ -299,5 +301,74 @@ test('unsafe or incomplete turns cannot be silently omitted from a transfer', as
     history.complete(kind === 'interrupted' ? 'interrupted' : 'completed')
     assert.equal(history.ready, false)
     await assert.rejects(history.deliver(async () => assert.fail()))
+  }
+})
+
+test('transfer consent identifies access, region and retired routes by exact code', async () => {
+  const state = { Providers: codes.map(() => ({})), Available: codes.map(() => false) }
+  const native = new Set(['gpt'])
+  for (const [prefix, variant, modelId, label] of [
+    ['step', '', 'step-5', 'StepFun · International Step Plan · step-5'],
+    ['step', 'api', 'step-5', 'StepFun · International API · step-5'],
+    ['step', 'china-api', 'step-5', 'StepFun · China API · step-5'],
+    ['mimo', 'europe', 'mimo-v2.6-pro', 'Xiaomi MiMo Token Plan · Europe · mimo-v2.6-pro'],
+    ['mimo', 'singapore', 'mimo-v2.6-pro', 'Xiaomi MiMo Token Plan · Singapore · mimo-v2.6-pro'],
+    ['kimi', 'china', 'k3', 'Kimi Code · China · k3'],
+    ['zai', '', 'glm-5.4', 'Z.AI GLM Coding Plan · International · glm-5.4'],
+  ]) {
+    const slot = codes.indexOf(prefix)
+    state.Providers[slot] = { Code: prefix + '-2', Variant: variant, Models: [modelId] }
+    state.Available[slot] = true
+    const id = 'omb/' + prefix + '-2/' + modelId
+    assert.equal(destination(id, native, state), label)
+    const retired = destination('omb/' + prefix + '-1/' + modelId, native, state)
+    assert.match(retired, new RegExp('Retired.*' + prefix + '-1'))
+    assert.ok(!retired.includes(label.split(' · ')[1]))
+  }
+  assert.equal(destination('gpt', native, state), 'OpenAI (gpt)')
+  assert.equal(destination('omb/custom7/vendor/model', native, state), 'Custom Provider · Retired (custom7) · vendor/model')
+  assert.equal(destination('omb/step-3/step-5', native), 'StepFun · Retired or unavailable (step-3) · step-5')
+})
+
+test('transfer consent gates region, access and custom instance changes', async () => {
+  for (const [prefix, from, to, id, first, second] of [
+    ['step', '', 'api', 'step-5', 'StepFun · International Step Plan · step-5', 'StepFun · International API · step-5'],
+    ['mimo', 'china', 'europe', 'mimo-v2.6-pro', 'Xiaomi MiMo Token Plan · China · mimo-v2.6-pro', 'Xiaomi MiMo Token Plan · Europe · mimo-v2.6-pro'],
+    ['custom', '', '', 'vendor/model', 'Local (custom1) · vendor/model', 'Local (custom2) · vendor/model'],
+  ]) {
+    const state = { Providers: codes.map(() => ({})), Available: codes.map(() => false) }
+    const custom = prefix === 'custom'
+    const slot = custom ? codes.length : codes.indexOf(prefix)
+    const configure = (index, variant) => {
+      const code = prefix + (custom ? '' : '-') + index
+      const i = slot + (custom ? index - 1 : 0)
+      state.Providers[i] = { Code: code, Variant: variant, Models: [id],
+        ...(custom && { Name: 'Local', Base: 'https://private.example/v1' }) }
+      state.Available[i] = true
+      return 'omb/' + code + '/' + id
+    }
+    const a = configure(1, from)
+    const b = custom ? configure(2, to) : 'omb/' + prefix + '-2/' + id
+    const f = await fixture([a, b], state)
+    const initial = await f.select(a)
+    assert.ok(f.sent.at(-1).msg.params.message.includes(' to ' + first + '?'))
+    await f.receive('client', { id: initial, result: accepted })
+    if (!custom) configure(2, to)
+    const prompt = await f.select(b)
+    const { message, requestedSchema } = f.sent.at(-1).msg.params
+    assert.ok(message.includes(' to ' + second + '?'), message)
+    if (custom) assert.ok(message.includes('from ' + first + ' to '), message)
+    else {
+      assert.match(message, new RegExp('from .*Retired.*' + prefix + '-1.* to '))
+      assert.ok(!message.split(' to ')[0].includes(second))
+    }
+    assert.doesNotMatch(message, /private\.example|stale picker label/)
+    assert.equal(requestedSchema.properties.share.default, 'Do not share')
+    assert.deepEqual(f.ops, ['codex-start', 'codex-prepare'])
+    assert.equal(f.session.externalThread, undefined)
+    await f.receive('client', { id: prompt, result: { action: 'accept', content: { share: 'Do not share' } } })
+    assert.deepEqual(f.ops, ['codex-start', 'codex-prepare', 'codex-cancel'])
+    assert.equal(f.session.terminal.model, a)
+    assert.deepEqual(f.transfers, [])
   }
 })

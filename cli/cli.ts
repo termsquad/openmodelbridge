@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { privatePair, profileDir, selectProfile } from './platform.js'
 import { existsSync, readFileSync } from 'node:fs'
-import { type Speed, codes, names, parseCommand, providerStatus, render } from './config.js'
+import { type Speed, providerEntries, parseCommand, providerStatus, render } from './config.js'
 import { control, dir, ensure, guard } from './runtime.js'
 import { setup, slots } from './install.js'
 import { line, syncPicker, removing } from './preferences.js'
@@ -43,7 +43,8 @@ async function main() {
       if (Session && Model) {
         speed = await control<Speed>('speed', { Session, Model }).catch(() => undefined)
       }
-      console.log(render(input, speed) + notice())
+      const state = Model?.startsWith('omb/custom') ? await control('status').catch(() => undefined) : undefined
+      console.log(render(input, speed, undefined, state) + notice())
       return
     }
     case 'prepare':
@@ -86,15 +87,17 @@ async function main() {
       return
     }
     case 'providers': {
-      const [action, Slot] = parseCommand(args)
-      if (Slot && !slots.includes(Slot))
+      const state = args ? await control('status') : undefined
+      const [action, Slot] = parseCommand(args, state)
+      const entry = state && providerEntries(state, slots).find(p => p.slot === Slot)
+      if (Slot && !entry)
         throw Error('Request refused. Provider is outside this validation.')
       if (action === 'connect') {
         console.log(
-          names[Slot] +
+          entry!.name +
             ' · Run omb in a private terminal.\n' +
             'Choose ' +
-            names[Slot] +
+            entry!.name +
             ' and use the hidden prompt. Return here and run /providers.\n' +
             (privatePair
               ? 'Never paste a key into Claude Code.'
@@ -102,14 +105,14 @@ async function main() {
         )
         return
       }
-      const data = await control(action === 'status' ? 'catalog' : action, { Slot })
+      const data = await control(action === 'status' ? 'catalog' : action, { Slot, Code: entry?.code })
       if (!data.Frozen) await syncPicker()
       // Only public menu fields may cross into the mod.
-      const providers = slots.map((i) => {
+      const providers = providerEntries(data, slots).map(({ slot: i, code, name }) => {
         const p = data.Providers[i]
         return {
-          name: names[i],
-          code: codes[i],
+          name,
+          code,
           status: providerStatus(data, i),
           count: data.Available[i] ? (p.Models?.length ?? 0) : 0,
           stale: p.Stale,
@@ -117,7 +120,8 @@ async function main() {
       })
       if (action === 'status') console.log(JSON.stringify(providers))
       else {
-        const p = providers[Slot - 1]
+        const p = providers.find(p => p.code === entry!.code)
+        if (!p) { console.log(entry!.name + ' · Disconnected'); return }
         console.log(
           p.name +
             ' · ' +

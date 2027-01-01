@@ -14,6 +14,10 @@ import (
 // Stream text immediately. Hold the bounded group of tool calls until the
 // provider confirms the stop reason and ends the message successfully.
 func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionName, history ...responseItem) {
+	respondProviderSSE(w, src, tools, 0, history...)
+}
+
+func respondProviderSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionName, slot int, history ...responseItem) {
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		reject(w, 500)
@@ -62,6 +66,8 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 	var event, kind, itemID string
 	var began, ended, hasTool, limited bool
 	index, in, out, cached := 0, 0, 0, 0
+	offset := 0
+	thinking := false
 	for scan.Scan() {
 		line := scan.Text()
 		if strings.HasPrefix(line, "event:") {
@@ -106,6 +112,9 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 			}
 			Usage struct {
 				Output int `json:"output_tokens"`
+				Input  int `json:"input_tokens"`
+				Read   int `json:"cache_read_input_tokens"`
+				Create int `json:"cache_creation_input_tokens"`
 			}
 		}
 		if json.Unmarshal([]byte(data.String()), &e) != nil || (event != "" && event != e.Type) {
@@ -124,6 +133,28 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 		if (!began && e.Type != "message_start") || (ended && e.Type != "message_stop") {
 			return
 		}
+		if slot >= openDesign {
+			if thinking {
+				if e.Index != index+offset {
+					return
+				}
+				if e.Type == "content_block_stop" {
+					thinking = false
+					offset++
+				} else if e.Type != "content_block_delta" || e.Delta.Type != "thinking_delta" && e.Delta.Type != "signature_delta" {
+					return
+				}
+				continue
+			}
+			if e.Type == "content_block_start" && e.Block.Type == "thinking" {
+				if item != nil || e.Index != index+offset || hasTool {
+					return
+				}
+				thinking = true
+				continue
+			}
+			e.Index -= offset
+		}
 		switch e.Type {
 		case "message_start":
 			if began {
@@ -135,6 +166,9 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 				return
 			}
 			in, cached = u.Input+u.Read+u.Create, u.Read
+			if slot == wafer {
+				in = u.Input
+			}
 			if !send("created", obj{"response": obj{"id": id, "status": "in_progress"}}) {
 				return
 			}
@@ -210,6 +244,9 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 				item["content"] = []obj{{"type": "output_text", "text": part.String()}}
 			} else {
 				if part.Len() == 0 {
+					if slot >= openDesign {
+						return
+					}
 					part.WriteString("{}")
 				}
 				if !json.Valid([]byte(part.String())) || !strings.HasPrefix(strings.TrimSpace(part.String()), "{") {
@@ -229,15 +266,25 @@ func respondSSE(w http.ResponseWriter, src io.Reader, tools map[string]functionN
 			index++
 			item = nil
 		case "message_delta":
-			if item != nil || index == 0 {
+			limited = !hasTool && e.Delta.Stop == "max_tokens"
+			// A Responses provider can exhaust its budget on private reasoning.
+			if item != nil || index == 0 && !(limited && (slot == zai || slot == kimi)) {
 				return
 			}
-			limited = !hasTool && e.Delta.Stop == "max_tokens"
 			if (hasTool && e.Delta.Stop != "tool_use") || (!hasTool && !limited && e.Delta.Stop != "end_turn") {
 				failure = "Unexpected stop reason from provider."
 				return
 			}
 			out = e.Usage.Output
+			if slot >= openDesign && e.Usage.Input > 0 && e.Usage.Input <= 1<<30 && e.Usage.Read >= 0 && e.Usage.Read <= 1<<30 && e.Usage.Create >= 0 && e.Usage.Create <= 1<<30 {
+				in, cached = e.Usage.Input+e.Usage.Read+e.Usage.Create, e.Usage.Read
+				if slot == wafer {
+					in = e.Usage.Input
+				}
+			}
+			if cached > in {
+				return
+			}
 			ended = true
 		case "message_stop":
 			if !ended {

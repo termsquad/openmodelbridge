@@ -17,6 +17,7 @@ account = None
 tool_steps = []
 native_threads = set()
 isolation = ''
+custom_labels = []
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -258,7 +259,7 @@ def paired_terminal(native, during_session=None):
                 submit(fd, '/model')
                 labels = ['LabGPT', 'first', 'second', 'other']
                 if during_session:
-                    labels.extend(['command-model', 'auto'])
+                    labels.extend(['command-model', 'auto', *custom_labels])
                 menu = wait_for(fd, 'SelectModel', *labels).split('SelectModel', 1)[1]
                 os.write(fd, str(1 + sorted(labels, key=menu.index).index(name)).encode())
                 wait_for(fd, 'OpenModelBridge', 'Donotshare', 'Sharecontext')
@@ -336,6 +337,14 @@ def paired_terminal(native, during_session=None):
                     wait_for(fd, 'OMB_OK')
                     assert mixed_calls[-1] == label
                 assert len(mixed_calls) == 9
+                for label in custom_labels:
+                    terminal.read(fd, .6)
+                    pick(label)
+                    submit(fd, 'CHECK_' + label)
+                    wait_for(fd, 'OMB_OK')
+                    assert mixed_calls[-1] == label
+                if custom_labels:
+                    print('PASS custom endpoint selection and streamed turns in the pinned Codex picker')
                 assert (workspace / 'patched.txt').read_text().strip() == 'patch-ok'
                 print('PASS all four external mock providers and ChatGPT in the packaged picker')
                 terminal.read(fd, .6)
@@ -354,7 +363,7 @@ def paired_terminal(native, during_session=None):
                 wait_for(fd, 'CheaperInferenceisdisabled')
                 choose(0)
                 terminal.read(fd, .6)
-                assert len(mixed_calls) == 9
+                assert len(mixed_calls) == 9 + len(custom_labels)
                 print('PASS shared provider disabled after an explicit local confirmation')
                 submit(fd, '/exit')
                 assert os.waitpid(pid, 0)[1] == 0

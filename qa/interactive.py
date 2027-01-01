@@ -676,7 +676,7 @@ checks={
  'stream':r['stream']['status']==200 and r['stream']['end_ms']-r['stream']['first_ms']>30 and r['cancel'],
  'parallel':r['parallel']['ok'] and r['parallel']['auth'] and r['parallel']['ports']==[19000,19001,19001,19002],
  'no_redirect':r['redirect']==dict(status=502,ports=[19002]),
- 'restart':r['restart']==dict(new_pid=True,available=[True,False,False,False,False]) and r['after_restart']==dict(status=403,dispatches=0),
+ 'restart':r['restart']==dict(new_pid=True,available=[True]+[False]*17) and r['after_restart']==dict(status=403,dispatches=0),
  'pending':all(r['pending'].values()),
 }
 save('checks',checks)

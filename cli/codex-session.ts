@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { CodexCheckpoint } from './codex-resume.js'
 import { fitsTurn, injectTurns, itemBytes, localToolDefinitions, maxHistory, maxItems, toolItem } from './codex-history.js'
-import { confirmation, destination, nativeModels, sameExternalProvider } from './codex-picker.js'
+import { confirmation, destination, nativeModels, sameExternalProvider, transferLabels } from './codex-picker.js'
 import type { Settings } from './config.js'
 
 type Side = 'native' | 'external'
@@ -196,7 +196,8 @@ export class PairedSession {
     check(p === this.pending && p.ack && p.effective && this.now() < p.expires && !this.active)
     if (p.side === 'external') {
       if (!this.admitted) {
-        await this.control('codex-start', { Source: 'startup', Session: this.ids.external, Model: p.model })
+        await this.control('codex-start', { Source: 'startup', Session: this.ids.external,
+          Conversation: this.ids.native, Model: p.model })
         this.admitted = true
       } else if (p.prepared) await this.change('codex-selection', p)
       this.externalModel = p.model
@@ -218,9 +219,8 @@ export class PairedSession {
 
   private async confirm(p: Pending) {
     if (!p.effective || !p.ack || p.form) return
-    const from = destination(this.current, this.native)
-    const to = destination(p.model, this.native)
     if (!this.crossesProvider(p.side, p.model)) return this.commit(p)
+    const [from, to] = await transferLabels(this.control, this.native, this.current, p.model)
     p.form = 'omb-transfer-' + randomUUID()
     this.send('client', confirmation(p.form, this.ids.native, from, to, false))
   }
@@ -302,8 +302,14 @@ export class PairedSession {
         dest = p?.side ?? this.side
         if (this.declined && a.model === this.current && nested === this.current) this.declined = false
       }
-      if (dest === 'external') m = { ...m, params: { threadId: this.ids.external,
-        model: p?.model ?? selection?.model ?? this.current, effort: 'medium' } }
+      if (dest === 'external') {
+        const selected = p?.model ?? selection?.model ?? this.current
+        const row = this.extra.find(x => x.model === selected)
+        const levels = row?.supportedReasoningEfforts ?? []
+        const effort = levels.some((x: Wire) => x.reasoningEffort === a.effort || x.effort === a.effort)
+          ? a.effort : row?.defaultReasoningEffort
+        m = { ...m, params: { threadId: this.ids.external, model: selected, ...(effort ? { effort } : {}) } }
+      }
     } else if (method === 'config/batchWrite') {
       // Model preferences are local to the disposable UI profile. Never
       // write a provider alias to the native account's configuration.

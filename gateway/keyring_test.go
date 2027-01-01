@@ -14,8 +14,8 @@ func TestSharedKeyring(t *testing.T) {
 	g := newGateway(t.TempDir())
 	var stored string
 	var locked, failStore, interrupted bool
-	vault := func(op string, slot int, value string) (string, bool) {
-		if slot != cheaper {
+	vault := func(op string, slot string, value string) (string, bool) {
+		if slot != codes[cheaper] {
 			t.Fatal("unexpected keyring slot")
 		}
 		if locked {

@@ -6,7 +6,7 @@ import { basename, dirname } from 'node:path'
 import { approvedRollout } from './codex-linux.js'
 import { dir, lockFile } from './platform.js'
 import { json, write } from './runtime.js'
-import type { Settings } from './config.js'
+import { externalModel, type Settings } from './config.js'
 
 type Receipt = { count: number, digest: string }
 type Companion = { profile: string, thread: string, model: string, prefix: number }
@@ -37,7 +37,7 @@ export function resumeRecord(request: string): Saved {
   const x = data.external
   if (x && (!/^session-[a-zA-Z0-9]{6}$/.test(x.profile) || !valid(x.thread) ||
       !Number.isSafeInteger(x.prefix) || x.prefix < 2 || x.prefix >= data.count ||
-      !/^omb\/(ci|cc|rp|fw)\/[a-zA-Z0-9._:/-]{1,140}$/.test(x.model))) throw Error()
+      !externalModel(x.model))) throw Error()
   return data
 }
 

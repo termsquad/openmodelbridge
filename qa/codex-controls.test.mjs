@@ -2,11 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { CodexControls } from '../dist/codex-controls.js'
 
-function setup() {
+function setup(size = 5) {
   let clock = 0
   const sent = [], ops = []
   const session = { thread: 'primary', model: 'gpt', idle: true }
-  const state = { Available: [false, true], Providers: Array.from({ length: 5 }, () => ({ Models: ['a'] })) }
+  const state = { Available: [false, true], Providers: Array.from({ length: size }, () => ({ Models: ['a'] })) }
   const controls = new CodexControls(() => session, m => sent.push(m), async (op, fields) => {
     ops.push([op, fields?.Slot])
     return state
@@ -68,4 +68,17 @@ test('speed is local to the model and a completed, timed, text-only turn', async
     else assert.doesNotMatch(message, /TPS/)
     assert.deepEqual(f.ops, [])
   }
+})
+
+test('provider pages expose later entries without accepting unlisted choices', async () => {
+  const f = setup(18)
+  await f.command('omb providers')
+  assert.match(f.sent.at(-1).params.message, /CheaperInference/)
+  for (const name of ['OpenDesign', 'Kimi Code', 'StepFun', 'Wafer Serverless']) {
+    await f.answer('More providers')
+    assert.ok(f.sent.at(-1).params.message.includes(name))
+  }
+  await f.answer('Wafer Serverless')
+  await f.answer('Refresh')
+  assert.deepEqual(f.ops, [['status', undefined], ['refresh', 17], ['sync'], ['status', undefined]])
 })

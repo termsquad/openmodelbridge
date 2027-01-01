@@ -2,7 +2,7 @@
 import { existsSync } from 'node:fs'
 import { manageProvider } from './providers.js'
 import { accountBuild } from './target.js'
-import { names, codes, parseCommand, providerStatus } from './config.js'
+import { providerEntries, parseCommand, providerStatus } from './config.js'
 import { syncPicker, removing } from './preferences.js'
 import { checkLauncher, checkPairShell, codexGuest, guard, selectProfile, lockFile } from './platform.js'
 import { control, dir, ensure, json } from './runtime.js'
@@ -48,16 +48,16 @@ async function main() {
       if (state.Frozen) throw Error()
       if (mode) {
         const input = mode + ' ' + process.argv[4]
-        if (!slots.includes(parseCommand(input)[1])) throw Error()
-        if (!await manageProvider(input, ask, control)) return
+        if (!providerEntries(state, slots).some(p => p.slot === parseCommand(input, state)[1])) throw Error()
+        if (!await manageProvider(input, ask, control, state)) return
       }
       const current = await control(mode ? 'status' : 'catalog')
       if (!codexGuest) await syncPicker()
-      for (const i of slots) {
+      for (const { slot: i, name, code } of providerEntries(current, slots)) {
         const item = current.Providers[i]
         const status = providerStatus(current, i, 'Key configured')
-        const storage = item.Keyring ? ' · Linux keyring' : current.Available[i] ? ' · Memory only' : ''
-        console.log(codes[i], names[i], '·', status, '·', current.Available[i] ? item.Models?.length ?? 0 : 0, 'models' + storage)
+        const storage = item.NoKey ? ' · No API key' : item.Keyring ? ' · Linux keyring' : current.Available[i] ? ' · Memory only' : ''
+        console.log(code, name, '·', status, '·', current.Available[i] ? item.Models?.length ?? 0 : 0, 'models' + storage)
       }
       console.log('Use omb providers <refresh|disable|enable|disconnect> <code>. Run omb to connect.')
     } else if (toggle || line) {

@@ -1,7 +1,7 @@
 // Observe one private connection between the pinned TUI and its
 // app-server. Neither HTTP inference nor an arbitrary settings file is input.
 import { randomUUID } from 'node:crypto'
-import { codes, names } from './config.js'
+import { codes, externalModel, names, providerEntries, regions, type Snapshot } from './config.js'
 
 const consentPrefix = 'omb-transfer-'
 const allow = 'Share context'
@@ -53,11 +53,32 @@ export function sameExternalProvider(from: string, to: string) {
   return from.startsWith('omb/') && to.startsWith('omb/' + from.split('/')[1] + '/')
 }
 
-export function destination(id: string, native: ReadonlySet<string>) {
+export function destination(id: string, native: ReadonlySet<string>, state?: Snapshot) {
   if (native.has(id)) return 'OpenAI (' + id + ')'
-  const match = /^omb\/(ci|cc|rp|fw)\/([a-zA-Z0-9._:/-]{1,140})$/.exec(id)
-  check(match)
-  return names[codes.indexOf(match[1])] + ' (' + match[2] + ')'
+  const match = externalModel(id)
+  check(match && match.id.length <= 180)
+  const { code, slot } = match
+  const name = names[slot] ?? 'Custom Provider'
+  if (slot > 0 && slot <= codes.indexOf('fw')) return name + ' (' + match.id + ')'
+
+  // A retired route shares its provider slot with the replacement. Only
+  // an exact code match identifies the region, access type or instance.
+  const entry = state && providerEntries(state).find(p => p.code === code)
+  if (!entry || !state?.Providers[entry.slot].Models?.includes(match.id)) {
+    const status = state ? 'Retired' : 'Retired or unavailable'
+    return name + ' · ' + status + ' (' + code + ') · ' + match.id
+  }
+  const choices = regions[codes[entry.slot]]
+  const access = choices?.[state.Providers[entry.slot].Variant ?? '']
+  if (choices && !access) return entry.name + ' · Unknown access (' + code + ') · ' + match.id
+  return [entry.name, access, match.id].filter(Boolean).join(' · ')
+}
+
+export async function transferLabels(control: Control, native: ReadonlySet<string>, from: string, to: string) {
+  const routes = [from, to].map(externalModel)
+  const dynamic = routes.some(route => route && (route.slot < 0 || route.slot > codes.indexOf('fw')))
+  const state = dynamic ? await control('status', {}) as Snapshot : undefined
+  return [destination(from, native, state), destination(to, native, state)]
 }
 
 export function confirmation(id: string, threadId: string, from: string, to: string, fork: boolean) {
@@ -203,8 +224,8 @@ export class CodexPicker {
           return
         }
         p.consent = consentPrefix + randomUUID()
-        return confirmation(p.consent, this.thread, destination(this.current, this.native),
-          destination(p.model, this.native), this.crossesProvider(p.model))
+        const [from, to] = await transferLabels(this.control, this.native, this.current, p.model)
+        return confirmation(p.consent, this.thread, from, to, this.crossesProvider(p.model))
       }
     } catch (error) {
       this.failed = true

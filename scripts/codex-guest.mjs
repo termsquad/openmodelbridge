@@ -33,12 +33,16 @@ function controlsFor(session, socket) {
 }
 
 function profile(rows) {
-  const models = rows.map(({ model, displayName }, i) => ({
+  const models = rows.map(({ model, displayName, efforts, defaultEffort, context, legacy }, i) => ({
     slug: model, display_name: displayName, priority: i, description: 'OpenModelBridge',
     visibility: 'list', supported_in_api: true, shell_type: 'unified_exec',
     base_instructions: 'You are a coding assistant. Work with the user in the current workspace.',
-    input_modalities: ['text'], default_reasoning_level: 'medium',
-    supported_reasoning_levels: [{ effort: 'medium', description: 'Default' }],
+    input_modalities: ['text'],
+    ...(context ? { context_window: context } : {}),
+    default_reasoning_level: defaultEffort ?? efforts?.[0] ?? (legacy ? 'medium' : 'none'),
+    supported_reasoning_levels: (efforts?.length ? efforts : legacy ? ['medium'] : []).map(effort => ({
+      effort, description: effort,
+    })),
     support_verbosity: false, supports_reasoning_summary_parameter: false,
     truncation_policy: { mode: 'tokens', limit: 10000 }, experimental_supported_tools: [],
   }))
@@ -71,7 +75,7 @@ stream_max_retries = 0
 
 async function preflight() {
   const model = 'omb/ci/preflight'
-  profile([{ model, displayName: 'Preflight' }])
+  profile([{ model, displayName: 'Preflight', legacy: true }])
   const server = externalServer(binary, new CodexPicker(control, undefined, model))
   const timer = setTimeout(() => server.kill(), 15000)
   try {

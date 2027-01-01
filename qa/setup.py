@@ -74,7 +74,7 @@ with mock.ThreadingHTTPServer(('127.0.0.1', 19001), mock.Provider) as server:
         assert launcher.is_symlink() == (first != 'codex')
         assert codex.is_symlink() == (first != 'claude')
         saved = status()
-        assert saved[1] == [True, True, False, False, False]
+        assert saved[1] == [True, True] + [False] * 16
         runtime = (app / 'dist/gateway').stat().st_ino
         client = 'claude' if first == 'both' else first
         assert 'OpenModelBridge is off' in dialog(['omb', client, 'off'], 'Reopen', '')
@@ -126,3 +126,25 @@ for client in ('claude', 'codex'):
     finally:
         saved_binary.replace(native)
     print('PASS automatic setup with missing and incompatible ' + client)
+
+if (original.parent / 'provider_ui.py').is_file():
+    import provider_ui
+    from contextlib import ExitStack
+    # A fresh synthetic profile, after the signed-out setup and removal checks.
+    configure_both()
+    mock.mixed_calls.clear()
+    with ExitStack() as stack:
+        provider_ui.connect(mock, stack, app, home / '.local/bin/omb', claude=True)
+        settings = profile / 'settings.json'
+        own = json.loads(settings.read_text())
+        assert [x['model'] for x in own['modelPicker']['options']] == [
+            'omb/custom1/local-model', 'omb/custom2/manual-model']
+        helper = home / 'synthetic-identity'
+        helper.write_text('#!/bin/sh\nprintf %s mock-native\n')
+        helper.chmod(0o700)
+        settings.write_text(json.dumps({**own, 'apiKeyHelper': str(helper)}))
+        result = run('claude', '--model', 'omb/custom1/local-model', '-p', 'CLAUDE_MARKER',
+                     CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION='0', CLAUDE_CODE_DISABLE_AUTO_TITLE='1')
+        assert result.returncode == 0 and 'OMB_OK' in result.stdout, (result.returncode, len(mock.mixed_calls))
+        assert mock.mixed_calls and all(x == 'local-model' for x in mock.mixed_calls)
+        print('PASS Claude Code custom model picker rows and streamed response in the isolated guest')

@@ -388,7 +388,29 @@ func (s *gateway) applyUpdate(ctx context.Context, version, claude string) strin
 		s.mu.Unlock()
 		return "busy"
 	}
-	if !u.handoff(ctx, s.keys, version, node) {
+	// Older v2 gateways only understand five slots. Never let one truncate
+	// an expanded state or take ownership of credentials it cannot restore.
+	var schema struct{ Providers int }
+	raw, err := os.ReadFile("candidate/package.json")
+	if err != nil || json.Unmarshal(raw, &schema) != nil {
+		s.mu.Unlock()
+		return "invalid"
+	}
+	keys := s.keys
+	if schema.Providers < len(codes) {
+		if len(keys) > len(codes) || s.NextRoute != 0 {
+			s.mu.Unlock()
+			return "invalid"
+		}
+		for i := openDesign; i < len(codes); i++ {
+			if s.Providers[i].Keyring || len(s.Providers[i].Models) > 0 || keys[i] != "" || s.Providers[i].Variant != "" {
+				s.mu.Unlock()
+				return "invalid"
+			}
+		}
+		keys = keys[:5]
+	}
+	if !u.handoff(ctx, keys, version, node) {
 		s.mu.Unlock()
 		return "rollback"
 	}
@@ -399,7 +421,7 @@ func (s *gateway) applyUpdate(ctx context.Context, version, claude string) strin
 
 // The existing process owns the listener, lock and RAM keys until the new
 // executable validates its state and TLS configuration. No secret crosses HTTP.
-func (u *updates) handoff(ctx context.Context, keys [len(codes)]string, version, node string) bool {
+func (u *updates) handoff(ctx context.Context, keys []string, version, node string) bool {
 	if exec.CommandContext(ctx, node, "candidate/cli.js", "--help").Run() != nil {
 		return false
 	}

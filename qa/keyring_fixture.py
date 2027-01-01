@@ -57,7 +57,7 @@ def status():
 
 def exercise(dialog, menu):
     before = status()
-    assert all(p['Keyring'] for p in before['Providers'][1:]), 'expected persistent connections'
+    assert all(p['Keyring'] for p in before['Providers'][1:5]), 'expected persistent connections'
     assert count() == 4, 'expected four unique items'
     assert (home / '.local/share/keyrings/login.keyring').is_file()
     assert b'fixture-' not in (home / '.local/share/keyrings/login.keyring').read_bytes()
@@ -66,7 +66,7 @@ def exercise(dialog, menu):
     screen = dialog([str(menu), 'providers'], 'Run omb to connect', '')
     after = status()
     assert screen.count('Linux keyring') == 4 and after['PID'] != before['PID']
-    assert after['Available'] == [True] * 5
+    assert after['Available'] == [True] * 5 + [False] * 13
     settings = home / '.local/share/openmodelbridge-claude/settings.json'
     def picker():
         return {row['model'].split('/')[1] for row in json.loads(settings.read_text())['modelPicker']['options']}
@@ -74,7 +74,7 @@ def exercise(dialog, menu):
     print('PASS four provider keys and Claude picker survived a gateway restart')
     collection = bus('ReadAlias', 's', 'default')[0]
     bus('Lock', 'ao', '1', collection)
-    assert status()['Available'] == [True] + [False] * 4
+    assert status()['Available'] == [True] + [False] * 17
     screen = dialog([str(menu)], 'Provider number or name', 'ci')
     assert 'Unlock the default Linux keyring' in screen and 'API key (hidden)' not in screen
     screen = dialog([str(menu), 'providers', 'disconnect', 'ci'], 'yes/no', 'yes')
@@ -85,7 +85,7 @@ def exercise(dialog, menu):
     time.sleep(.5)
     login()
     assert daemon_pid() != daemon and count() == 4
-    assert status()['Available'] == [True] * 5
+    assert status()['Available'] == [True] * 5 + [False] * 13
     print('PASS locked keyring blocked credentials and recovered after a new keyring login')
     for op in ('disable', 'enable', 'disconnect'):
         screen = dialog([str(menu), 'providers', op, 'fw'],
@@ -95,3 +95,37 @@ def exercise(dialog, menu):
         assert ('fw' in picker()) == (op == 'enable')
         assert count() == (3 if op == 'disconnect' else 4)
     print('PASS disable retained the shared key and disconnect removed it')
+
+    # Separate custom routes can carry independent credentials for the same ID.
+    from codex_mock import wait_for
+    import terminal
+    import termios
+    for port in (19121, 19122):
+        pid, fd = terminal.start(str(menu))
+        try:
+            for prompt, answer in [('Providernumberorname', 'custom'), ('Providername', 'Local'),
+                                   ('BaseURL', f'http://127.0.0.1:{port}/v1'), ('discovermodels', 'm'),
+                                   ('withoutanAPIkey', 'n'), ('APIkey(hidden)', 'fixture-' + str(port)),
+                                   ('ModelIDs', 'shared')]:
+                wait_for(fd, prompt)
+                if prompt == 'APIkey(hidden)':
+                    assert not termios.tcgetattr(fd)[3] & termios.ECHO
+                os.write(fd, answer.encode() + b'\r')
+            wait_for(fd, '1modelsin/model')
+            assert os.waitpid(pid, 0)[1] == 0
+            pid = None
+        finally:
+            if pid:
+                terminal.stop(pid, fd)
+            else:
+                os.close(fd)
+    assert count() == 5
+    os.kill(status()['PID'], signal.SIGTERM)
+    time.sleep(.25)
+    dialog([str(menu), 'providers'], 'Run omb to connect', '')
+    assert status()['Available'][18:] == [True, True]
+    assert {'custom1', 'custom2'} <= picker()
+    for code, remaining in [('custom1', 4), ('custom2', 3)]:
+        dialog([str(menu), 'providers', 'disconnect', code], 'yes/no', 'yes')
+        assert count() == remaining and code not in picker()
+    print('PASS custom keyring isolation, restart and individual removal')
