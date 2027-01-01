@@ -8,6 +8,30 @@ import (
 	"strings"
 )
 
+type responseCall struct {
+	Type, ID, Name, Arguments, Status, Namespace string
+	Call                                         string `json:"call_id"`
+}
+
+// Only the final ordered list of completed calls may reach the Chat adapter.
+// Text and private reasoning items do not participate in tool delivery.
+func completedCalls(calls, output []responseCall) bool {
+	i := 0
+	for _, item := range output {
+		switch item.Type {
+		case "message", "reasoning":
+		case "function_call":
+			if i >= len(calls) || item.Status != "completed" || item != calls[i] {
+				return false
+			}
+			i++
+		default:
+			return false
+		}
+	}
+	return i == len(calls)
+}
+
 // Responses-only routes feed the same text and validated tool group as Chat
 // Completions. Ignore private reasoning items and never forward raw events.
 func responseReader(src io.Reader) io.ReadCloser {
@@ -16,10 +40,10 @@ func responseReader(src io.Reader) io.ReadCloser {
 		defer writer.Close()
 		scan := bufio.NewScanner(src)
 		scan.Buffer(nil, 1<<20)
-		var calls []string
+		var calls []responseCall
 		ids := map[string]int{}
-		arguments := map[string]string{}
-		identities := map[string][2]string{}
+		argumentsDone := map[string]bool{}
+		var argumentBytes int
 		emit := func(delta obj, stop string, usage obj) bool {
 			b, err := json.Marshal(obj{"choices": []obj{{"index": 0, "delta": delta, "finish_reason": stop}}, "usage": usage})
 			if err != nil {
@@ -44,16 +68,13 @@ func responseReader(src io.Reader) io.ReadCloser {
 			var event struct {
 				Type, Delta, Arguments string
 				ID                     string `json:"item_id"`
-				Item                   struct {
-					Type, ID, Name, Arguments string
-					Call                      string `json:"call_id"`
-				}
-				Response struct {
+				Item                   responseCall
+				Response               struct {
 					Status            string
 					IncompleteDetails struct {
 						Reason string
 					} `json:"incomplete_details"`
-					Output []struct{ Type string }
+					Output []responseCall
 					Usage  struct {
 						Input   int `json:"input_tokens"`
 						Output  int `json:"output_tokens"`
@@ -78,44 +99,53 @@ func responseReader(src io.Reader) io.ReadCloser {
 				if item.Type == "message" || item.Type == "reasoning" {
 					continue
 				}
-				if item.Type != "function_call" || item.ID == "" || len(calls) >= 128 {
+				if item.Type != "function_call" || !validID.MatchString(item.ID) || item.Namespace != "" ||
+					item.Status != "" && item.Status != "in_progress" || len(calls) >= 128 {
 					return
 				}
 				if _, ok := ids[item.ID]; ok {
 					return
 				}
+				argumentBytes += len(item.Arguments)
+				if argumentBytes > 4<<20 {
+					return
+				}
 				ids[item.ID] = len(calls)
-				calls = append(calls, item.ID)
-				arguments[item.ID] = item.Arguments
-				identities[item.ID] = [2]string{item.Call, item.Name}
-				if !emit(obj{"tool_calls": []obj{{"index": ids[item.ID], "type": "function", "id": item.Call, "function": obj{"name": item.Name, "arguments": item.Arguments}}}}, "", nil) {
-					return
-				}
-			case "response.function_call_arguments.delta":
+				calls = append(calls, item)
+			case "response.function_call_arguments.delta", "response.function_call_arguments.done":
 				i, ok := ids[event.ID]
-				if !ok || len(arguments[event.ID])+len(event.Delta) > 4<<20 {
+				if !ok || calls[i].Status == "completed" || argumentsDone[event.ID] {
 					return
 				}
-				arguments[event.ID] += event.Delta
-				if !emit(obj{"tool_calls": []obj{{"index": i, "function": obj{"arguments": event.Delta}}}}, "", nil) {
-					return
-				}
-			case "response.function_call_arguments.done":
-				if _, ok := ids[event.ID]; !ok || arguments[event.ID] != event.Arguments {
-					return
-				}
-			case "response.output_item.done":
-				if event.Item.Type == "function_call" {
-					if _, ok := ids[event.Item.ID]; !ok || event.Item.Arguments != arguments[event.Item.ID] || identities[event.Item.ID] != [2]string{event.Item.Call, event.Item.Name} {
+				if event.Type == "response.function_call_arguments.done" {
+					if calls[i].Arguments != event.Arguments {
 						return
 					}
-					delete(ids, event.Item.ID)
-				} else if event.Item.Type != "message" && event.Item.Type != "reasoning" {
+					argumentsDone[event.ID] = true
+				} else {
+					argumentBytes += len(event.Delta)
+					if argumentBytes > 4<<20 {
+						return
+					}
+					calls[i].Arguments += event.Delta
+				}
+			case "response.output_item.done":
+				item := event.Item
+				if item.Type == "function_call" {
+					i, ok := ids[item.ID]
+					if !ok || calls[i].Status == "completed" {
+						return
+					}
+					calls[i].Status = "completed"
+					if item != calls[i] {
+						return
+					}
+				} else if item.Type != "message" && item.Type != "reasoning" {
 					return
 				}
 			case "response.completed", "response.incomplete":
 				resp := event.Response
-				if len(ids) != 0 {
+				if !completedCalls(calls, resp.Output) {
 					return
 				}
 				stop := "stop"
@@ -124,15 +154,20 @@ func responseReader(src io.Reader) io.ReadCloser {
 					if resp.Status != "incomplete" || resp.IncompleteDetails.Reason != "max_output_tokens" || len(calls) != 0 {
 						return
 					}
-					for _, item := range resp.Output {
-						if item.Type != "message" && item.Type != "reasoning" {
-							return
-						}
-					}
 					stop = "length"
 				} else if resp.Status != "completed" || resp.IncompleteDetails.Reason != "" {
 					return
 				} else if len(calls) > 0 {
+					// The shared Chat validator checks the complete group against
+					// the allowed tool names, call IDs and JSON argument objects.
+					group := make([]obj, len(calls))
+					for i, call := range calls {
+						group[i] = obj{"index": i, "type": "function", "id": call.Call,
+							"function": obj{"name": call.Name, "arguments": call.Arguments}}
+					}
+					if !emit(obj{"tool_calls": group}, "", nil) {
+						return
+					}
 					stop = "tool_calls"
 				}
 				u := resp.Usage

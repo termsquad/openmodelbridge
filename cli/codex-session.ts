@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { CodexCheckpoint } from './codex-resume.js'
 import { fitsTurn, injectTurns, itemBytes, localToolDefinitions, maxHistory, maxItems, toolItem } from './codex-history.js'
-import { confirmation, destination, nativeModels, sameExternalProvider } from './codex-picker.js'
+import { confirmation, destination, nativeModels, sameExternalProvider, transferLabels } from './codex-picker.js'
 import type { Settings } from './config.js'
 
 type Side = 'native' | 'external'
@@ -219,10 +219,8 @@ export class PairedSession {
 
   private async confirm(p: Pending) {
     if (!p.effective || !p.ack || p.form) return
-    const label = (id: string) => this.extra.find(x => x.model === id)?.displayName ?? destination(id, this.native)
-    const from = label(this.current)
-    const to = label(p.model)
     if (!this.crossesProvider(p.side, p.model)) return this.commit(p)
+    const [from, to] = await transferLabels(this.control, this.native, this.current, p.model)
     p.form = 'omb-transfer-' + randomUUID()
     this.send('client', confirmation(p.form, this.ids.native, from, to, false))
   }

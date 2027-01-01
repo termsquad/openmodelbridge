@@ -7,7 +7,7 @@ import { checkLauncher, checkPairShell, dir, guard, lockFile, node } from './pla
 import { integrationMode } from './launcher.js'
 import { resumeRecord } from './codex-resume.js'
 import { destination } from './codex-picker.js'
-import { json } from './runtime.js'
+import { control, json } from './runtime.js'
 import { removing } from './preferences.js'
 import { checkCodex, nativeCommand, protectedCodexDirectory, workspace } from './codex-linux.js'
 
@@ -62,7 +62,8 @@ async function run() {
         const { external } = resumeRecord(id)
         if (external) {
           const { ask } = await import('./install.js')
-          const from = destination(external.model, new Set())
+          const state = await control('status').catch(() => undefined)
+          const from = destination(external.model, new Set(), state)
           if (await ask(`Resume in ChatGPT and share the remaining messages and tool results from ${from}? [yes/no] `) !== 'yes')
             return 0
         }

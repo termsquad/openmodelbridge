@@ -94,9 +94,9 @@ func TestResponsesToolIdentity(t *testing.T) {
 
 data: {"type":"response.function_call_arguments.delta","item_id":"i","delta":"{}"}
 
-data: {"type":"response.output_item.done","item":{"type":"function_call","id":"i","call_id":"c","name":"read","arguments":"{}"}}
+data: {"type":"response.output_item.done","item":{"type":"function_call","id":"i","call_id":"c","name":"read","arguments":"{}","status":"completed"}}
 
-data: {"type":"response.completed","response":{"status":"completed"}}
+data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","id":"i","call_id":"c","name":"read","arguments":"{}","status":"completed"}]}}
 
 `
 	for _, name := range []string{"read", "write"} {
@@ -201,6 +201,82 @@ func TestStepFunReasoning(t *testing.T) {
 			out := codexRequest(g, id, prompt+`,"tools":[{"type":"function","name":"read","parameters":{"type":"object"}}]`).Body.String()
 			if !strings.Contains(out, "response.completed") || !strings.Contains(out, "response.function_call_arguments.delta") || strings.Contains(out, "think") {
 				t.Fatal("Codex tool or private reasoning", out)
+			}
+		})
+	}
+}
+
+func TestResponsesToolGroup(t *testing.T) {
+	const first = `{"type":"function_call","id":"i1","call_id":"c1","name":"read","arguments":"{\"p\":1}","status":"completed"}`
+	const second = `{"type":"function_call","id":"i2","call_id":"c2","name":"read","arguments":"{}","status":"completed"}`
+	event := func(kind, fields string) string {
+		return `data: {"type":"response.` + kind + `",` + fields + " }\n\n"
+	}
+	add := func(item string) string {
+		return event("output_item.added", `"item":`+strings.Replace(item, "completed", "in_progress", 1))
+	}
+	done := func(item string) string { return event("output_item.done", `"item":`+item) }
+	end := func(items string) string {
+		return event("completed", `"response":{"status":"completed","output":[`+items+`]}`)
+	}
+	delta := event("function_call_arguments.delta", `"item_id":"i1","delta":"1}"`)
+	argsDone := event("function_call_arguments.done", `"item_id":"i1","arguments":"{\"p\":1}"`)
+	start := add(strings.Replace(first, `1}"`, `"`, 1)) + delta
+	one := start + argsDone + done(first)
+	two := one + add(second) + done(second)
+	output := first + "," + second
+	for _, slot := range []int{zai, kimi} {
+		t.Run(codes[slot], func(t *testing.T) {
+			g, _ := sessionFixture(t)
+			id := "omb/" + codes[slot] + "/shared"
+			if !g.codexStart("s", id) {
+				t.Fatal("start")
+			}
+			for _, tc := range []struct {
+				name, stream string
+				want         int
+			}{
+				{"single", one + end(first), 1},
+				{"parallel", two + end(`{"type":"reasoning"},`+output), 2},
+				{"incomplete-item", one + add(second) + done(strings.Replace(second, "completed", "incomplete", 1)) + end(output), 0},
+				{"missing-item-status", one + add(second) + done(strings.Replace(second, `,"status":"completed"`, "", 1)) + end(output), 0},
+				{"incomplete-output", two + end(strings.Replace(output, "completed", "incomplete", 1)), 0},
+				{"unclosed-item", one + add(second) + end(output), 0},
+				{"missing-final-status", two + end(strings.Replace(output, `,"status":"completed"`, "", 1)), 0},
+				{"missing-output", one + event("completed", `"response":{"status":"completed"}`), 0},
+				{"missing-call", two + end(first), 0},
+				{"extra-call", one + end(output), 0},
+				{"duplicate-output", two + end(first+","+first), 0},
+				{"reordered", two + end(second+","+first), 0},
+				{"different-arguments", two + end(strings.Replace(output, "1}", "2}", 1)), 0},
+				{"different-name", two + end(strings.Replace(output, "read", "write", 1)), 0},
+				{"different-call-id", two + end(strings.Replace(output, "c1", "c3", 1)), 0},
+				{"different-item-id", two + end(strings.Replace(output, "i1", "i3", 1)), 0},
+				{"duplicate-id-after-close", one + add(first) + done(first) + end(first+","+first), 0},
+				{"duplicate-call-id", strings.ReplaceAll(two+end(output), "c2", "c1"), 0},
+				{"duplicate-done", one + done(first) + end(first), 0},
+				{"duplicate-arguments-done", start + argsDone + argsDone + done(first) + end(first), 0},
+				{"delta-after-arguments-done", start + argsDone + delta + done(first) + end(first), 0},
+				{"invalid-arguments", strings.ReplaceAll(two+end(output), `"{}"`, `"[]"`), 0},
+				{"unknown-tool", strings.ReplaceAll(two+end(output), "read", "write"), 0},
+				{"cut-short", two, 0},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					g.client.Transport = captureTransport(func(*http.Request) (*http.Response, error) {
+						return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(tc.stream))}, nil
+					})
+					req := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{"model":"`+id+`",`+prompt+`,"tools":[{"type":"function","name":"read","parameters":{"type":"object"}}]}`))
+					req.Header.Set("Thread-Id", "s")
+					req.Header.Set("User-Agent", "fixture-client")
+					w := httptest.NewRecorder()
+					g.responses(w, req)
+					out := w.Body.String()
+					if w.Code != 200 || strings.Count(out, "event: response.function_call_arguments.delta") != tc.want ||
+						(tc.want == 0 && (!strings.Contains(out, "response.failed") || strings.Contains(out, "function_call") || strings.Contains(out, "response.completed"))) ||
+						(tc.want > 0 && (!strings.Contains(out, "response.completed") || strings.Contains(out, "response.failed"))) {
+						t.Fatal("unsafe or missing tool delivery", out)
+					}
+				})
 			}
 		})
 	}

@@ -24,7 +24,7 @@ import { stdin, stdout } from 'node:process'
 import { createHash } from 'node:crypto'
 import { line, syncPicker, removing, statusCommand } from './preferences.js'
 import {
-  names, codes, providerEntries,
+  names, codes, providerEntries, regions,
   providerSlot,
   providerStatus,
   externalSlots,
@@ -415,13 +415,6 @@ export async function providerMenu(state: Snapshot) {
     )
     return
   }
-}
-
-const international = { '': 'International', china: 'China' }
-const regions: Record<string, Record<string, string>> = {
-  zai: international, kimi: international, mm: international, ali: international,
-  mimo: { singapore: 'Singapore', china: 'China', europe: 'Europe' },
-  step: { '': 'International Step Plan', api: 'International API', china: 'China Step Plan', 'china-api': 'China API' },
 }
 
 async function chooseModels(data: Snapshot, Slot: number) {

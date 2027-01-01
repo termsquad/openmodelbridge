@@ -24,6 +24,13 @@ export const names = ['Anthropic', 'CheaperInference', 'Command Code', 'RouterPl
 export const codes = ['native', 'ci', 'cc', 'rp', 'fw', 'od', 'oc', 'omp', 'zai', 'kimi', 'mm', 'mimo', 'ali', 'step', 'or', 'ds', 'hyper', 'wafer']
 export const externalSlots = codes.map((_, i) => i).slice(1)
 
+const international = { '': 'International', china: 'China' }
+export const regions: Record<string, Record<string, string>> = {
+  zai: international, kimi: international, mm: international, ali: international,
+  mimo: { singapore: 'Singapore', china: 'China', europe: 'Europe' },
+  step: { '': 'International Step Plan', api: 'International API', china: 'China Step Plan', 'china-api': 'China API' },
+}
+
 export function providerEntries(data: Snapshot, slots = externalSlots) {
   return data.Providers.flatMap((p, slot) => {
     if (!slots.includes(slot) && !(slot >= codes.length && slots.includes(5) && p.Code)) return []
