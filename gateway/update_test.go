@@ -41,7 +41,10 @@ func TestLatestCache(t *testing.T) {
 	if count.Load() != 2 {
 		t.Fatal("expiry")
 	}
-	for _, pair := range [][2]string{{"0.9.9", "0.10.0"}, {"1.0.0-rc.11", "1.0.0"}} {
+	for _, pair := range [][2]string{
+		{"0.9.9", "0.10.0"}, {"1.0.0-rc.11", "1.0.0"},
+		{"0.1.0-experimental.9", "0.2.0"}, {"0.1.0-experimental.10", "0.2.0"}, {"0.2.0-beta.1", "0.2.0"},
+	} {
 		if !newer(pair[0], pair[1]) || newer(pair[1], pair[0]) {
 			t.Fatal(pair)
 		}

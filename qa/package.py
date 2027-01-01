@@ -59,8 +59,10 @@ assert all(line in help_text.splitlines() for line in [
     'OpenModelBridge', '  npx openmodelbridge setup', '  npx openmodelbridge setup claude',
     '  npx openmodelbridge setup codex', '  omb', '  omb update',
     '  omb claude off', '  omb claude on',
-    '  npx openmodelbridge@latest update', '  npx openmodelbridge uninstall',
+    '  npx openmodelbridge uninstall',
 ])
+assert 'openmodelbridge@latest update' not in help_text
+assert run('npx','openmodelbridge','update').returncode != 0
 assert run('npx','openmodelbridge','setup').returncode != 0
 assert not app.exists() and not profile.exists()
 # A previous preview must never be treated as the original Claude launcher.
@@ -99,9 +101,10 @@ installed_manifest = app/'package.json'
 current = installed_manifest.read_bytes()
 installed_manifest.write_text('{"type":"module","protocol":"unsupported"}')
 try:
-    for op in ('uninstall','setup','update'):
+    for op in ('uninstall','setup'):
         assert 'Existing installation' in dialog(['npx','openmodelbridge',op], 'Existing installation', '')
         assert settings.read_bytes()==snapshot and (app/'dist/gateway').exists()
+    assert 'Update blocked' in dialog(['omb','update'], 'Update blocked', '')
     installed_manifest.write_text(json.dumps({**json.loads(current), 'version':'0.0.0'}))
     assert 'Existing installation differs' in dialog(['npx','openmodelbridge','setup'],'Existing installation differs','')
 finally:

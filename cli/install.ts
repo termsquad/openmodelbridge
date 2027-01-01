@@ -185,7 +185,7 @@ async function configure(request?: Client) {
   const firstInstall = !existsSync(meta)
   const version = json(root + 'package.json').version
   if (!firstInstall && installation().version !== version)
-    throw Error('Existing installation differs. Use omb update for stable releases. For another preview, uninstall with the installed version first.')
+    throw Error('Existing installation differs. Run omb update to upgrade the installed version.')
   let recovered: Client | undefined
   if (!firstInstall && existsSync(adding)) {
     const release = lockFile('sessions')

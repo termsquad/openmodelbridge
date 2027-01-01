@@ -20,8 +20,6 @@ jobs:
     needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    outputs:
-      channel: ${{ steps.version.outputs.channel }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,17 +31,16 @@ jobs:
         with:
           go-version: stable
           cache: false
-      - name: Validate release tag and channel
-        id: version
+      - name: Validate stable release tag
         env:
           TAG: ${{ github.event.release.tag_name }}
           PRERELEASE: ${{ github.event.release.prerelease }}
         run: |
-          node --input-type=module >> "$GITHUB_OUTPUT" <<'JS'
-          import { channel } from './scripts/channel.mjs'
+          node --input-type=module <<'JS'
+          import { validateRelease } from './scripts/release.mjs'
           import { readFileSync } from 'node:fs'
           const { version } = JSON.parse(readFileSync('package.json'))
-          console.log('channel=' + channel(version, process.env.TAG, JSON.parse(process.env.PRERELEASE)))
+          validateRelease(version, process.env.TAG, JSON.parse(process.env.PRERELEASE))
           JS
       - name: Build and verify Linux x64 package
         run: |
@@ -74,7 +71,7 @@ jobs:
   publish:
     needs: package
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 12
     environment: npm
     permissions:
       contents: read
@@ -88,9 +85,40 @@ jobs:
         with:
           name: verified-package
       - name: Publish verified artifact using npm trusted publishing
-        env:
-          CHANNEL: ${{ needs.package.outputs.channel }}
         run: |
           sha256sum -c SHA256SUMS
           test "$(printf '%s\n' 11.5.1 "$(npm --version)" | sort -V | head -1)" = 11.5.1
-          npm publish ./openmodelbridge-*.tgz --ignore-scripts --access public --provenance --tag "$CHANNEL" --registry=https://registry.npmjs.org
+          npm publish ./openmodelbridge-*.tgz --ignore-scripts --access public --provenance --tag latest --registry=https://registry.npmjs.org
+
+      - name: Verify the public artifact before removing obsolete dist-tags
+        run: |
+          registry=https://registry.npmjs.org
+          version="${GITHUB_REF_NAME#v}"
+          archive="openmodelbridge-$version.tgz"
+          mkdir public
+          for attempt in {1..30}; do
+            if test "$(npm view openmodelbridge@latest version --prefer-online --registry="$registry")" = "$version" &&
+              curl -fsS "$registry/openmodelbridge/-/$archive" -o "public/$archive"; then
+              break
+            fi
+            sleep 15
+          done
+          test "$(npm view openmodelbridge@latest version --prefer-online --registry="$registry")" = "$version"
+          cmp "$archive" "public/$archive"
+          npm view openmodelbridge dist-tags --json --prefer-online --registry="$registry" > tags.json
+          node --input-type=module <<'JS' > obsolete-tags
+          import { readFileSync } from 'node:fs'
+          const { latest, ...obsolete } = JSON.parse(readFileSync('tags.json'))
+          if ('v' + latest !== process.env.GITHUB_REF_NAME) throw Error('Unexpected latest version')
+          for (const tag of Object.keys(obsolete)) {
+            if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(tag)) throw Error('Unexpected dist-tag')
+            console.log(tag)
+          }
+          JS
+          if test -s obsolete-tags; then
+            # npm CLI 11.21+ supports separately authorized OIDC dist-tag operations.
+            npm install --global npm@11.21.3 --ignore-scripts --no-audit --no-fund --registry="$registry"
+            while read -r tag; do
+              npm dist-tag rm openmodelbridge "$tag" --registry="$registry"
+            done < obsolete-tags
+          fi

@@ -3,7 +3,11 @@
 set -euo pipefail
 lab=$1
 [[ ! -e .git && "$lab" =~ ^/tmp/omb\.[a-zA-Z0-9]+$ && -x "$lab/claude" ]] || exit 2
-npm run pack:linux
+if [[ ${2:-package} == migration ]]; then
+  node scripts/pack-linux.mjs --release
+else
+  npm run pack:linux
+fi
 tarball="openmodelbridge-$(node -p "require('./package.json').version").tgz"
 if [[ ${2:-package} == package ]]; then
   cp "$tarball" export/
@@ -18,12 +22,28 @@ mkdir "$lab/standalone"
 cp qa/package.py qa/update.py "$lab/"
 if [[ ${2:-package} == migration ]]; then
   mkdir "$lab/old"
-  npm pack openmodelbridge@0.1.0-experimental.9 --pack-destination "$lab/old" --registry=https://registry.npmjs.org --ignore-scripts --silent
-  previous="$lab/old/openmodelbridge-0.1.0-experimental.9.tgz"
-  echo "63821420e662c7152c924db7677ffa515b610ad3cbb078b7561d85011ce7088a  $previous" | sha256sum -c -
+  case "${3:-0.1.0-experimental.9}" in
+    0.1.0-experimental.9) integrity='nr9zeIBBEGRQHWq/93bHWu2xEfXiJD0Ns4oKFWveuMQgEdqdC5f8w8DyjgdGiIGBejSLu2PYbIvAuuF9el5gTA==' ;;
+    0.1.0-experimental.10) integrity='1CQLG3uhLVRiyyfWC3qLigBx2k55PUUqpmmK/86of0JT4ow22GvZLPAqpwXuPxDt0nfDWmdWO2AVkdV5Ok6Qvw==' ;;
+    0.2.0-beta.1) integrity='gxgLkoGR8Erkm8R5erhFm+uzIdNGhwINcZKsI968ILKYrQgiIgzYCPFHSu8yOdiZefSqgWGDKuZyjB1Oqb1SNg==' ;;
+    *) exit 2 ;;
+  esac
+  npm pack "openmodelbridge@${3:-0.1.0-experimental.9}" --pack-destination "$lab/old" --registry=https://registry.npmjs.org --ignore-scripts --silent
+  previous=$(find "$lab/old" -name 'openmodelbridge-*.tgz' -print -quit)
+  test "$(openssl dgst -sha512 -binary "$previous" | openssl base64 -A)" = "$integrity"
   npm install --prefix "$lab/old" --omit=optional --ignore-scripts --no-audit --no-fund --cache "$lab/cache" "$previous"
   npm install --prefix "$lab/codex-cli" --no-fund --no-audit --ignore-scripts --fetch-retries=1 @openai/codex@0.180.0
-  sed -i '/^setup()$/,$d' "$lab/package.py"
+  # The published gateway has a fixed HTTPS registry. Only the isolated
+  # namespace sees these loopback hosts and its disposable trust root.
+  echo '127.0.0.1 localhost registry.npmjs.org api.cheaperinference.com' > "$lab/hosts"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Registry fixture' \
+    -addext 'subjectAltName=DNS:registry.npmjs.org,DNS:api.cheaperinference.com' \
+    -keyout "$lab/registry.key" -out "$lab/registry.crt" 2>/dev/null
+  if [[ ${3:-0.1.0-experimental.9} != 0.1.0-experimental.9 ]]; then
+    bash qa/keyring-deps.sh "$lab"
+    cp qa/keyring_fixture.py "$lab/"
+  fi
+  sed -i '/^def setup()/,$d' "$lab/package.py"
   cat qa/migration.py >> "$lab/package.py"
 elif [[ ${2:-package} == package || ${2:-package} == codex-package ]]; then
   npm install --prefix "$lab/codex-cli" --no-fund --no-audit --ignore-scripts --fetch-retries=1 @openai/codex@0.180.0
@@ -47,6 +67,12 @@ chmod 755 "$lab" "$lab/claude"
 sudo -n unshare -n -m bash -eu -c '
   ip link set lo up
   cd "$1/consumer"
+  if test -f "$1/registry.crt"; then
+    # This sysctl belongs to the new, loopback-only network namespace.
+    echo 443 > /proc/sys/net/ipv4/ip_unprivileged_port_start
+    mount --bind "$1/hosts" /etc/hosts
+    mount --bind "$1/registry.crt" /etc/ssl/certs/ca-certificates.crt
+  fi
   mount -t tmpfs -o "mode=700,uid=$2,gid=$3" tmpfs "$4"
   if test -f "$1/keyring_fixture.py"; then
     install -d -o "$2" -g "$3" -m 700 "/run/user/$2"

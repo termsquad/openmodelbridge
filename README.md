@@ -1,12 +1,12 @@
 # ![OpenModelBridge by TermSquad — Your open models, in Claude Code and Codex.](https://raw.githubusercontent.com/termsquad/openmodelbridge/05c6cf087b82b2379e89b4eaf4e2e796138d9497/docs/bridge.svg)
 
-[**Experimental**](https://www.npmjs.com/package/openmodelbridge) · Linux x64 · Claude Code · Codex CLI
+[**OpenModelBridge on npm**](https://www.npmjs.com/package/openmodelbridge) · Linux x64 · Claude Code · Codex CLI
 
 Connect a provider once. Pick its models with **`/model`** in Claude Code or Codex. Both assistants share a local gateway and keep their own sign-ins and conversations.
 
-## Install the preview
+## Install OpenModelBridge
 
-Use a dedicated Linux account with Node.js 22.15+ (22.x) or 24+ and at least one [compatible CLI](https://github.com/termsquad/openmodelbridge/blob/main/docs/guide.md#requirements). Already on experimental.9? [Follow the migration steps first](https://github.com/termsquad/openmodelbridge/blob/main/docs/updates.md#moving-from-experimental9-to-experimental10).
+Use a dedicated Linux account with Node.js 22.15+ (22.x) or 24+ and at least one [compatible CLI](https://github.com/termsquad/openmodelbridge/blob/main/docs/guide.md#requirements). For an existing installation, [update in place](https://github.com/termsquad/openmodelbridge/blob/main/docs/updates.md#updating-an-existing-installation) with `omb update`.
 
 ```sh
 npx openmodelbridge setup
@@ -29,7 +29,7 @@ Run `codex login` to sign in with ChatGPT, then run `codex` in a trusted project
 
 ## Providers
 
-The source tree supports [17 external providers](docs/guide.md#connecting-providers) and multiple [OpenAI-compatible endpoints](docs/guide.md#custom-providers). Use `omb` to connect them once for both assistants. Each compatible model appears under its provider’s name. Fireworks Nexus also offers `auto` to choose a model each turn.
+OpenModelBridge supports [17 external providers](docs/guide.md#connecting-providers) and multiple [OpenAI-compatible endpoints](docs/guide.md#custom-providers). Use `omb` to connect them once for both assistants. Each compatible model appears under its provider’s name. Fireworks Nexus also offers `auto` to choose a model each turn.
 
 The [compatibility matrix](docs/validation/providers.md) identifies which routes have mock coverage and which have been tested with live accounts.
 
@@ -49,7 +49,7 @@ The [compatibility matrix](docs/validation/providers.md) identifies which routes
 | `omb` | Connect a provider, edit a custom endpoint, select plan models or replace a key. |
 | `omb claude off` · `omb codex off` | Use that assistant’s original profile on the next launch. |
 | `omb claude on` · `omb codex on` | Return to its OpenModelBridge profile. |
-| `omb update` | Check for a stable update and confirm before installing. |
+| `omb update` | Check npm `latest` and confirm the update. |
 
 ## Uninstall
 
