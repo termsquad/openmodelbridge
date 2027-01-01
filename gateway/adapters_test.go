@@ -225,6 +225,9 @@ func TestResponsesToolGroup(t *testing.T) {
 	one := start + argsDone + done(first)
 	two := one + add(second) + done(second)
 	output := first + "," + second
+	indexed := strings.ReplaceAll(one, `"type":"response.`, `"output_index":1,"type":"response.`)
+	indexed = strings.ReplaceAll(indexed, `"item_id":"i1"`, `"item_id":"i1","name":"read","call_id":"c1"`)
+	limit := event("incomplete", `"response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}`)
 	for _, slot := range []int{zai, kimi} {
 		t.Run(codes[slot], func(t *testing.T) {
 			g, _ := sessionFixture(t)
@@ -237,6 +240,15 @@ func TestResponsesToolGroup(t *testing.T) {
 				want         int
 			}{
 				{"single", one + end(first), 1},
+				{"indexed-after-reasoning", indexed + end(`{"type":"reasoning"},`+first), 1},
+				{"wrong-argument-name", start + strings.Replace(argsDone, `"item_id":`, `"name":"write","item_id":`, 1) + done(first) + end(first), 0},
+				{"wrong-argument-call", strings.Replace(one, `"item_id":`, `"call_id":"c2","item_id":`, 1) + end(first), 0},
+				{"wrong-added-index", strings.Replace(one, `"item":`, `"output_index":1,"item":`, 1) + end(first), 0},
+				{"wrong-delta-index", strings.Replace(one, `"delta":`, `"output_index":1,"delta":`, 1) + end(first), 0},
+				{"wrong-done-index", strings.Replace(one, `"type":"response.output_item.done"`, `"output_index":1,"type":"response.output_item.done"`, 1) + end(first), 0},
+				{"conflicting-index", strings.Replace(indexed, `"output_index":1`, `"output_index":0`, 1) + end(`{"type":"reasoning"},`+first), 0},
+				{"wrong-final-index", indexed + end(first), 0},
+				{"closed-before-limit", one + limit, 0},
 				{"parallel", two + end(`{"type":"reasoning"},`+output), 2},
 				{"incomplete-item", one + add(second) + done(strings.Replace(second, "completed", "incomplete", 1)) + end(output), 0},
 				{"missing-item-status", one + add(second) + done(strings.Replace(second, `,"status":"completed"`, "", 1)) + end(output), 0},

@@ -13,15 +13,22 @@ type responseCall struct {
 	Call                                         string `json:"call_id"`
 }
 
+type streamedCall struct {
+	responseCall
+	outputIndex   *int
+	argumentsDone bool
+}
+
 // Only the final ordered list of completed calls may reach the Chat adapter.
 // Text and private reasoning items do not participate in tool delivery.
-func completedCalls(calls, output []responseCall) bool {
+func completedCalls(calls []streamedCall, output []responseCall) bool {
 	i := 0
-	for _, item := range output {
+	for index, item := range output {
 		switch item.Type {
 		case "message", "reasoning":
 		case "function_call":
-			if i >= len(calls) || item.Status != "completed" || item != calls[i] {
+			if i >= len(calls) || item.Status != "completed" || item != calls[i].responseCall ||
+				calls[i].outputIndex != nil && *calls[i].outputIndex != index {
 				return false
 			}
 			i++
@@ -40,9 +47,8 @@ func responseReader(src io.Reader) io.ReadCloser {
 		defer writer.Close()
 		scan := bufio.NewScanner(src)
 		scan.Buffer(nil, 1<<20)
-		var calls []responseCall
+		var calls []streamedCall
 		ids := map[string]int{}
-		argumentsDone := map[string]bool{}
 		var argumentBytes int
 		emit := func(delta obj, stop string, usage obj) bool {
 			b, err := json.Marshal(obj{"choices": []obj{{"index": 0, "delta": delta, "finish_reason": stop}}, "usage": usage})
@@ -68,6 +74,9 @@ func responseReader(src io.Reader) io.ReadCloser {
 			var event struct {
 				Type, Delta, Arguments string
 				ID                     string `json:"item_id"`
+				Name                   *string
+				Call                   *string `json:"call_id"`
+				OutputIndex            *int    `json:"output_index"`
 				Item                   responseCall
 				Response               struct {
 					Status            string
@@ -88,6 +97,7 @@ func responseReader(src io.Reader) io.ReadCloser {
 				return
 			}
 			eventName = ""
+			var call *streamedCall
 			switch event.Type {
 			case "response.created", "response.in_progress", "response.content_part.added", "response.content_part.done", "response.output_text.done", "response.reasoning_summary_text.delta", "response.reasoning_summary_text.done", "response.reasoning_summary_part.added", "response.reasoning_summary_part.done", "response.reasoning_text.delta", "response.reasoning_text.done":
 			case "response.output_text.delta":
@@ -111,23 +121,25 @@ func responseReader(src io.Reader) io.ReadCloser {
 					return
 				}
 				ids[item.ID] = len(calls)
-				calls = append(calls, item)
+				calls = append(calls, streamedCall{responseCall: item})
+				call = &calls[len(calls)-1]
 			case "response.function_call_arguments.delta", "response.function_call_arguments.done":
 				i, ok := ids[event.ID]
-				if !ok || calls[i].Status == "completed" || argumentsDone[event.ID] {
+				if !ok || calls[i].Status == "completed" || calls[i].argumentsDone {
 					return
 				}
+				call = &calls[i]
 				if event.Type == "response.function_call_arguments.done" {
-					if calls[i].Arguments != event.Arguments {
+					if call.Arguments != event.Arguments {
 						return
 					}
-					argumentsDone[event.ID] = true
+					call.argumentsDone = true
 				} else {
 					argumentBytes += len(event.Delta)
 					if argumentBytes > 4<<20 {
 						return
 					}
-					calls[i].Arguments += event.Delta
+					call.Arguments += event.Delta
 				}
 			case "response.output_item.done":
 				item := event.Item
@@ -136,8 +148,9 @@ func responseReader(src io.Reader) io.ReadCloser {
 					if !ok || calls[i].Status == "completed" {
 						return
 					}
-					calls[i].Status = "completed"
-					if item != calls[i] {
+					call = &calls[i]
+					call.Status = "completed"
+					if item != call.responseCall {
 						return
 					}
 				} else if item.Type != "message" && item.Type != "reasoning" {
@@ -177,6 +190,20 @@ func responseReader(src io.Reader) io.ReadCloser {
 				return
 			default:
 				return
+			}
+			if call != nil {
+				// Optional metadata must agree across the stream and with the
+				// final output position, including preceding reasoning items.
+				if event.ID != "" && event.ID != call.ID || event.Name != nil && *event.Name != call.Name ||
+					event.Call != nil && *event.Call != call.Call {
+					return
+				}
+				if event.OutputIndex != nil {
+					if call.outputIndex != nil && *call.outputIndex != *event.OutputIndex {
+						return
+					}
+					call.outputIndex = event.OutputIndex
+				}
 			}
 		}
 	}()
