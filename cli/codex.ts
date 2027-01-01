@@ -1,4 +1,4 @@
-import { rows, type Snapshot } from './config.js'
+import { rows, providerEntries, type Snapshot } from './config.js'
 
 // The picker and app-server protocol are version specific.
 export function codexVersion(banner: string) {
@@ -7,7 +7,14 @@ export function codexVersion(banner: string) {
 }
 
 export function codexModels(snapshot: Snapshot) {
-  return rows(snapshot).map(({ model, label }) => ({ model, displayName: label }))
+  const entries = new Map(providerEntries(snapshot).map(p => [p.code, p.slot]))
+  return rows(snapshot).map(({ model, label }) => {
+    const [, code, ...id] = model.split('/')
+    const slot = entries.get(code)!
+    const details = snapshot.Providers[slot].Details?.[id.join('/')]
+    return { model, displayName: label, context: details?.Context,
+      efforts: details?.Efforts, defaultEffort: details?.Default, legacy: slot < 5 }
+  })
 }
 
 // Profile for the pinned Linux CLI. Keep tools out of the parent

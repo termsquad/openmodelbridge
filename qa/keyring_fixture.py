@@ -57,7 +57,7 @@ def status():
 
 def exercise(dialog, menu):
     before = status()
-    assert all(p['Keyring'] for p in before['Providers'][1:]), 'expected persistent connections'
+    assert all(p['Keyring'] for p in before['Providers'][1:5]), 'expected persistent connections'
     assert count() == 4, 'expected four unique items'
     assert (home / '.local/share/keyrings/login.keyring').is_file()
     assert b'fixture-' not in (home / '.local/share/keyrings/login.keyring').read_bytes()
@@ -66,7 +66,7 @@ def exercise(dialog, menu):
     screen = dialog([str(menu), 'providers'], 'Run omb to connect', '')
     after = status()
     assert screen.count('Linux keyring') == 4 and after['PID'] != before['PID']
-    assert after['Available'] == [True] * 5
+    assert after['Available'] == [True] * 5 + [False] * 13
     settings = home / '.local/share/openmodelbridge-claude/settings.json'
     def picker():
         return {row['model'].split('/')[1] for row in json.loads(settings.read_text())['modelPicker']['options']}
@@ -74,7 +74,7 @@ def exercise(dialog, menu):
     print('PASS four provider keys and Claude picker survived a gateway restart')
     collection = bus('ReadAlias', 's', 'default')[0]
     bus('Lock', 'ao', '1', collection)
-    assert status()['Available'] == [True] + [False] * 4
+    assert status()['Available'] == [True] + [False] * 17
     screen = dialog([str(menu)], 'Provider number or name', 'ci')
     assert 'Unlock the default Linux keyring' in screen and 'API key (hidden)' not in screen
     screen = dialog([str(menu), 'providers', 'disconnect', 'ci'], 'yes/no', 'yes')
@@ -85,7 +85,7 @@ def exercise(dialog, menu):
     time.sleep(.5)
     login()
     assert daemon_pid() != daemon and count() == 4
-    assert status()['Available'] == [True] * 5
+    assert status()['Available'] == [True] * 5 + [False] * 13
     print('PASS locked keyring blocked credentials and recovered after a new keyring login')
     for op in ('disable', 'enable', 'disconnect'):
         screen = dialog([str(menu), 'providers', op, 'fw'],

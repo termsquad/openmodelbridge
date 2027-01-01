@@ -226,7 +226,7 @@ assert 'statusLine' not in json.loads(settings.read_text())
 initial = control('connect',Slot=1,Key='synthetic-only')
 for slot, code in enumerate(['cc','rp','fw'], 2):
     initial=control('connect',Slot=slot,Key='synthetic-'+code)
-assert initial['Available']==[True]*5
+assert initial['Available']==[True]*5+[False]*13
 with ThreadPoolExecutor(4) as pool:
     ops=[('providers',''),('status-line','on'),('providers',''),('status-line','on')]
     assert all(pool.map(lambda args: run('node',cli,*args).returncode==0, ops))
@@ -250,7 +250,7 @@ def intact():
     assert preserved==[p.read_bytes() for p in tracked]
     assert launcher.is_symlink() and (home/'.local/bin/omb').is_symlink()
     assert 'synthetic-' not in (app/'state.json').read_text()
-    assert control('status')['Available']==[True]*5
+    assert control('status')['Available']==[True]*5+[False]*13
     assert run('claude','--version').returncode==0
 
 for failure,reason in [('download','Download failed'),('corrupt','integrity'),('incompatible','compatibility'),

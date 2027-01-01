@@ -16,16 +16,24 @@ function actions(p) {
 }
 
 async function manage($, providers, run) {
-  const native = 'Anthropic · Native subscription (simulated)'
+  const native = 'Anthropic · Native subscription'
   const hint = 'Use /model to switch models. Switching providers may share previous context.'
   const labels = providers.map(providerLabel)
   let selected, action
   try {
-    const choice = await $.ui.ask(native + '\nManage a provider. Never enter keys here.', [
-      ...labels,
-      ...(labels.length < 4 ? ['Close'] : []),
-    ])
-    selected = providers[labels.indexOf(choice)]
+    let offset = 0
+    for (;;) {
+      const page = labels.slice(offset, offset + 3)
+      if (offset + 3 < labels.length) page.push('More providers')
+      else page.push('Close')
+      const choice = await $.ui.ask(native + '\nManage a provider. Never enter keys here.', page)
+      if (choice === 'More providers' && offset + 3 < labels.length) {
+        offset += 3
+        continue
+      }
+      if (page.includes(choice)) selected = providers[labels.indexOf(choice)]
+      break
+    }
     if (selected) {
       const options = actions(selected)
       // Claude Code accepts four choices. Escape cancels the prompt.
@@ -65,7 +73,7 @@ export function register(on) {
       const args = event.args.trim()
       const valid =
         command === 'providers'
-          ? /^(?:(?:connect|enable|disable|disconnect|refresh) (ci|cc|rp|fw))?$/
+          ? /^(?:(?:connect|enable|disable|disconnect|refresh) (?:(?:ci|cc|rp|fw|od|oc|omp|zai|kimi|mm|mimo|ali|step|or|ds|hyper|wafer)(?:-[1-9][0-9]*)?|custom[1-9][0-9]*))?$/
           : /^(?:on|off)?$/
       if (!valid.test(args))
         return {

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { codes, externalSlots, names, render, type Settings, type Snapshot, type Speed } from './config.js'
+import { providerEntries, render, type Settings, type Snapshot, type Speed } from './config.js'
 import { manageProvider } from './providers.js'
 
 type Terminal = { thread: string, model: string, idle: boolean }
@@ -82,24 +82,26 @@ export class CodexControls {
   private async providers() {
     const state = await this.control('status')
     if (state.Frozen) throw Error()
-    const lines = externalSlots.map(i => {
+    const entries = providerEntries(state)
+    const lines = entries.map(({ slot: i, name }) => {
       const item = state.Providers[i]
       const status = item.Disabled ? 'disabled' : state.Available[i] ? (item.Models?.length ?? 0) + ' models'
         : item.Keyring ? 'keyring unavailable' : 'offline'
-      return names[i] + ' · ' + status
+      return name + ' · ' + status
     })
     this.show(lines.join('\n') + '\nUse omb in a separate terminal to connect or rotate a key.',
-      ['Close', ...externalSlots.map(i => names[i])], async name => {
-        const i = names.indexOf(name)
-        if (!externalSlots.includes(i)) return
+      ['Close', ...entries.map(p => p.name)], async name => {
+        const entry = entries.find(p => p.name === name)
+        if (!entry) return
+        const i = entry.slot
         const options = ['Cancel', 'Connect', 'Refresh', state.Providers[i].Disabled ? 'Enable' : 'Disable', 'Disconnect']
         this.show(name, options, async action => {
           if (action === 'Cancel') return
           if (action === 'Connect') return this.show('Run omb in a separate terminal. Reopen Codex to load new models.')
-          const command = action.toLowerCase() + ' ' + codes[i]
+          const command = action.toLowerCase() + ' ' + entry.code
           const apply = async (choice?: string) => {
             const confirmed = async () => choice === 'Confirm' ? 'yes' : 'no'
-            if (!await manageProvider(command, confirmed, this.control)) return
+            if (!await manageProvider(command, confirmed, this.control, state)) return
             await this.sync()
             const updated = await this.control('status')
             const status = updated.Providers[i].Disabled ? 'disabled' : updated.Available[i] ? 'enabled' : 'offline'
@@ -143,7 +145,8 @@ export class CodexControls {
       this.send({ method: 'turn/started', params: { threadId: thread, turn: { ...turn, status: 'inProgress' } } })
       this.send({ method: 'turn/completed', params: { threadId: thread, turn: { ...turn, status: 'completed' } } })
       if (cmd === 'omb status')
-        this.show(render({ model: { id: this.model }, context_window: this.usage }, this.speed, 'OpenAI'))
+        this.show(render({ model: { id: this.model }, context_window: this.usage }, this.speed, 'OpenAI',
+          this.model.startsWith('omb/custom') ? await this.control('status') : undefined))
       else await this.providers()
     } catch {
       this.show('Could not verify provider status. Check omb providers in a separate terminal.')

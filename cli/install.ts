@@ -24,7 +24,7 @@ import { stdin, stdout } from 'node:process'
 import { createHash } from 'node:crypto'
 import { line, syncPicker, removing, statusCommand } from './preferences.js'
 import {
-  names,
+  names, codes, providerEntries,
   providerSlot,
   providerStatus,
   externalSlots,
@@ -359,26 +359,30 @@ async function installFirst({ client, original, binary }: Assistant, version: st
 }
 
 // The dedicated two-provider validation build keeps its original scope.
-export const slots = privatePair && !accountBuild && !codexGuest ? [1] : externalSlots
+export const slots = privatePair && !accountBuild && !codexGuest ? [1] : accountBuild ? externalSlots : externalSlots.slice(0, 4)
 
 export async function providerMenu(state: Snapshot) {
   if (state.Frozen) throw Error('Removal pending. Run uninstall to continue or cancel.')
   if (!privatePair) console.log('Offline laboratory only. Use synthetic credentials.')
   console.log('\nOpenModelBridge · Providers')
-  for (const i of slots) {
-    const status = providerStatus(state, i)
-    console.log(i + '. ' + names[i] + ' · ' + status)
+  const entries = providerEntries(state, slots)
+  for (const { slot, name } of entries) {
+    const status = providerStatus(state, slot)
+    console.log((slot < codes.length ? slot : slot + 1) + '. ' + name + ' · ' + status)
   }
+  if (accountBuild) console.log(codes.length + '. Custom Provider · Add an OpenAI-compatible endpoint')
   console.log('Switching providers may share previous context and incur charges.')
   for (;;) {
     const answer = await ask('Provider number or name (Enter to exit): ')
     if (!answer) return
-    const Slot = providerSlot(answer, slots)
-    if (!Slot) {
+    const add = accountBuild && [String(codes.length), 'custom', 'custom provider'].includes(answer.trim().toLowerCase())
+    const Slot = add ? 0 : providerSlot(answer, slots, state)
+    if (Slot === undefined) {
       console.log(codexGuest ? 'Choose a listed external provider.' :
         'Choose a listed external provider. Claude Code manages Anthropic sign-in.')
       continue
     }
+    if (Slot === 0 || Slot >= 5) return configureProvider(state, Slot)
     if (Slot === 1) console.log('CheaperInference may route internally for the same model.')
     if (Slot === 2) console.log('Provider API access required. The public catalog cannot verify your key.')
     if (Slot === 3) console.log('RouterPlus may route your request through its upstream providers.')
@@ -411,6 +415,104 @@ export async function providerMenu(state: Snapshot) {
     )
     return
   }
+}
+
+const regions: Record<string, string[]> = {
+  zai: ['International', 'China'], kimi: ['International', 'China'], mm: ['International', 'China'],
+  mimo: ['International', 'China'], ali: ['International', 'China'],
+  step: ['International Step Plan', 'International API', 'China Step Plan', 'China API'],
+}
+
+async function chooseModels(data: Snapshot, Slot: number) {
+  const p = data.Providers[Slot]
+  if (!p.Confirm) return
+  const catalog = p.Catalog ?? []
+  console.log('Select models enabled for your account that support streaming and tool calling.')
+  if (p.Selected?.length) console.log('Current selection: ' + p.Selected.join(', '))
+  if (!p.Manual) {
+    if (!catalog.length) { console.log('No eligible models returned.'); return }
+    for (const [i, id] of catalog.entries()) console.log((i + 1) + '. ' + id)
+  }
+  const answer = await ask(p.Manual
+    ? 'Model IDs from your provider console, separated by commas (Enter to keep): '
+    : 'Model numbers separated by commas, or all (Enter to keep): ')
+  if (!answer) return
+  const choices = answer.split(',').map(s => s.trim())
+  const Selected = p.Manual ? choices : answer === 'all' ? catalog : choices.map(s => catalog[Number(s) - 1])
+  if (Selected.some(id => !id || !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,180}$/.test(id))) throw Error()
+  await control('select', { Slot, Code: p.Code, Selected: [...new Set(Selected)] })
+}
+
+async function configureProvider(state: Snapshot, Slot: number) {
+  const current = state.Providers[Slot]
+  const custom = Slot === 0 || Slot >= codes.length
+  const Code = current.Code ?? codes[Slot]
+  const cfg: Settings = { Code: Slot ? Code : '', Variant: current.Variant ?? '' }
+  const connected = Slot && (state.Available[Slot] || current.Keyring || current.Disabled || current.Models)
+  if (connected) {
+    const action = await ask('Enter to rotate the key' + (current.Confirm ? ', m to edit models' : '') +
+      (custom ? ', n to rename, u to change Base URL' : regions[codes[Slot]] ? ', r to change region or access' : '') +
+      ', x to cancel: ')
+    if (action === 'x') return
+    if (action === 'm' && current.Confirm) {
+      await chooseModels(state, Slot)
+      await syncPicker()
+      return
+    }
+    if (action === 'n' && custom) {
+      const Name = await ask('New provider name: ')
+      if (Name) await control('rename', { Slot, Code, Name })
+      await syncPicker()
+      return
+    }
+    if (action && !(custom && action === 'u') && !(regions[codes[Slot]] && action === 'r')) throw Error()
+    if (custom && !action) Object.assign(cfg, { Base: current.Base, Name: current.Name, Manual: !!current.Manual })
+    if (!custom && !action) cfg.Variant = current.Variant ?? ''
+    if (action === 'r') cfg.Variant = undefined
+  }
+  if (custom && !cfg.Base) {
+    cfg.Name = current.Name ?? await ask('Provider name: ')
+    if (!cfg.Name) return
+    cfg.Base = (await ask('OpenAI-compatible Base URL: ')).replace(/\/+$/, '')
+    if (!cfg.Base) return
+    cfg.Manual = (await ask('Enter to discover models, or m for manual model IDs: ')) === 'm'
+  }
+  if (regions[codes[Slot]] && (!connected || cfg.Variant === undefined)) {
+    const choices = regions[codes[Slot]]
+    const value = await ask(choices.map((name, i) => (i + 1) + '. ' + name).join(' · ') + ' (Enter for 1): ')
+    const index = Number(value || '1') - 1
+    if (!choices[index]) throw Error()
+    cfg.Variant = ['', 'china'][index]
+    if (codes[Slot] === 'step') cfg.Variant = ['', 'api', 'china', 'china-api'][index]
+  }
+  if (custom) {
+    cfg.NoKey = (await ask('Use without an API key? [y/N] ')) === 'y'
+    if (cfg.NoKey && await ask('Send conversation content to ' + cfg.Base + ' without authentication? [yes/no] ') !== 'yes') return
+  }
+  if (codes[Slot] === 'or') console.log('OpenRouter uses your account routing preferences, including internal fallback.')
+  if (codes[Slot] === 'ali') console.log('Coding Plan is for interactive coding tools only. Use a dedicated plan key.')
+  if (codes[Slot] === 'omp') console.log('Use your personal Stencil API key. Only externally authorized models are available.')
+  if (cfg.NoKey) {
+    await control('connect', { Slot, ...cfg })
+  } else {
+    checkCredentialMemory()
+    const storage = await control<string>('storage', { Slot })
+    if (!['memory', 'keyring'].includes(storage)) throw Error()
+    cfg.Keyring = storage === 'keyring'
+    console.log(cfg.Keyring ? 'Saved keys use Linux Secret Service.' : 'Memory only. Reconnect after a gateway restart.')
+    stdin.pause()
+    const result = spawnSync(dir + '/dist/gateway', [dir, '--configure', String(Slot)],
+      { stdio: ['pipe', 'inherit', 'inherit'], input: JSON.stringify(cfg) })
+    if (result.status === 2) return
+    if (result.status !== 0) throw Error()
+  }
+  const data = await control('status')
+  const index = Slot || data.Providers.length - 1
+  await chooseModels(data, index)
+  await syncPicker()
+  const fresh = await control('status')
+  const entry = providerEntries(fresh).find(x => x.slot === index)!
+  console.log(entry.name + ' · ' + (fresh.Providers[index].Models?.length ?? 0) + ' models in /model.')
 }
 
 function restoredProfile(m: Settings, current: Settings) {

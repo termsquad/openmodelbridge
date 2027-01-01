@@ -155,7 +155,7 @@ test('provider menu offers relevant actions and never sends typed input to the C
     [['CheaperInference', 'Update'], false, 'connect ci'],
     [['Command Code', 'Connect'], false, 'connect cc'],
     [['RouterPlus', 'Connect'], false, 'connect rp'],
-    [['Fireworks Nexus', 'Connect'], false, 'connect fw'],
+    [['More providers', 'Fireworks Nexus', 'Connect'], false, 'connect fw'],
     [['CheaperInference', 'Disconnect', 'Forget'], false, 'disconnect ci'],
     [['CheaperInference', 'Disconnect'], false],
     [['CheaperInference', 'Disconnect', 'Cancel'], false],
@@ -269,4 +269,31 @@ test('cache metrics require consistent nonnegative token counts', () => {
     const current_usage = { input_tokens: bad, cache_creation_input_tokens: 0, cache_read_input_tokens: 8 }
     assert.doesNotMatch(render({ context_window: { current_usage } }), /% cache/)
   }
+})
+
+test('provider codes, account rows and custom identities stay distinct', async () => {
+ const { codes, providerEntries } = await import('../dist/config.js')
+ const { codexModels } = await import('../dist/codex.js')
+ const { destination, sameExternalProvider } = await import('../dist/codex-picker.js')
+ const Providers = codes.map(()=>({ Models: [] }))
+ const Available = codes.map(()=>false)
+ assert.equal(codes.length,18)
+ Providers[6]={ Models:['vendor/model'], Details:{'vendor/model':{Efforts:['low','high'],Default:'high',Context:256000}} }
+ Available[6]=true
+ for (const Code of ['custom1','custom2']) {
+   Providers.push({Code,Name:'Local',Models:['vendor/model']})
+   Available.push(true)
+ }
+ const state={Providers,Available}
+ const models=codexModels(state)
+ assert.deepEqual(models.map(r=>r.model),['omb/oc/vendor/model','omb/custom1/vendor/model','omb/custom2/vendor/model'])
+ assert.deepEqual(models[0].efforts,['low','high'])
+ assert.equal(models[0].context,256000)
+ assert.equal(sameExternalProvider(models[1].model,models[2].model),false)
+ assert.match(destination(models[1].model,new Set(),state),/Local.*vendor\/model/)
+ assert.match(render({model:{id:models[2].model}},undefined,undefined,state),/Local.*vendor\/model/)
+ assert.deepEqual(parseCommand('disable custom2',state),['disable',19])
+ assert.throws(()=>parseCommand('refresh custom3',state))
+ assert.throws(()=>parseCommand('disconnect custom1 key',state))
+ assert.equal(new Set(providerEntries(state).map(x=>x.name)).size,19)
 })

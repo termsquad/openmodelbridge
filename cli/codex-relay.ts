@@ -38,7 +38,8 @@ export function relayCodex(listener: Server, picker: Pick<CodexPicker, 'external
     const upstream = request({
       ...identity, agent: false, host: '127.0.0.1', port: 19003, minVersion: 'TLSv1.3',
       method: 'POST', path: '/v1/responses', timeout: 600000,
-      headers: { 'Content-Type': 'application/json', 'Thread-Id': thread },
+      headers: { 'Content-Type': 'application/json', 'Thread-Id': thread,
+        ...(req.headersDistinct['user-agent']?.length === 1 ? { 'User-Agent': req.headers['user-agent'] } : {}) },
     }, reply => {
       if (reply.statusCode !== 200 || reply.headers['content-type'] !== 'text/event-stream') {
         const delay = reply.headers['retry-after']

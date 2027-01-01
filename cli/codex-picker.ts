@@ -1,7 +1,7 @@
 // Observe one private connection between the pinned TUI and its
 // app-server. Neither HTTP inference nor an arbitrary settings file is input.
 import { randomUUID } from 'node:crypto'
-import { codes, names } from './config.js'
+import { externalModel, providerName, type Snapshot } from './config.js'
 
 const consentPrefix = 'omb-transfer-'
 const allow = 'Share context'
@@ -53,11 +53,11 @@ export function sameExternalProvider(from: string, to: string) {
   return from.startsWith('omb/') && to.startsWith('omb/' + from.split('/')[1] + '/')
 }
 
-export function destination(id: string, native: ReadonlySet<string>) {
+export function destination(id: string, native: ReadonlySet<string>, state?: Snapshot) {
   if (native.has(id)) return 'OpenAI (' + id + ')'
-  const match = /^omb\/(ci|cc|rp|fw)\/([a-zA-Z0-9._:/-]{1,140})$/.exec(id)
-  check(match)
-  return names[codes.indexOf(match[1])] + ' (' + match[2] + ')'
+  const match = externalModel(id)
+  check(match && match.id.length <= 180)
+  return providerName(match.code, state) + ' (' + match.id + ')'
 }
 
 export function confirmation(id: string, threadId: string, from: string, to: string, fork: boolean) {

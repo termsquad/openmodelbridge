@@ -74,7 +74,7 @@ with mock.ThreadingHTTPServer(('127.0.0.1', 19001), mock.Provider) as server:
         assert launcher.is_symlink() == (first != 'codex')
         assert codex.is_symlink() == (first != 'claude')
         saved = status()
-        assert saved[1] == [True, True, False, False, False]
+        assert saved[1] == [True, True] + [False] * 16
         runtime = (app / 'dist/gateway').stat().st_ino
         client = 'claude' if first == 'both' else first
         assert 'OpenModelBridge is off' in dialog(['omb', client, 'off'], 'Reopen', '')

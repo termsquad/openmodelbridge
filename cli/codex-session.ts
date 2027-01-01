@@ -218,8 +218,9 @@ export class PairedSession {
 
   private async confirm(p: Pending) {
     if (!p.effective || !p.ack || p.form) return
-    const from = destination(this.current, this.native)
-    const to = destination(p.model, this.native)
+    const label = (id: string) => this.extra.find(x => x.model === id)?.displayName ?? destination(id, this.native)
+    const from = label(this.current)
+    const to = label(p.model)
     if (!this.crossesProvider(p.side, p.model)) return this.commit(p)
     p.form = 'omb-transfer-' + randomUUID()
     this.send('client', confirmation(p.form, this.ids.native, from, to, false))
@@ -302,8 +303,14 @@ export class PairedSession {
         dest = p?.side ?? this.side
         if (this.declined && a.model === this.current && nested === this.current) this.declined = false
       }
-      if (dest === 'external') m = { ...m, params: { threadId: this.ids.external,
-        model: p?.model ?? selection?.model ?? this.current, effort: 'medium' } }
+      if (dest === 'external') {
+        const selected = p?.model ?? selection?.model ?? this.current
+        const row = this.extra.find(x => x.model === selected)
+        const levels = row?.supportedReasoningEfforts ?? []
+        const effort = levels.some((x: Wire) => x.reasoningEffort === a.effort || x.effort === a.effort)
+          ? a.effort : row?.defaultReasoningEffort
+        m = { ...m, params: { threadId: this.ids.external, model: selected, ...(effort ? { effort } : {}) } }
+      }
     } else if (method === 'config/batchWrite') {
       // Model preferences are local to the disposable UI profile. Never
       // write a provider alias to the native account's configuration.
