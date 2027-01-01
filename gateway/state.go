@@ -78,17 +78,18 @@ type gateway struct {
 	fresh             map[string]startup
 	grant             string
 	active            int
+	queries           map[int]chan struct{}
 	codex             map[string]*codexThread
 
 	codexGuest bool
 }
 
 func newGateway(dir string) *gateway {
-	g := &gateway{dir: dir, pending: make(map[string]proposal), fresh: make(map[string]startup), state: state{Sessions: map[string]record{}, Providers: make([]provider, len(codes))}, keys: make([]string, len(codes)),
+	g := &gateway{dir: dir, queries: make(map[int]chan struct{}), pending: make(map[string]proposal), fresh: make(map[string]startup), state: state{Sessions: map[string]record{}, Providers: make([]provider, len(codes))}, keys: make([]string, len(codes)),
 		origins: []string{"https://api.anthropic.com", "https://api.cheaperinference.com", "https://api.commandcode.ai/provider", "https://api.routerplus.com", "https://api.fireworks.ai/inference",
 			"https://amr-link.open-design.ai", "https://opencode.ai/inference/go", "https://cloud.stencil.so",
 			"https://api.z.ai", "https://api.kimi.ai/coding", "https://api.minimax.io/anthropic",
-			"https://api.xiaomimimo.com/anthropic", "https://coding-intl.dashscope.aliyuncs.com/apps/anthropic",
+			"https://token-plan-sgp.xiaomimimo.com/anthropic", "https://coding-intl.dashscope.aliyuncs.com/apps/anthropic",
 			"https://api.stepfun.ai/step_plan", "https://openrouter.ai/api", "https://api.deepseek.com/anthropic",
 			"https://hyper.charm.land", "https://pass.wafer.ai"},
 		client: http.Client{Timeout: 10 * time.Minute, Transport: &http.Transport{MaxIdleConnsPerHost: 12, IdleConnTimeout: 60 * time.Second},
@@ -164,7 +165,15 @@ func (s *gateway) storeCredential(i int, key string) bool {
 
 func (s *gateway) credential(i int) string {
 	p := s.Providers[i]
-	if s.origins[i] == "" || p.Disabled || p.NoKey {
+	if p.Disabled {
+		return ""
+	}
+	return s.lookupCredential(i)
+}
+
+func (s *gateway) lookupCredential(i int) string {
+	p := s.Providers[i]
+	if s.origins[i] == "" || p.NoKey || i == mimo && p.Variant == "" {
 		return ""
 	}
 	if p.Keyring {
@@ -187,30 +196,69 @@ func auth(req *http.Request, i int, key string) {
 func (s *gateway) refresh(i int, manual bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.fetch(i, manual)
+	return s.fetch(i, manual, false)
 }
-func (s *gateway) fetch(i int, manual bool) bool {
-	p := &s.Providers[i]
-	if !manual && time.Since(p.Updated) >= 0 && time.Since(p.Updated) < 24*time.Hour {
+
+// The caller holds mu. Only the current query for a slot may publish its
+// snapshot. A new custom provider has no slot until its catalog succeeds.
+func (s *gateway) query(i int, key string, p *provider, origin string) ([]string, bool) {
+	done := make(chan struct{})
+	existing := i < len(s.Providers)
+	if existing {
+		s.queries[i] = done
+	}
+	s.active++
+	s.mu.Unlock()
+	rows := s.catalogAt(i, key, p, origin)
+	s.mu.Lock()
+	s.active--
+	close(done)
+	if existing {
+		if s.queries[i] != done {
+			return nil, false
+		}
+		delete(s.queries, i)
+	}
+	return rows, !s.Frozen
+}
+
+func (s *gateway) fetch(i int, manual, enable bool) bool {
+	// Concurrent automatic refreshes share the result, including a failed
+	// attempt. Re-read the slot after waiting because it may have changed.
+	for !manual && s.queries[i] != nil {
+		done := s.queries[i]
+		s.mu.Unlock()
+		<-done
+		s.mu.Lock()
+	}
+	next := s.Providers[i]
+	if s.Frozen || next.Disabled && !enable {
+		return false
+	}
+	if !manual && time.Since(next.Updated) >= 0 && time.Since(next.Updated) < 24*time.Hour {
 		return true
 	}
-	if !manual && p.Stale && time.Since(p.Attempt) < 24*time.Hour {
+	if !manual && next.Stale && time.Since(next.Attempt) < 24*time.Hour {
 		return false
 	}
-	key := s.credential(i)
-	if !s.ready(i, key) {
+	key := s.lookupCredential(i)
+	if s.origins[i] == "" || key == "" && !next.NoKey {
 		return false
 	}
-	p.Stale = true
-	p.Attempt = time.Now()
-	next := *p
-	rows := s.catalog(i, key, &next)
+	next.Attempt = time.Now()
+	rows, current := s.query(i, key, &next, s.origins[i])
+	if !current {
+		return false
+	}
 	if rows == nil {
+		s.Providers[i].Stale = true
+		s.Providers[i].Attempt = next.Attempt
 		return false
 	}
 	next.publish(rows)
 	next.Updated = time.Now()
 	next.Stale = false
-	*p = next
+	next.Disabled = false
+	s.Providers[i] = next
 	return s.save()
 }

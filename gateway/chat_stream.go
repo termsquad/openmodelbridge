@@ -15,10 +15,19 @@ type chatCall struct {
 	Function struct{ Name, Arguments string }
 }
 type chatDelta struct {
-	Role, Content string
-	Reasoning     string     `json:"reasoning_content"`
-	Calls         []chatCall `json:"tool_calls"`
+	Role, Content    string
+	Reasoning        string     `json:"reasoning_content"`
+	GeneralReasoning string     `json:"reasoning"`
+	Calls            []chatCall `json:"tool_calls"`
 }
+
+func (d chatDelta) reasoning() string {
+	if d.Reasoning != "" {
+		return d.Reasoning
+	}
+	return d.GeneralReasoning
+}
+
 type chatChunk struct {
 	ID      string
 	Error   json.RawMessage
@@ -135,8 +144,8 @@ func chatJSON(src io.Reader, model string, names map[string]bool) []byte {
 		return nil
 	}
 	var content []obj
-	if delta.Reasoning != "" {
-		content = append(content, obj{"type": "thinking", "thinking": delta.Reasoning})
+	if reasoning := delta.reasoning(); reasoning != "" {
+		content = append(content, obj{"type": "thinking", "thinking": reasoning})
 	}
 	if delta.Content != "" {
 		content = append(content, obj{"type": "text", "text": delta.Content})
@@ -153,7 +162,7 @@ func chatJSON(src io.Reader, model string, names map[string]bool) []byte {
 
 // Keep text live and withhold the entire tool group until the final stop and
 // all argument objects are valid. A failed stream never releases a tool.
-func chatToMessages(dst io.Writer, src io.Reader, model string, names map[string]bool) {
+func chatToMessages(dst io.Writer, src io.Reader, model string, names map[string]bool, fromResponses bool) {
 	emit := func(kind string, fields obj) bool {
 		fields["type"] = kind
 		b, err := json.Marshal(fields)
@@ -210,7 +219,7 @@ func chatToMessages(dst io.Writer, src io.Reader, model string, names map[string
 		}
 		value := strings.TrimSpace(line[5:])
 		if value == "[DONE]" {
-			if !started || !r.complete() || !closeBlock() || index == 0 && len(r.calls) == 0 {
+			if !started || !r.complete() || !closeBlock() || index == 0 && len(r.calls) == 0 && !(fromResponses && r.stop == "max_tokens") {
 				return
 			}
 			for _, call := range r.calls {
@@ -241,15 +250,15 @@ func chatToMessages(dst io.Writer, src io.Reader, model string, names map[string
 			started = true
 		}
 		d := c.Choices[0].Delta
-		if !block("thinking", d.Reasoning) || !block("text", d.Content) {
+		if !block("thinking", d.reasoning()) || !block("text", d.Content) {
 			return
 		}
 	}
 }
 
-func chatReader(src io.Reader, model string, names map[string]bool) io.ReadCloser {
+func chatReader(src io.Reader, model string, names map[string]bool, fromResponses bool) io.ReadCloser {
 	reader, writer := io.Pipe()
-	go func() { defer writer.Close(); chatToMessages(writer, src, model, names) }()
+	go func() { defer writer.Close(); chatToMessages(writer, src, model, names, fromResponses) }()
 	return reader
 }
 
@@ -264,6 +273,6 @@ func chatResponse(w http.ResponseWriter, res *http.Response, model string, names
 		w.Write(data)
 		return false
 	}
-	res.Body = chatReader(res.Body, model, names)
+	res.Body = chatReader(res.Body, model, names, false)
 	return true
 }

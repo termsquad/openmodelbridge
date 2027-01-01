@@ -54,7 +54,7 @@ func TestChatToolsAndUsage(t *testing.T) {
 func TestChatDoesNotReleaseIncompleteTools(t *testing.T) {
 	for _, stream := range []string{strings.Split(chatStream, "[DONE]")[0], strings.Replace(chatStream, "call1", "bad id", 1), strings.Replace(chatStream, "1}", "oops", 1)} {
 		var out strings.Builder
-		chatToMessages(&out, strings.NewReader(stream), "model", map[string]bool{"read": true})
+		chatToMessages(&out, strings.NewReader(stream), "model", map[string]bool{"read": true}, false)
 		if strings.Contains(out.String(), "tool_use") || strings.Contains(out.String(), "message_stop") {
 			t.Fatal("unsafe tool delivery")
 		}
@@ -102,10 +102,106 @@ data: {"type":"response.completed","response":{"status":"completed"}}
 	for _, name := range []string{"read", "write"} {
 		src := responseReader(strings.NewReader(strings.Replace(stream, `"name":"read","arguments":"{}"`, `"name":"`+name+`","arguments":"{}"`, 1)))
 		var out strings.Builder
-		chatToMessages(&out, src, "model", map[string]bool{"read": true})
+		chatToMessages(&out, src, "model", map[string]bool{"read": true}, true)
 		src.Close()
 		if strings.Contains(out.String(), "tool_use") != (name == "read") {
 			t.Fatal("incorrect tool delivery")
 		}
+	}
+}
+
+func TestResponsesTokenLimit(t *testing.T) {
+	const textDelta = `data: {"type":"response.output_text.delta","delta":"partial"}
+
+`
+	const limit = `data: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":20,"output_tokens":5,"input_tokens_details":{"cached_tokens":3}}}}
+
+`
+	const tool = `data: {"type":"response.output_item.added","item":{"type":"function_call","id":"i","call_id":"c","name":"read","arguments":"{}"}}
+
+`
+	for _, slot := range []int{zai, kimi} {
+		t.Run(codes[slot], func(t *testing.T) {
+			g, _ := sessionFixture(t)
+			id := "omb/" + codes[slot] + "/shared"
+			if !g.codexStart("s", id) {
+				t.Fatal("start")
+			}
+			for _, tc := range []struct{ name, stream, want string }{
+				{"limit", textDelta + "event: response.incomplete\n" + limit, "response.incomplete"},
+				{"mismatched-event", textDelta + "event: response.completed\n" + limit, "response.failed"},
+				{"reasoning-only", `data: {"type":"response.reasoning_text.delta","delta":"private"}` + "\n\n" + limit, "response.incomplete"},
+				{"normal", textDelta + `data: {"type":"response.completed","response":{"status":"completed"}}` + "\n\n", "response.completed"},
+				{"truncated", textDelta, "response.failed"},
+				{"filter", textDelta + strings.Replace(limit, "max_output_tokens", "content_filter", 1), "response.failed"},
+				{"missing-reason", textDelta + strings.Replace(limit, "max_output_tokens", "", 1), "response.failed"},
+				{"wrong-status", textDelta + strings.Replace(limit, `"status":"incomplete"`, `"status":"completed"`, 1), "response.failed"},
+				{"pending-tool", textDelta + tool + limit, "response.failed"},
+				{"closed-tool", textDelta + tool + strings.Replace(tool, ".added", ".done", 1) + limit, "response.failed"},
+				{"terminal-tool", textDelta + strings.Replace(limit, `"usage":`, `"output":[{"type":"function_call","status":"incomplete"}],"usage":`, 1), "response.failed"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					g.client.Transport = captureTransport(func(r *http.Request) (*http.Response, error) {
+						return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(tc.stream))}, nil
+					})
+					req := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{"model":"`+id+`",`+prompt+`,"tools":[{"type":"function","name":"read","parameters":{"type":"object"}}]}`))
+					req.Header.Set("Thread-Id", "s")
+					req.Header.Set("User-Agent", "fixture-client")
+					w := httptest.NewRecorder()
+					g.responses(w, req)
+					out := w.Body.String()
+					if w.Code != 200 || strings.Count(out, "event: "+tc.want+"\n") != 1 || strings.Contains(out, "function_call") || strings.Contains(out, "private") {
+						t.Fatal("unexpected stream", out)
+					}
+					if tc.name == "limit" && !strings.Contains(out, `"delta":"partial"`) {
+						t.Fatal("lost partial text", out)
+					}
+					if tc.want == "response.incomplete" && (!strings.Contains(out, `"reason":"max_output_tokens"`) || !strings.Contains(out, `"cached_tokens":3`) || !strings.Contains(out, `"total_tokens":25`) || strings.Contains(out, "response.failed") || strings.Contains(out, "response.completed")) {
+						t.Fatal("missing limit or usage", out)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestStepFunReasoning(t *testing.T) {
+	for _, field := range []string{"reasoning", "reasoning_content"} {
+		t.Run(field, func(t *testing.T) {
+			g, _ := sessionFixture(t)
+			g.Providers[stepfun].Variant = "api"
+			id := "omb/step/shared"
+			register(t, g, "s", id)
+			if !g.codexStart("s", id) {
+				t.Fatal("start")
+			}
+			stream := strings.Replace(chatStream, `"role":"assistant","content":"ok"`, `"role":"assistant","`+field+`":"think","content":"ok"`, 1)
+			nonstream := `{"choices":[{"message":{"role":"assistant","` + field + `":"think","content":"ok","tool_calls":[{"id":"call1","type":"function","function":{"name":"read","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`
+			g.client.Transport = captureTransport(func(r *http.Request) (*http.Response, error) {
+				var req obj
+				if json.NewDecoder(r.Body).Decode(&req) != nil || r.URL.Path != "/v1/chat/completions" {
+					t.Fatal("chat request")
+				}
+				body, typ := nonstream, "application/json"
+				if req["stream"] == true {
+					body, typ = stream, "text/event-stream"
+				}
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {typ}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			for _, mode := range []string{"true", "false"} {
+				req := httptest.NewRequest("POST", "/v1/messages", strings.NewReader(`{"model":"`+id+`","stream":`+mode+`,"max_tokens":500,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"read","input_schema":{"type":"object"}}]}`))
+				req.Header.Set("X-Claude-Code-Session-Id", "s")
+				w := httptest.NewRecorder()
+				g.messages(w, req)
+				out := w.Body.String()
+				if w.Code != 200 || strings.Count(out, `"thinking":"think"`) != 1 || !strings.Contains(out, `"type":"tool_use"`) || !strings.Contains(out, `"text":"ok"`) {
+					t.Fatal("reasoning or tool lost", mode, out)
+				}
+			}
+			out := codexRequest(g, id, prompt+`,"tools":[{"type":"function","name":"read","parameters":{"type":"object"}}]`).Body.String()
+			if !strings.Contains(out, "response.completed") || !strings.Contains(out, "response.function_call_arguments.delta") || strings.Contains(out, "think") {
+				t.Fatal("Codex tool or private reasoning", out)
+			}
+		})
 	}
 }

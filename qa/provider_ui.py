@@ -53,7 +53,7 @@ def connect(mock, stack, app, menu, claude=False):
         server = stack.enter_context(mock.ThreadingHTTPServer(('127.0.0.1', port), Chat))
         mock.threading.Thread(target=server.serve_forever, daemon=True).start()
 
-    def answer(steps):
+    def answer(steps, skip=False):
         pid, fd = terminal.start(str(menu))
         try:
             for prompt, value in steps:
@@ -61,7 +61,8 @@ def connect(mock, stack, app, menu, claude=False):
                 if prompt == 'APIkey(hidden)':
                     assert not termios.tcgetattr(fd)[3] & termios.ECHO
                 os.write(fd, value + b'\r')
-            mock.wait_for(fd, '1modelsin/model')
+            if not skip:
+                mock.wait_for(fd, '1modelsin/model')
             assert os.waitpid(pid, 0)[1] == 0
             pid = None
         finally:
@@ -69,6 +70,11 @@ def connect(mock, stack, app, menu, claude=False):
                 terminal.stop(pid, fd)
             else:
                 os.close(fd)
+
+    answer([('Providernumberorname', b'mimo'),
+            ('1.Singapore·2.China·3.Europe(Enterfor1)', b'3'),
+            ('APIkey(hidden)', b'')], skip=True)
+    print('PASS MiMo subscription region selector and skipped key')
 
     for index, port in enumerate((19121, 19122)):
         steps = [('Providernumberorname', b'custom'), ('Providername', b'Local'),

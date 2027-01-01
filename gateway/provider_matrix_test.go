@@ -30,7 +30,7 @@ data: {"type":"response.completed","response":{"status":"completed","usage":{"in
 		{zai, "glm-5.4", "", "", "https://api.z.ai/api/anthropic/v1/messages"},
 		{kimi, "k3.2-flash", "", "", "https://api.kimi.ai/coding/v1/messages"},
 		{minimax, "MiniMax-M4", "", "", "https://api.minimax.io/anthropic/v1/messages"},
-		{mimo, "mimo-v2.6-pro", "https://api.xiaomimimo.com/v1/models", `"object":"model"`, "https://api.xiaomimimo.com/anthropic/v1/messages"},
+		{mimo, "mimo-v2.6-pro", "https://token-plan-sgp.xiaomimimo.com/v1/models", `"object":"model"`, "https://token-plan-sgp.xiaomimimo.com/anthropic/v1/messages"},
 		{alibaba, "qwen3.7-plus", "", "", "https://coding-intl.dashscope.aliyuncs.com/apps/anthropic/v1/messages"},
 		{stepfun, "step-5", "", "", "https://api.stepfun.ai/step_plan/v1/messages"},
 		{openRouter, "vendor/shared", "https://openrouter.ai/api/v1/models/user", `"supported_parameters":["tools","reasoning"],"context_length":128000`, "https://openrouter.ai/api/v1/messages"},
@@ -107,7 +107,7 @@ data: {"type":"response.completed","response":{"status":"completed","usage":{"in
 			if posts != 0 || gets != 0 && tc.catalog == "" || gets != 1 && tc.catalog != "" {
 				t.Fatal("discovery")
 			}
-			id := "omb/" + codes[tc.slot] + "/" + tc.model
+			id := "omb/" + g.code(tc.slot) + "/" + tc.model
 			register(t, g, "s", id)
 			if !g.codexStart("s", id) {
 				t.Fatal("Codex admission")

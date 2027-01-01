@@ -52,7 +52,7 @@ func (s *gateway) configure(i int, p provider) (string, bool) {
 	if p.Base != "" || p.Name != "" || p.NoKey || p.Manual && i != openDesign && i != stepfun {
 		return "", false
 	}
-	if p.Variant == "" || p.Variant == "international" {
+	if p.Variant == "" || p.Variant == "international" || i == mimo && p.Variant == "singapore" {
 		if s.origins[i] == "" {
 			return "", false
 		}
@@ -77,6 +77,9 @@ func (s *gateway) configure(i int, p provider) (string, bool) {
 	case mimo:
 		if p.Variant == "china" {
 			return "https://token-plan-cn.xiaomimimo.com/anthropic", true
+		}
+		if p.Variant == "europe" {
+			return "https://token-plan-ams.xiaomimimo.com/anthropic", true
 		}
 	case alibaba:
 		if p.Variant == "china" {
@@ -124,6 +127,13 @@ func (s *gateway) loadProviders() bool {
 		}
 		if i >= openDesign && s.origins[openDesign] == "" && (p.Code != "" || len(p.Models) > 0 || p.Keyring) {
 			return false
+		}
+		// The former default was PAYG. Keep its credential reference for
+		// removal, but require a new connection before using a subscription.
+		if i == mimo && p.Variant == "" && (p.Keyring || !p.Updated.IsZero() || len(p.Models) > 0) {
+			p.Disabled = true
+			p.Models, p.Catalog, p.Selected, p.Details = nil, nil, nil, nil
+			s.Providers[i] = p
 		}
 		if seen[s.code(i)] {
 			return false
@@ -182,6 +192,7 @@ func (s *gateway) selectModels(a action) bool {
 	if !p.Confirm || !validSelection(a.Selected, nil) || !manual && (p.Catalog == nil || !validSelection(a.Selected, p.Catalog)) {
 		return false
 	}
+	delete(s.queries, a.Slot)
 	p.Selected = a.Selected
 	if manual {
 		p.publish(a.Selected)
@@ -191,7 +202,7 @@ func (s *gateway) selectModels(a action) bool {
 	return true
 }
 
-func (s *gateway) connect(a action) int {
+func (s *gateway) connectLocked(a action) int {
 	i := a.Slot
 	creating := i == 0 && a.Base != ""
 	if creating {
@@ -210,6 +221,9 @@ func (s *gateway) connect(a action) int {
 	}
 	if p.Variant == "international" {
 		p.Variant = ""
+	}
+	if i == mimo && p.Variant == "" {
+		p.Variant = "singapore"
 	}
 	if !creating && i >= len(codes) && p.Base == "" {
 		p.Base, p.Name, p.Manual = old.Base, old.Name, old.Manual
@@ -237,12 +251,18 @@ func (s *gateway) connect(a action) int {
 	if !changed {
 		p.Updated = old.Updated
 	}
-	if creating || changed {
-		p.Code = s.nextCode(i)
+	rows, current := s.query(i, a.Key, &p, origin)
+	if !current {
+		return 409
 	}
-	rows := s.catalogAt(i, a.Key, &p, origin)
 	if rows == nil || p.Confirm && (!p.Manual || i == stepfun) && a.Selected != nil && !validSelection(p.Selected, rows) {
 		return 403
+	}
+	if creating {
+		i = len(s.Providers)
+	}
+	if creating || changed {
+		p.Code = s.nextCode(i)
 	}
 	p.publish(rows)
 	p.Updated = time.Now()

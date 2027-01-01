@@ -356,7 +356,7 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 		p := &s.Providers[i]
 		switch a.Op {
 		case "connect":
-			if status := s.connect(a); status != 200 {
+			if status := s.connectLocked(a); status != 200 {
 				reject(w, status)
 				return
 			}
@@ -371,7 +371,9 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			p.Name = a.Name
+			delete(s.queries, i)
 		case "disable":
+			delete(s.queries, i)
 			p.Disabled = true
 		case "disconnect":
 			if p.Keyring {
@@ -389,14 +391,9 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 				*p = provider{}
 			}
 			s.keys[i] = ""
+			delete(s.queries, i)
 		case "enable", "refresh":
-			if a.Op == "enable" {
-				p.Disabled = false
-			}
-			if !s.fetch(i, true) {
-				if a.Op == "enable" {
-					p.Disabled = true
-				}
+			if !s.fetch(i, true, a.Op == "enable") {
 				s.save()
 				reject(w, 503)
 				return
@@ -404,7 +401,7 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 		}
 	case "catalog":
 		for n := 1; n < len(s.Providers); n++ {
-			s.fetch(n, false)
+			s.fetch(n, false, false)
 		}
 	default:
 		reject(w, 400)

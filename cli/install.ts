@@ -417,10 +417,11 @@ export async function providerMenu(state: Snapshot) {
   }
 }
 
-const regions: Record<string, string[]> = {
-  zai: ['International', 'China'], kimi: ['International', 'China'], mm: ['International', 'China'],
-  mimo: ['International', 'China'], ali: ['International', 'China'],
-  step: ['International Step Plan', 'International API', 'China Step Plan', 'China API'],
+const international = { '': 'International', china: 'China' }
+const regions: Record<string, Record<string, string>> = {
+  zai: international, kimi: international, mm: international, ali: international,
+  mimo: { singapore: 'Singapore', china: 'China', europe: 'Europe' },
+  step: { '': 'International Step Plan', api: 'International API', china: 'China Step Plan', 'china-api': 'China API' },
 }
 
 async function chooseModels(data: Snapshot, Slot: number) {
@@ -469,7 +470,7 @@ async function configureProvider(state: Snapshot, Slot: number) {
     if (action && !(custom && action === 'u') && !(regions[codes[Slot]] && action === 'r')) throw Error()
     if (custom && !action) Object.assign(cfg, { Base: current.Base, Name: current.Name, Manual: !!current.Manual })
     if (!custom && !action) cfg.Variant = current.Variant ?? ''
-    if (action === 'r') cfg.Variant = undefined
+    if (action === 'r' || codes[Slot] === 'mimo' && !current.Variant) cfg.Variant = undefined
   }
   if (custom && !cfg.Base) {
     cfg.Name = current.Name ?? await ask('Provider name: ')
@@ -479,9 +480,9 @@ async function configureProvider(state: Snapshot, Slot: number) {
     cfg.Manual = (await ask('Enter to discover models, or m for manual model IDs: ')) === 'm'
   }
   if (regions[codes[Slot]] && (!connected || cfg.Variant === undefined)) {
-    const choices = regions[codes[Slot]]
-    const variants = codes[Slot] === 'step' ? ['', 'api', 'china', 'china-api'] : ['', 'china']
-    const previous = variants.indexOf(current.Variant ?? '') + 1
+    const choices = Object.values(regions[codes[Slot]])
+    const variants = Object.keys(regions[codes[Slot]])
+    const previous = Math.max(1, variants.indexOf(current.Variant ?? '') + 1)
     const value = await ask(choices.map((name, i) => (i + 1) + '. ' + name).join(' · ') + ' (Enter for ' + previous + '): ')
     const index = Number(value || previous) - 1
     if (!choices[index]) throw Error()

@@ -103,10 +103,6 @@ func (m catalogModel) models(slot int) []string {
 	return nil
 }
 
-func (s *gateway) catalog(slot int, key string, p *provider) []string {
-	return s.catalogAt(slot, key, p, s.origins[slot])
-}
-
 func (s *gateway) catalogAt(slot int, key string, p *provider, origin string) []string {
 	if rows := staticCatalog(slot, p); rows != nil {
 		return rows
@@ -126,7 +122,7 @@ func (s *gateway) catalogAt(slot int, key string, p *provider, origin string) []
 	case cheaper:
 		endpoint += "?type=text&streaming=true"
 	case fireworks:
-		endpoint = strings.TrimSuffix(s.origins[slot], "/inference") + "/v1/serverless/models?use_cases=coding"
+		endpoint = strings.TrimSuffix(origin, "/inference") + "/v1/serverless/models?use_cases=coding"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()

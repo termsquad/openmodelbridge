@@ -28,9 +28,14 @@ func responseReader(src io.Reader) io.ReadCloser {
 			_, err = fmt.Fprintf(writer, "data: %s\n\n", b)
 			return err == nil
 		}
+		var eventName string
 		for scan.Scan() {
 			line := scan.Text()
-			if line == "" || strings.HasPrefix(line, ":") || strings.HasPrefix(line, "event:") {
+			if strings.HasPrefix(line, "event:") {
+				eventName = strings.TrimSpace(line[6:])
+				continue
+			}
+			if line == "" || strings.HasPrefix(line, ":") {
 				continue
 			}
 			if !strings.HasPrefix(line, "data:") {
@@ -44,7 +49,11 @@ func responseReader(src io.Reader) io.ReadCloser {
 					Call                      string `json:"call_id"`
 				}
 				Response struct {
-					Status string
+					Status            string
+					IncompleteDetails struct {
+						Reason string
+					} `json:"incomplete_details"`
+					Output []struct{ Type string }
 					Usage  struct {
 						Input   int `json:"input_tokens"`
 						Output  int `json:"output_tokens"`
@@ -54,9 +63,10 @@ func responseReader(src io.Reader) io.ReadCloser {
 					}
 				}
 			}
-			if json.Unmarshal([]byte(strings.TrimSpace(line[5:])), &event) != nil {
+			if json.Unmarshal([]byte(strings.TrimSpace(line[5:])), &event) != nil || eventName != "" && eventName != event.Type {
 				return
 			}
+			eventName = ""
 			switch event.Type {
 			case "response.created", "response.in_progress", "response.content_part.added", "response.content_part.done", "response.output_text.done", "response.reasoning_summary_text.delta", "response.reasoning_summary_text.done", "response.reasoning_summary_part.added", "response.reasoning_summary_part.done", "response.reasoning_text.delta", "response.reasoning_text.done":
 			case "response.output_text.delta":
@@ -103,15 +113,29 @@ func responseReader(src io.Reader) io.ReadCloser {
 				} else if event.Item.Type != "message" && event.Item.Type != "reasoning" {
 					return
 				}
-			case "response.completed":
-				if event.Response.Status != "completed" || len(ids) != 0 {
+			case "response.completed", "response.incomplete":
+				resp := event.Response
+				if len(ids) != 0 {
 					return
 				}
 				stop := "stop"
-				if len(calls) > 0 {
+				if event.Type == "response.incomplete" {
+					// Even a closed tool item is unsafe in a partial turn.
+					if resp.Status != "incomplete" || resp.IncompleteDetails.Reason != "max_output_tokens" || len(calls) != 0 {
+						return
+					}
+					for _, item := range resp.Output {
+						if item.Type != "message" && item.Type != "reasoning" {
+							return
+						}
+					}
+					stop = "length"
+				} else if resp.Status != "completed" || resp.IncompleteDetails.Reason != "" {
+					return
+				} else if len(calls) > 0 {
 					stop = "tool_calls"
 				}
-				u := event.Response.Usage
+				u := resp.Usage
 				if emit(obj{}, stop, obj{"prompt_tokens": u.Input, "completion_tokens": u.Output, "prompt_tokens_details": obj{"cached_tokens": u.Details.Cached}}) {
 					fmt.Fprint(writer, "data: [DONE]\n\n")
 				}

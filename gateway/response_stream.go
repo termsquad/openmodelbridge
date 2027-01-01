@@ -266,10 +266,11 @@ func respondProviderSSE(w http.ResponseWriter, src io.Reader, tools map[string]f
 			index++
 			item = nil
 		case "message_delta":
-			if item != nil || index == 0 {
+			limited = !hasTool && e.Delta.Stop == "max_tokens"
+			// A Responses provider can exhaust its budget on private reasoning.
+			if item != nil || index == 0 && !(limited && (slot == zai || slot == kimi)) {
 				return
 			}
-			limited = !hasTool && e.Delta.Stop == "max_tokens"
 			if (hasTool && e.Delta.Stop != "tool_use") || (!hasTool && !limited && e.Delta.Stop != "end_turn") {
 				failure = "Unexpected stop reason from provider."
 				return

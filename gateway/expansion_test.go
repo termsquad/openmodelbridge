@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGoSessionAndOpenRouterPreferences(t *testing.T) {
@@ -243,5 +244,194 @@ func TestGoConversationSurvivesCompanionReplacement(t *testing.T) {
 	}
 	if strings.Join(observed, ",") != "codex-primary,codex-primary" {
 		t.Fatal(observed)
+	}
+}
+
+func (g *gateway) connect(a action) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.connectLocked(a)
+}
+
+func TestMiMoSubscriptionRegions(t *testing.T) {
+	g := newGateway(t.TempDir())
+	const model = "mimo-v2.6-pro"
+	var path, key string
+	g.client.Transport = captureTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != path || r.Header.Get("Authorization") != "Bearer "+key {
+			t.Fatalf("wrong subscription host, path or key: %s", r.URL)
+		}
+		body := `{"data":[{"id":"mimo-v2.6-pro"},{"id":"mimo-v2.5-asr"}]}`
+		if r.Method == "POST" {
+			body = textStream
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	var old string
+	for _, tc := range []struct{ variant, cluster string }{{"", "sgp"}, {"china", "cn"}, {"europe", "ams"}, {"singapore", "sgp"}} {
+		base := "https://token-plan-" + tc.cluster + ".xiaomimimo.com"
+		path, key = base+"/v1/models", "tp-"+tc.cluster
+		if g.connect(action{Slot: mimo, Variant: tc.variant, Key: key, Selected: []string{model}}) != 200 {
+			t.Fatal("connect", tc.variant)
+		}
+		if len(g.Providers[mimo].Models) != 1 || g.Providers[mimo].Models[0] != model {
+			t.Fatal("wrong catalog")
+		}
+		id := "omb/" + g.code(mimo) + "/" + model
+		if old == "" {
+			register(t, g, "s", id)
+		} else {
+			if old == id || send(g, "s", old, "") != 403 || send(g, "s", id, "") != 403 {
+				t.Fatal("inherited route")
+			}
+			for _, op := range []string{"prepare", "selection"} {
+				if switchEvent(g, op, "picker", old, id) != 200 {
+					t.Fatal(op)
+				}
+			}
+		}
+		path = base + "/anthropic/v1/messages"
+		req := httptest.NewRequest("POST", "/v1/messages", strings.NewReader(`{"model":"`+id+`","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+		req.Header.Set("X-Claude-Code-Session-Id", "s")
+		w := httptest.NewRecorder()
+		g.messages(w, req)
+		if w.Code != 200 {
+			t.Fatal("inference", w.Code)
+		}
+		old = id
+	}
+	if g.connect(action{Slot: mimo, Key: "sk-payg"}) != 400 || g.connect(action{Slot: mimo, Variant: "payg", Key: "tp-fixture"}) != 400 {
+		t.Fatal("PAYG accepted")
+	}
+}
+
+func TestMiMoLegacyRouteRequiresReconnect(t *testing.T) {
+	g := newGateway(t.TempDir())
+	g.Providers[mimo] = provider{Keyring: true, Models: []string{"mimo-v2.6-pro"}, Updated: time.Now()}
+	g.vault = func(op, code, key string) (string, bool) { return "tp-previous", true }
+	if !g.loadProviders() {
+		t.Fatal("legacy state")
+	}
+	if g.ready(mimo, g.credential(mimo)) || g.credential(mimo) != "" {
+		t.Fatal("legacy credential reused")
+	}
+	if slot, _ := g.route("omb/mimo/mimo-v2.6-pro"); slot >= 0 {
+		t.Fatal("legacy route active")
+	}
+	g.client.Transport = captureTransport(func(r *http.Request) (*http.Response, error) {
+		t.Fatal("legacy credential dispatched")
+		return nil, nil
+	})
+	b, _ := json.Marshal(action{Op: "enable", Slot: mimo})
+	w := httptest.NewRecorder()
+	g.control(w, httptest.NewRequest("POST", "/control", strings.NewReader(string(b))))
+	if w.Code == 200 || g.ready(mimo, g.credential(mimo)) {
+		t.Fatal("legacy enable")
+	}
+}
+
+func TestCatalogDoesNotBlockOrOverwriteChanges(t *testing.T) {
+	for _, op := range []string{"refresh", "catalog", "connect", "enable"} {
+		t.Run(op, func(t *testing.T) {
+			g := newGateway(t.TempDir())
+			g.keys[cheaper] = "fixture"
+			g.Providers[cheaper].Models = []string{"shared"}
+			g.keys[commandCode] = "fixture"
+			g.Providers[commandCode].Models = []string{"shared"}
+			g.Providers[commandCode].Updated = time.Now()
+			g.Providers[cheaper].Disabled = op == "enable"
+			register(t, g, "s", commandID)
+			started, release := make(chan struct{}), make(chan struct{})
+			g.client.Transport = captureTransport(func(r *http.Request) (*http.Response, error) {
+				body := "{}"
+				if r.Method == "GET" {
+					close(started)
+					<-release
+					body = `{"data":[{"id":"stale","features":["tool-use"],"type":"text","supported_endpoints":["/v1/messages"]}]}`
+				}
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			control := func(a action) int {
+				raw, _ := json.Marshal(a)
+				w := httptest.NewRecorder()
+				g.control(w, httptest.NewRequest("POST", "/control", strings.NewReader(string(raw))))
+				return w.Code
+			}
+			completed := make(chan int, 1)
+			slot := cheaper
+			if op == "catalog" {
+				slot = 0
+			}
+			go func() { completed <- control(action{Op: op, Slot: slot, Key: "replacement"}) }()
+			select {
+			case <-started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("catalog not started")
+			}
+			progress := make(chan int, 1)
+			go func() {
+				if status := send(g, "s", commandID, ""); status != 200 {
+					progress <- status
+					return
+				}
+				progress <- control(action{Op: "disconnect", Slot: cheaper})
+			}()
+			select {
+			case status := <-progress:
+				close(release)
+				if status != 200 {
+					t.Fatal("independent operation blocked", status)
+				}
+			case <-time.After(time.Second):
+				close(release)
+				<-completed
+				<-progress
+				t.Fatal("catalog held the global lock")
+			}
+			status := <-completed
+			if op != "catalog" && status == 200 {
+				t.Fatal("stale operation accepted")
+			}
+			if len(g.Providers[cheaper].Models) != 0 || g.credential(cheaper) != "" {
+				t.Fatal("stale catalog restored disconnected route")
+			}
+		})
+	}
+}
+
+func TestCatalogSupersededByConfiguration(t *testing.T) {
+	for _, op := range []string{"select", "connect"} {
+		t.Run(op, func(t *testing.T) {
+			g := newGateway(t.TempDir())
+			g.keys[hyper] = "old"
+			g.Providers[hyper] = provider{Confirm: true, Catalog: []string{"a", "b"}, Selected: []string{"a"}, Models: []string{"a"}}
+			started, release := make(chan struct{}), make(chan struct{})
+			g.client.Transport = captureTransport(func(r *http.Request) (*http.Response, error) {
+				body := `{"data":[{"id":"b"}]}`
+				if r.Header.Get("X-Api-Key") == "old" {
+					close(started)
+					<-release
+					body = `{"data":[{"id":"a"}]}`
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			refreshed := make(chan bool, 1)
+			go func() { refreshed <- g.refresh(hyper, true) }()
+			select {
+			case <-started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("catalog not started")
+			}
+			raw, _ := json.Marshal(action{Op: op, Slot: hyper, Selected: []string{"b"}, Key: "new"})
+			w := httptest.NewRecorder()
+			g.control(w, httptest.NewRequest("POST", "/control", strings.NewReader(string(raw))))
+			close(release)
+			if <-refreshed || w.Code != 200 || strings.Join(g.Providers[hyper].Models, ",") != "b" {
+				t.Fatal("late refresh replaced the new configuration")
+			}
+			if op == "connect" && g.credential(hyper) != "new" {
+				t.Fatal("late refresh replaced the new credential")
+			}
+		})
 	}
 }

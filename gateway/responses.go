@@ -212,7 +212,7 @@ func (s *gateway) responses(w http.ResponseWriter, r *http.Request) {
 		defer src.Close()
 	}
 	if api != messagesAPI {
-		src = chatReader(src, model, names)
+		src = chatReader(src, model, names, api == responsesAPI)
 		defer src.Close()
 	}
 	respondProviderSSE(w, src, tools, slot, input.Input...)
