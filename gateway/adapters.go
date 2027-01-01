@@ -7,12 +7,19 @@ import (
 	"strings"
 )
 
-func copyAgent(dst, src *http.Request) bool {
+func validAgent(src *http.Request) bool {
 	agent := src.UserAgent()
 	if len(src.Header.Values("User-Agent")) != 1 || agent == "" || len(agent) > 512 || strings.HasPrefix(agent, "Go-http-client/") {
 		return false
 	}
-	dst.Header.Set("User-Agent", agent)
+	return true
+}
+
+func copyAgent(dst, src *http.Request) bool {
+	if !validAgent(src) {
+		return false
+	}
+	dst.Header.Set("User-Agent", src.UserAgent())
 	return true
 }
 
@@ -30,6 +37,8 @@ func (s *gateway) endpoint(slot int, model string, codex bool) (string, protocol
 	switch {
 	case slot == zai && codex:
 		api, path = responsesAPI, "/api/v1/responses"
+	case slot == kimi && codex:
+		api, path = responsesAPI, "/v1/responses"
 	case slot >= len(codes) || slot == stencil || slot == openDesign && !strings.HasPrefix(model, "claude-") || slot == stepfun && strings.HasSuffix(p.Variant, "api"):
 		api, path = chatAPI, "/v1/chat/completions"
 		if slot >= len(codes) {
@@ -70,9 +79,10 @@ func adapt(slot int, api protocol, c capability, body []byte, reasoning json.Raw
 			Type, Name string
 			Serial     bool `json:"disable_parallel_tool_use"`
 		} `json:"tool_choice"`
-		OutputConfig      struct{ Effort string } `json:"output_config"`
-		Thinking          struct{ Type string }
-		Temperature, TopP *float64
+		OutputConfig struct{ Effort string } `json:"output_config"`
+		Thinking     struct{ Type string }
+		Temperature  *float64
+		TopP         *float64 `json:"top_p"`
 	}
 	if json.Unmarshal(body, &request) != nil || request.Max < 0 {
 		return nil, nil
@@ -85,8 +95,14 @@ func adapt(slot int, api protocol, c capability, body []byte, reasoning json.Raw
 		effort.Effort = request.OutputConfig.Effort
 	}
 	level := c.effort(effort.Effort)
-	if request.Thinking.Type == "disabled" {
-		level = ""
+	if request.Thinking.Type == "disabled" || level == "none" {
+		if slot == zai {
+			level = "low"
+		} else if slot == kimi && strings.HasPrefix(request.Model, "k3.1-pro") || slot == minimax && (request.Model == "MiniMax-M4" || request.Model == "MiniMax-M3.1-Flash") {
+			return nil, nil
+		} else {
+			level = ""
+		}
 	}
 	max := request.Max
 	if c.Output > 0 && max > c.Output {
@@ -121,10 +137,10 @@ func adapt(slot int, api protocol, c capability, body []byte, reasoning json.Raw
 			if slot == wafer || slot == deepseek || slot == kimi || slot == zai {
 				raw["thinking"] = json.RawMessage(`{"type":"enabled"}`)
 			}
-		} else if request.Thinking.Type == "disabled" && (slot == deepseek || slot == wafer) {
+		} else if (request.Thinking.Type == "disabled" || effort.Effort == "none" && slices.Contains(c.Efforts, "none")) && (slot == deepseek || slot == wafer || slot == minimax) {
 			raw["thinking"] = json.RawMessage(`{"type":"disabled"}`)
 		}
-		if slot == kimi && strings.HasPrefix(request.Model, "k3.1-pro") || slot == minimax && request.Model == "MiniMax-M4" {
+		if slot == kimi && strings.HasPrefix(request.Model, "k3.1-pro") || slot == minimax && (request.Model == "MiniMax-M4" || request.Model == "MiniMax-M3.1-Flash") {
 			raw["thinking"] = json.RawMessage(`{"type":"adaptive"}`)
 		}
 		out, _ := json.Marshal(raw)
@@ -132,17 +148,26 @@ func adapt(slot int, api protocol, c capability, body []byte, reasoning json.Raw
 	}
 	out := obj{"model": request.Model, "stream": request.Stream}
 	if api == chatAPI {
+		if request.Temperature != nil {
+			out["temperature"] = *request.Temperature
+		}
+		if request.TopP != nil {
+			out["top_p"] = *request.TopP
+		}
 		if max > 0 {
 			out["max_tokens"] = max
 		}
 		if level != "" {
 			out["reasoning_effort"] = level
 		}
-		if request.Stream && slot != stencil {
+		if request.Stream && slot != stencil && slot < len(codes) {
 			out["stream_options"] = obj{"include_usage": true}
 		}
 	} else {
 		out["store"] = false
+		if slot == kimi && strings.HasPrefix(request.Model, "k3.1-pro") && level == "" {
+			level = "high"
+		}
 		if max > 0 {
 			out["max_output_tokens"] = max
 		}
@@ -216,7 +241,7 @@ func adapt(slot int, api protocol, c capability, body []byte, reasoning json.Raw
 		for _, block := range blocks {
 			switch block.Type {
 			case "text":
-				if len(pending) > 0 || len(calls) > 0 {
+				if len(pending) > 0 && turn.Role != "assistant" {
 					return nil, nil
 				}
 				text.WriteString(block.Text)

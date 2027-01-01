@@ -197,7 +197,7 @@ func main() {
 }
 
 type action struct {
-	Claude                    string
+	Claude, Conversation      string
 	Op, Session, Model, Key   string
 	From, Requested, Source   string
 	Slot                      int
@@ -415,6 +415,13 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 		reject(w, 500)
 		return
 	}
+	connected := ""
+	if a.Op == "connect" {
+		if creating {
+			i = len(s.Providers) - 1
+		}
+		connected = s.code(i)
+	}
 	available := make([]bool, len(s.Providers))
 	available[0] = true
 	for i := 1; i < len(s.Providers); i++ {
@@ -428,5 +435,6 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 		state
 		Available []bool
 		PID       int
-	}{s.state, available, os.Getpid()})
+		Connected string `json:",omitempty"`
+	}{s.state, available, os.Getpid(), connected})
 }

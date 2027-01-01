@@ -82,6 +82,16 @@ func connectTerminal(slot string, keyring, configure bool) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
 	defer cancel()
+	if configure {
+		var result struct{ Connected string }
+		if !localControl(ctx, a, &result) || !validCredentialCode(result.Connected) {
+			return 1
+		}
+		if _, err := io.WriteString(os.Stdout, result.Connected); err != nil {
+			return 1
+		}
+		return 0
+	}
 	if !localControl(ctx, a, nil) {
 		return 1
 	}

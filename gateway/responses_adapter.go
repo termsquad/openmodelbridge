@@ -19,6 +19,7 @@ func responseReader(src io.Reader) io.ReadCloser {
 		var calls []string
 		ids := map[string]int{}
 		arguments := map[string]string{}
+		identities := map[string][2]string{}
 		emit := func(delta obj, stop string, usage obj) bool {
 			b, err := json.Marshal(obj{"choices": []obj{{"index": 0, "delta": delta, "finish_reason": stop}}, "usage": usage})
 			if err != nil {
@@ -76,6 +77,7 @@ func responseReader(src io.Reader) io.ReadCloser {
 				ids[item.ID] = len(calls)
 				calls = append(calls, item.ID)
 				arguments[item.ID] = item.Arguments
+				identities[item.ID] = [2]string{item.Call, item.Name}
 				if !emit(obj{"tool_calls": []obj{{"index": ids[item.ID], "type": "function", "id": item.Call, "function": obj{"name": item.Name, "arguments": item.Arguments}}}}, "", nil) {
 					return
 				}
@@ -94,7 +96,7 @@ func responseReader(src io.Reader) io.ReadCloser {
 				}
 			case "response.output_item.done":
 				if event.Item.Type == "function_call" {
-					if _, ok := ids[event.Item.ID]; !ok || event.Item.Arguments != arguments[event.Item.ID] {
+					if _, ok := ids[event.Item.ID]; !ok || event.Item.Arguments != arguments[event.Item.ID] || identities[event.Item.ID] != [2]string{event.Item.Call, event.Item.Name} {
 						return
 					}
 					delete(ids, event.Item.ID)

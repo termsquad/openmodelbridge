@@ -49,7 +49,7 @@ func (s *gateway) configure(i int, p provider) (string, bool) {
 		}
 		return p.Base, true
 	}
-	if p.Base != "" || p.Name != "" || p.NoKey || p.Manual {
+	if p.Base != "" || p.Name != "" || p.NoKey || p.Manual && i != openDesign && i != stepfun {
 		return "", false
 	}
 	if p.Variant == "" || p.Variant == "international" {
@@ -164,6 +164,7 @@ func (p *provider) publish(rows []string) {
 			p.Models = append(p.Models, id)
 		}
 	}
+	p.Selected = slices.Clone(p.Models)
 }
 
 func validSelection(ids []string, catalog []string) bool {
@@ -177,11 +178,12 @@ func validSelection(ids []string, catalog []string) bool {
 
 func (s *gateway) selectModels(a action) bool {
 	p := &s.Providers[a.Slot]
-	if !p.Confirm || !validSelection(a.Selected, nil) || !p.Manual && (p.Catalog == nil || !validSelection(a.Selected, p.Catalog)) {
+	manual := p.Manual && a.Slot != stepfun
+	if !p.Confirm || !validSelection(a.Selected, nil) || !manual && (p.Catalog == nil || !validSelection(a.Selected, p.Catalog)) {
 		return false
 	}
 	p.Selected = a.Selected
-	if p.Manual {
+	if manual {
 		p.publish(a.Selected)
 	} else {
 		p.publish(p.Catalog)
@@ -212,14 +214,14 @@ func (s *gateway) connect(a action) int {
 	if !creating && i >= len(codes) && p.Base == "" {
 		p.Base, p.Name, p.Manual = old.Base, old.Name, old.Manual
 	}
+	if i == alibaba && !strings.HasPrefix(a.Key, "sk-sp-") || i == mimo && !strings.HasPrefix(a.Key, "tp-") && !strings.HasPrefix(a.Key, "ttp-") || i == stencil && !strings.HasPrefix(a.Key, "sk-omp-") {
+		return 400
+	}
 	if !validSelection(p.Selected, nil) || i <= fireworks && (p.Variant != "" || a.Selected != nil) || i >= openDesign && i < len(codes) && s.origins[openDesign] == "" {
 		return 400
 	}
 	origin, ok := s.configure(i, p)
 	if !ok {
-		return 400
-	}
-	if i >= len(codes) && p.Base == "" {
 		return 400
 	}
 	changed := !creating && (p.Base != old.Base || p.Variant != old.Variant)
@@ -228,12 +230,18 @@ func (s *gateway) connect(a action) int {
 	}
 	if !changed && a.Selected == nil {
 		p.Selected = old.Selected
+		if i == openDesign || i == stepfun {
+			p.Manual = old.Manual
+		}
+	}
+	if !changed {
+		p.Updated = old.Updated
 	}
 	if creating || changed {
 		p.Code = s.nextCode(i)
 	}
 	rows := s.catalogAt(i, a.Key, &p, origin)
-	if rows == nil || p.Confirm && !p.Manual && a.Selected != nil && !validSelection(p.Selected, rows) {
+	if rows == nil || p.Confirm && (!p.Manual || i == stepfun) && a.Selected != nil && !validSelection(p.Selected, rows) {
 		return 403
 	}
 	p.publish(rows)

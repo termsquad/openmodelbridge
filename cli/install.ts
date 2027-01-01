@@ -429,16 +429,17 @@ async function chooseModels(data: Snapshot, Slot: number) {
   const catalog = p.Catalog ?? []
   console.log('Select models enabled for your account that support streaming and tool calling.')
   if (p.Selected?.length) console.log('Current selection: ' + p.Selected.join(', '))
-  if (!p.Manual) {
+  const manual = p.Manual && codes[Slot] !== 'step'
+  if (!manual) {
     if (!catalog.length) { console.log('No eligible models returned.'); return }
     for (const [i, id] of catalog.entries()) console.log((i + 1) + '. ' + id)
   }
-  const answer = await ask(p.Manual
+  const answer = await ask(manual
     ? 'Model IDs from your provider console, separated by commas (Enter to keep): '
     : 'Model numbers separated by commas, or all (Enter to keep): ')
   if (!answer) return
   const choices = answer.split(',').map(s => s.trim())
-  const Selected = p.Manual ? choices : answer === 'all' ? catalog : choices.map(s => catalog[Number(s) - 1])
+  const Selected = manual ? choices : answer === 'all' ? catalog : choices.map(s => catalog[Number(s) - 1])
   if (Selected.some(id => !id || !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,180}$/.test(id))) throw Error()
   await control('select', { Slot, Code: p.Code, Selected: [...new Set(Selected)] })
 }
@@ -479,11 +480,12 @@ async function configureProvider(state: Snapshot, Slot: number) {
   }
   if (regions[codes[Slot]] && (!connected || cfg.Variant === undefined)) {
     const choices = regions[codes[Slot]]
-    const value = await ask(choices.map((name, i) => (i + 1) + '. ' + name).join(' · ') + ' (Enter for 1): ')
-    const index = Number(value || '1') - 1
+    const variants = codes[Slot] === 'step' ? ['', 'api', 'china', 'china-api'] : ['', 'china']
+    const previous = variants.indexOf(current.Variant ?? '') + 1
+    const value = await ask(choices.map((name, i) => (i + 1) + '. ' + name).join(' · ') + ' (Enter for ' + previous + '): ')
+    const index = Number(value || previous) - 1
     if (!choices[index]) throw Error()
-    cfg.Variant = ['', 'china'][index]
-    if (codes[Slot] === 'step') cfg.Variant = ['', 'api', 'china', 'china-api'][index]
+    cfg.Variant = variants[index]
   }
   if (custom) {
     cfg.NoKey = (await ask('Use without an API key? [y/N] ')) === 'y'
@@ -492,8 +494,9 @@ async function configureProvider(state: Snapshot, Slot: number) {
   if (codes[Slot] === 'or') console.log('OpenRouter uses your account routing preferences, including internal fallback.')
   if (codes[Slot] === 'ali') console.log('Coding Plan is for interactive coding tools only. Use a dedicated plan key.')
   if (codes[Slot] === 'omp') console.log('Use your personal Stencil API key. Only externally authorized models are available.')
+  let connectedCode: string | undefined
   if (cfg.NoKey) {
-    await control('connect', { Slot, ...cfg })
+    connectedCode = (await control('connect', { Slot, ...cfg })).Connected
   } else {
     checkCredentialMemory()
     const storage = await control<string>('storage', { Slot })
@@ -502,16 +505,19 @@ async function configureProvider(state: Snapshot, Slot: number) {
     console.log(cfg.Keyring ? 'Saved keys use Linux Secret Service.' : 'Memory only. Reconnect after a gateway restart.')
     stdin.pause()
     const result = spawnSync(dir + '/dist/gateway', [dir, '--configure', String(Slot)],
-      { stdio: ['pipe', 'inherit', 'inherit'], input: JSON.stringify(cfg) })
+      { stdio: ['pipe', 'pipe', 'inherit'], input: JSON.stringify(cfg), encoding: 'utf8' })
     if (result.status === 2) return
     if (result.status !== 0) throw Error()
+    connectedCode = result.stdout
   }
   const data = await control('status')
-  const index = Slot || data.Providers.length - 1
+  const index = providerEntries(data).find(x => x.code === connectedCode)?.slot
+  if (!index || Slot && index !== Slot) throw Error()
   await chooseModels(data, index)
   await syncPicker()
   const fresh = await control('status')
-  const entry = providerEntries(fresh).find(x => x.slot === index)!
+  const entry = providerEntries(fresh).find(x => x.slot === index && x.code === connectedCode)
+  if (!entry) throw Error()
   console.log(entry.name + ' · ' + (fresh.Providers[index].Models?.length ?? 0) + ' models in /model.')
 }
 

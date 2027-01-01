@@ -240,10 +240,38 @@ func (s *gateway) messages(w http.ResponseWriter, r *http.Request) {
 		key = s.credential(slot)
 		allowed = s.ready(slot, key)
 	}
+	if allowed && !s.Frozen && binding.Model != "" {
+		previous, _ := s.route(binding.Model)
+		allowed = previous == slot
+	}
+	var payload []byte
+	var names map[string]bool
+	if allowed && slot >= openDesign {
+		if slot == openRouter {
+			for _, field := range []string{"provider", "models", "route", "fallbacks", "plugins", "preset"} {
+				if _, ok := body[field]; ok {
+					s.mu.Unlock()
+					reject(w, 400)
+					return
+				}
+			}
+		}
+
+		body["model"], _ = json.Marshal(model)
+		payload, err = json.Marshal(body)
+		if err == nil {
+			payload, names = adapt(slot, api, caps, payload, nil)
+		}
+		if payload == nil || slot == kimi && !validAgent(r) {
+			s.mu.Unlock()
+			w.Header().Set("X-Should-Retry", "false")
+			http.Error(w, "OpenModelBridge cannot send this request to the selected provider. Check the model, reasoning settings and conversation history.", 400)
+			return
+		}
+	}
 	if allowed && !s.Frozen {
 		if count {
-			previous, _ := s.route(binding.Model)
-			allowed = previous == slot
+			allowed = binding.Model != ""
 		} else {
 			allowed = s.admit(session, id, slot)
 		}
@@ -285,14 +313,6 @@ func (s *gateway) messages(w http.ResponseWriter, r *http.Request) {
 			body["messages"] = history
 		}
 	}
-	if slot == openRouter {
-		for _, field := range []string{"provider", "models", "route", "fallbacks", "plugins", "preset"} {
-			if _, ok := body[field]; ok {
-				reject(w, 400)
-				return
-			}
-		}
-	}
 	if slot == routerPlus && !count {
 		// Limit RouterPlus to its first eligible route for the selected ID.
 		if _, override := body["provider"]; override {
@@ -301,16 +321,10 @@ func (s *gateway) messages(w http.ResponseWriter, r *http.Request) {
 		}
 		body["provider"] = json.RawMessage(`{"allow_fallbacks":false}`)
 	}
-	body["model"], _ = json.Marshal(model)
-	payload, err := json.Marshal(body)
-	if err != nil {
-		reject(w, 400)
-		return
-	}
-	var names map[string]bool
-	if slot >= openDesign {
-		payload, names = adapt(slot, api, caps, payload, nil)
-		if payload == nil {
+	if slot < openDesign {
+		body["model"], _ = json.Marshal(model)
+		payload, err = json.Marshal(body)
+		if err != nil {
 			reject(w, 400)
 			return
 		}

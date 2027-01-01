@@ -10,7 +10,7 @@ import (
 type obj = map[string]any
 
 // Explicit allowlist for the pinned HTTP client. Metadata, cache keys and
-// reasoning preferences are local to Codex and never copied upstream.
+// raw reasoning preferences stay local. The selected adapter maps supported efforts.
 type responseRequest struct {
 	Model         string
 	Instructions  string

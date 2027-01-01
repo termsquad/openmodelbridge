@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
- "strings"
 	"time"
 )
 
@@ -177,7 +177,7 @@ func (s *gateway) credential(i int) string {
 	return s.keys[i]
 }
 func auth(req *http.Request, i int, key string) {
-	if i == cheaper || i == routerPlus || i == hyper || i == openDesign && strings.HasSuffix(req.URL.Path,"/messages") {
+	if i == cheaper || i == routerPlus || i == hyper || i == openDesign && strings.HasSuffix(req.URL.Path, "/messages") {
 		req.Header.Set("X-Api-Key", key)
 	} else if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
@@ -203,12 +203,14 @@ func (s *gateway) fetch(i int, manual bool) bool {
 	}
 	p.Stale = true
 	p.Attempt = time.Now()
-	rows := s.catalog(i, key, p)
+	next := *p
+	rows := s.catalog(i, key, &next)
 	if rows == nil {
 		return false
 	}
-	p.publish(rows)
-	p.Updated = time.Now()
-	p.Stale = false
+	next.publish(rows)
+	next.Updated = time.Now()
+	next.Stale = false
+	*p = next
 	return s.save()
 }

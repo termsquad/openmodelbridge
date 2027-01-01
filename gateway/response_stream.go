@@ -244,6 +244,9 @@ func respondProviderSSE(w http.ResponseWriter, src io.Reader, tools map[string]f
 				item["content"] = []obj{{"type": "output_text", "text": part.String()}}
 			} else {
 				if part.Len() == 0 {
+					if slot >= openDesign {
+						return
+					}
 					part.WriteString("{}")
 				}
 				if !json.Valid([]byte(part.String())) || !strings.HasPrefix(strings.TrimSpace(part.String()), "{") {

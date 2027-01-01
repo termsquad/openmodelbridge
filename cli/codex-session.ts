@@ -196,7 +196,8 @@ export class PairedSession {
     check(p === this.pending && p.ack && p.effective && this.now() < p.expires && !this.active)
     if (p.side === 'external') {
       if (!this.admitted) {
-        await this.control('codex-start', { Source: 'startup', Session: this.ids.external, Model: p.model })
+        await this.control('codex-start', { Source: 'startup', Session: this.ids.external,
+          Conversation: this.ids.native, Model: p.model })
         this.admitted = true
       } else if (p.prepared) await this.change('codex-selection', p)
       this.externalModel = p.model

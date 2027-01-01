@@ -140,6 +140,9 @@ func (s *gateway) catalogAt(slot int, key string, p *provider, origin string) []
 			return nil
 		}
 		auth(req, slot, key)
+		if slot == openCode {
+			req.Header.Set("User-Agent", "OpenModelBridge/1.0")
+		}
 		req.Header.Set("Accept", "application/json")
 		if slot == routerPlus {
 			req.Header.Set("Anthropic-Version", "2023-06-01")
@@ -148,10 +151,16 @@ func (s *gateway) catalogAt(slot int, key string, p *provider, origin string) []
 		if err != nil {
 			return nil
 		}
-		if (res.StatusCode == 404 || res.StatusCode == 405 || res.StatusCode == 501) && slot >= len(codes) {
+		if (res.StatusCode == 404 || res.StatusCode == 405 || res.StatusCode == 501) && (slot >= len(codes) || slot == openDesign || slot == stepfun) && p.Updated.IsZero() {
 			res.Body.Close()
 			p.Manual = true
+			if slot == stepfun {
+				return staticCatalog(slot, p)
+			}
 			p.Confirm = true
+			if p.Selected == nil {
+				return []string{}
+			}
 			return p.Selected
 		}
 		var c struct {

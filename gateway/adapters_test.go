@@ -73,3 +73,39 @@ func TestCustomURLPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestIncompatibleRequestDoesNotConsumeAdmission(t *testing.T) {
+	g, hits := sessionFixture(t)
+	id := "omb/kimi/shared"
+	register(t, g, "s", id)
+	if !g.codexStart("s", id) {
+		t.Fatal("start")
+	}
+	if send(g, "s", id, "") != 400 || codexRequest(g, id, prompt).Code != 400 {
+		t.Fatal("accepted missing client identity")
+	}
+	if *hits != 0 || g.codex["s"].revision != 0 || g.Sessions["s"].Revision != 0 {
+		t.Fatal("consumed admission")
+	}
+}
+
+func TestResponsesToolIdentity(t *testing.T) {
+	stream := `data: {"type":"response.output_item.added","item":{"type":"function_call","id":"i","call_id":"c","name":"read","arguments":""}}
+
+data: {"type":"response.function_call_arguments.delta","item_id":"i","delta":"{}"}
+
+data: {"type":"response.output_item.done","item":{"type":"function_call","id":"i","call_id":"c","name":"read","arguments":"{}"}}
+
+data: {"type":"response.completed","response":{"status":"completed"}}
+
+`
+	for _, name := range []string{"read", "write"} {
+		src := responseReader(strings.NewReader(strings.Replace(stream, `"name":"read","arguments":"{}"`, `"name":"`+name+`","arguments":"{}"`, 1)))
+		var out strings.Builder
+		chatToMessages(&out, src, "model", map[string]bool{"read": true})
+		src.Close()
+		if strings.Contains(out.String(), "tool_use") != (name == "read") {
+			t.Fatal("incorrect tool delivery")
+		}
+	}
+}

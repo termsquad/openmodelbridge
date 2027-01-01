@@ -15,6 +15,7 @@ export type Snapshot = {
   Frozen: boolean
   Available: boolean[]
   PID: number
+  Connected?: string
 }
 export const names = ['Anthropic', 'CheaperInference', 'Command Code', 'RouterPlus', 'Fireworks Nexus',
   'OpenDesign', 'OpenCode Go', 'OMP Pass', 'Z.AI GLM Coding Plan', 'Kimi Code', 'MiniMax Token Plan',

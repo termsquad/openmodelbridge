@@ -83,37 +83,42 @@ export class CodexControls {
     const state = await this.control('status')
     if (state.Frozen) throw Error()
     const entries = providerEntries(state)
-    const lines = entries.map(({ slot: i, name }) => {
-      const item = state.Providers[i]
-      const status = item.Disabled ? 'disabled' : state.Available[i] ? (item.Models?.length ?? 0) + ' models'
-        : item.Keyring ? 'keyring unavailable' : 'offline'
-      return name + ' · ' + status
-    })
-    this.show(lines.join('\n') + '\nUse omb in a separate terminal to connect or rotate a key.',
-      ['Close', ...entries.map(p => p.name)], async name => {
-        const entry = entries.find(p => p.name === name)
-        if (!entry) return
-        const i = entry.slot
-        const options = ['Cancel', 'Connect', 'Refresh', state.Providers[i].Disabled ? 'Enable' : 'Disable', 'Disconnect']
-        this.show(name, options, async action => {
-          if (action === 'Cancel') return
-          if (action === 'Connect') return this.show('Run omb in a separate terminal. Reopen Codex to load new models.')
-          const command = action.toLowerCase() + ' ' + entry.code
-          const apply = async (choice?: string) => {
-            const confirmed = async () => choice === 'Confirm' ? 'yes' : 'no'
-            if (!await manageProvider(command, confirmed, this.control, state)) return
-            await this.sync()
-            const updated = await this.control('status')
-            const status = updated.Providers[i].Disabled ? 'disabled' : updated.Available[i] ? 'enabled' : 'offline'
-            this.show(name + ' is ' + status + '. Reopen Codex to reload the model list.')
-          }
-          if (action === 'Disable' || action === 'Disconnect') {
-            const effect = action === 'Disconnect' ? 'forget the key' : 'keep the key'
-            this.show(action + ' ' + name + ' and ' + effect + '? This affects Claude Code and Codex.',
-              ['Cancel', 'Confirm'], apply)
-          } else await apply()
-        })
+    const page = (offset: number): void => {
+      const current = entries.slice(offset, offset + 4)
+      const lines = current.map(({ slot: i, name }) => {
+        const item = state.Providers[i]
+        const status = item.Disabled ? 'disabled' : state.Available[i] ? (item.Models?.length ?? 0) + ' models'
+          : item.Keyring ? 'keyring unavailable' : 'offline'
+        return name + ' · ' + status
       })
+      this.show(lines.join('\n') + '\nUse omb in a separate terminal to connect or rotate a key.',
+        ['Close', ...current.map(p => p.name), ...(offset + 4 < entries.length ? ['More providers'] : [])], async name => {
+          if (name === 'More providers' && offset + 4 < entries.length) return page(offset + 4)
+          const entry = current.find(p => p.name === name)
+          if (!entry) return
+          const i = entry.slot
+          const options = ['Cancel', 'Connect', 'Refresh', state.Providers[i].Disabled ? 'Enable' : 'Disable', 'Disconnect']
+          this.show(name, options, async action => {
+            if (action === 'Cancel') return
+            if (action === 'Connect') return this.show('Run omb in a separate terminal. Reopen Codex to load new models.')
+            const command = action.toLowerCase() + ' ' + entry.code
+            const apply = async (choice?: string) => {
+              const confirmed = async () => choice === 'Confirm' ? 'yes' : 'no'
+              if (!await manageProvider(command, confirmed, this.control, state)) return
+              await this.sync()
+              const updated = await this.control('status')
+              const status = updated.Providers[i].Disabled ? 'disabled' : updated.Available[i] ? 'enabled' : 'offline'
+              this.show(name + ' is ' + status + '. Reopen Codex to reload the model list.')
+            }
+            if (action === 'Disable' || action === 'Disconnect') {
+              const effect = action === 'Disconnect' ? 'forget the key' : 'keep the key'
+              this.show(action + ' ' + name + ' and ' + effect + '? This affects Claude Code and Codex.',
+                ['Cancel', 'Confirm'], apply)
+            } else await apply()
+          })
+        })
+    }
+    page(0)
   }
 
   async client(m: Settings) {
