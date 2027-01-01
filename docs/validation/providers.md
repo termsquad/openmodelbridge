@@ -18,7 +18,7 @@ The new integrations were checked against the linked documentation on 2027-01-01
 | [Z.AI](https://docs.z.ai/devpack/latest-model) | Messages | [Responses](https://docs.z.ai/devpack/tool/codex) | GLM Coding Plan, international or [China](https://docs.bigmodel.cn/cn/coding-plan/tool/others) | Gateway fixtures |
 | [Kimi Code](https://www.kimi.com/en/help/kimi-code/membership-guide) | Messages | [Responses](https://www.kimi.com/code/docs/en/third-party-tools/codex.html) | Membership key and selected IDs. International or China | Gateway fixtures, client identity |
 | [MiniMax](https://platform.minimax.io/docs/m-plan/faq) | Messages | Messages | Subscription key and selected models. International or [China](https://platform.minimaxi.com/docs/guides/text-generation) | Gateway fixtures |
-| [Xiaomi MiMo](https://mimo.mi.com/platform/docs/en-US/tokenplan/quick-access) | Messages | Messages | Token Plan key, international or China. Confirm access in the returned list | Gateway fixtures |
+| [Xiaomi MiMo](https://mimo.mi.com/platform/docs/en-US/tokenplan/subscription) | Messages | Messages | Token Plan key for Singapore, China or Europe. Confirm access in the returned list | Gateway fixtures |
 | [Alibaba Cloud](https://www.alibabacloud.com/help/en/model-studio/coding-plan) | Messages | Messages | Dedicated Coding Plan key, international or [China](https://help.aliyun.com/en/model-studio/coding-plan). Interactive coding only | Gateway fixtures |
 | [StepFun](https://platform.stepfun.ai/docs/en/guides/developer/integrations/claude-code) | Messages for Step Plan, Chat for API | Same | Subscription or standard API, international or [China](https://platform.stepfun.com/cookbook/claude-key-setup) | Gateway fixtures for Step Plan and regional endpoints |
 | [OpenRouter](https://openrouter.ai/docs/guides/routing/provider-selection) | Messages | Messages | Bearer key, user-filtered catalog and account routing preferences | Gateway fixtures, no routing override |
@@ -37,14 +37,29 @@ Chat means OpenAI-compatible Chat Completions. The Stencil route uses the [Oh My
 - Alibaba restricts Coding Plan to interactive coding tools. Users must follow the plan terms. OpenModelBridge does not inspect prompts to classify tasks. OpenRouter may apply its own internal fallback according to account settings. The bridge never retries through a different provider.
 - The new integrations have no live inference results. The test with the official clients used a synthetic account and local HTTP services. Previous live observations are limited to [CheaperInference with Claude Code](readiness/README.md#manual-retest-on-5558b9b) and [Codex](codex/account-keyring.md).
 
+### PR #4 review cases
+
+- **MiMo Token Plan** tests cover discovery and Messages on `token-plan-sgp.xiaomimimo.com`, `token-plan-cn.xiaomimimo.com` and `token-plan-ams.xiaomimimo.com`. A region change retires the old route. The previous default PAYG connection requires explicit reconnection.
+- **Catalog concurrency** tests pause discovery during automatic refresh, manual refresh, connection and reactivation. A second provider can serve a request while discovery is pending. A disconnect, model selection or key rotation invalidates the pending result. The cache tests cover shared refreshes, expiry, failure and empty catalogs.
+- **Z.AI and Kimi Code** tests verify that Codex receives `response.incomplete` with `max_output_tokens` and usage, including when private reasoning consumes the budget. A truncated stream, an inconsistent terminal event or a partial tool group fails without releasing tools.
+- **[StepFun API](https://platform.stepfun.ai/docs/en/api-reference/chat/chat-completion-create)** tests cover `reasoning` and `reasoning_content` in streamed and JSON replies. Claude receives thinking blocks and Codex receives the text and validated tool calls.
+
 ## Reproduction
 
 Use a clean TermSquad Remote Sandbox per case. The package fixtures isolate networking before launching the clients. The `expanded` case uses two independent custom instances with local mock servers. Codex selected both in its native picker and streamed responses after a context transfer. Claude Code loaded both picker rows and streamed a response from the unauthenticated instance.
 
 ```sh
+termsquad sandbox run -- bash qa/run.sh package
 termsquad sandbox run -- bash qa/run.sh providers
 termsquad sandbox run -- bash qa/run.sh codex-package
 termsquad sandbox run -- bash qa/run.sh expanded
+```
+
+For the review cases, run the focused Go tests inside a disposable guest with Go installed.
+
+```sh
+cd gateway
+go test -race -run 'Test(MiMo|Catalog|Cache|ResponsesTokenLimit|StepFunReasoning|NewProviderContracts)' ./...
 ```
 
 The [CI workflow](../../.github/workflows/ci.yml) builds the project, runs Node tests, Go vet and race-enabled Go tests, and installs the private archive offline. `TestNewProviderContracts` exercises both request formats for all thirteen new providers. `TestCustomLocalChat` exercises local discovery, authentication, non-streaming Claude requests and streaming Codex requests.
@@ -70,3 +85,15 @@ The first provider, package and launcher runs used the working tree based on `96
 | CI commands | `28604624-7de9-4f68-baa3-db2c3a6e2229` | Build, 71 Node tests, race detector, vet and offline installation |
 
 During iteration, the five-slot fixture assertions and a pre-admission validation error failed before correction. The first keyring run stopped on an Ubuntu archive 404. The successful retry refreshed the guest package index before running the fixture. The isolated Codex test initially failed to display the expanded menu. The account build pages the list in groups of four. The confined guest uses the four routes enabled in that build. The rerun included a failure-only screen diagnostic in the disposable guest.
+
+## PR #4 review validation
+
+The focused regressions reproduced all four findings on `0c0627f` in job `a2a35402-c35b-4bfb-aef4-c9c09530b108` (exit 1). The corrected working tree was committed as `cac0e57`. The expanded case ran before the final SSE header and concurrent selection tests were added. The full CI commands covered those additions. All runs used synthetic keys and confirmed cleanup.
+
+| Case | TermSquad job | Exit | Result |
+| --- | --- | --- | --- |
+| CI commands | `799c627e-f5e2-45f3-a5da-8ccb79f31b6f` | 0 | TypeScript and Go build, 71 Node tests, Go vet, race-enabled Go suite, Codex lab tests and offline archive checks |
+| expanded | `1ac5c87e-c004-4e66-8b51-f09a1dafb88c` | 0 | MiMo selector and hidden prompt, two concurrent custom connections and both pinned clients |
+| package | `6d84fc5c-42b8-4cb2-b9bb-eb28601e3b1a` | 0 | Offline installation, launch guards, recovery, removal and restoration |
+| providers | `dd88f05a-b068-4c6b-8ba8-e50d5f5769d0` | 0 | Original four providers, Nexus Auto, native return and idle throughput |
+| update | `6daddcd0-6a5b-4f4d-8b2c-cbc031e7329e` | 0 | Concurrent catalog and status changes, rollback and handoff with independent custom key and selection |

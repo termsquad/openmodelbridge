@@ -65,13 +65,15 @@ When a provider returns the models available to your account, the picker uses th
 | 8 | [Z.AI GLM Coding Plan](https://docs.z.ai/devpack/latest-model) | `zai` | Coding Plan key. Choose Z.AI or BigModel for China. |
 | 9 | [Kimi Code](https://www.kimi.com/en/help/kimi-code/membership-guide) | `kimi` | Kimi Code key. Choose international or China and confirm membership models. Kimi requires the real client identifier. |
 | 10 | [MiniMax Token Plan](https://platform.minimax.io/docs/m-plan/faq) | `mm` | Use the subscription key for your region and confirm your plan’s models. |
-| 11 | [Xiaomi MiMo Token Plan](https://mimo.mi.com/platform/docs/en-US/tokenplan/quick-access) | `mimo` | Use a Token Plan key for the international or China cluster. |
+| 11 | [Xiaomi MiMo Token Plan](https://mimo.mi.com/platform/docs/en-US/tokenplan/subscription) | `mimo` | Choose Singapore (default), China or Europe and use the Token Plan key for that region. |
 | 12 | [Alibaba Cloud Coding Plan](https://www.alibabacloud.com/help/en/model-studio/coding-plan) | `ali` | Dedicated plan key for interactive coding tools. Automated scripts, application backends and batch calls are prohibited. |
 | 13 | [StepFun](https://platform.stepfun.ai/docs/en/step-plan/tool-integrations) | `step` | Select Step Plan or the standard API and the region. The standard API uses pay-as-you-go billing. |
 | 14 | [OpenRouter](https://openrouter.ai/docs/guides/routing/provider-selection) | `or` | Uses your account’s model and routing preferences, including OpenRouter’s internal fallback settings. |
 | 15 | [DeepSeek API](https://api-docs.deepseek.com/guides/anthropic_api/) | `ds` | API key and live model list with Messages capabilities. |
 | 16 | [Charm Hyper](https://next-docs.charm.land/hyper/getting-started.html) | `hyper` | Hyper key and public catalog. Confirm access in `omb`. |
 | 17 | [Wafer Serverless](https://docs.wafer.ai/serverless) | `wafer` | Wafer key and live catalog. Models must support streamed Messages and tool calls. |
+
+For MiMo, `omb` discovers models at `/v1/models` and sends Messages to `/anthropic/v1/messages` on the selected subscription host. If you used the earlier International option, reconnect with `omb`, choose your region and enter a Token Plan key. The old connection stays disabled. To change regions, press `r` and enter the new region’s key. Use `/model` to select the new route in an existing conversation.
 
 Connections are shared. Disabling or disconnecting a provider affects both assistants after confirmation. Use `omb providers` in a terminal to see storage mode, status and model counts. With an external catalog, type `!omb providers` in Codex while idle. Reopen Codex to reload the picker. Access changes take effect at the gateway immediately.
 
