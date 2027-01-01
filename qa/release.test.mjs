@@ -4,6 +4,7 @@ import { channel } from '../scripts/channel.mjs'
 
 test('stable and prerelease channels require the exact matching SemVer tag', () => {
   assert.equal(channel('0.2.0', 'v0.2.0', false), 'latest')
+  assert.equal(channel('0.2.0-beta.1', 'v0.2.0-beta.1', true), 'beta')
   assert.equal(channel('0.2.0-rc.12', 'v0.2.0-rc.12', true), 'next')
   for (const version of ['01.0.0', '1.0', '1.2.3-00', '1.0.0-a..b', '1.2.3+build'])
     assert.throws(() => channel(version, 'v' + version, version.includes('-')))
@@ -20,8 +21,9 @@ test('npm entry point, lockfile and Claude plugin share the OpenModelBridge iden
   const plugin = await json('plugin/.claude-plugin/plugin.json')
   assert.equal(lock.version, pkg.version)
   assert.equal(lock.packages[''].version, pkg.version)
-  assert.equal(channel(pkg.version, 'v' + pkg.version, pkg.version.includes('-')),
-    pkg.version.includes('-') ? 'next' : 'latest')
+  const prerelease = pkg.version.split('-')[1]
+  const expected = prerelease?.split('.')[0] === 'beta' ? 'beta' : prerelease ? 'next' : 'latest'
+  assert.equal(channel(pkg.version, 'v' + pkg.version, Boolean(prerelease)), expected)
   for (const item of [pkg, lock, lock.packages[''], plugin])
     assert.equal(item.name, 'openmodelbridge')
   assert.deepEqual(pkg.bin, { openmodelbridge: 'dist/cli.js' })
