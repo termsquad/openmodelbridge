@@ -13,6 +13,41 @@ import (
 )
 
 type catalogModel struct {
+	Streaming, SupportsStreaming *bool
+	Parameters                   []string `json:"supported_parameters"`
+	Context                      int      `json:"context_length"`
+	Window                       int      `json:"context_window"`
+	Output                       int      `json:"max_output_tokens"`
+	Top                          struct {
+		Output int `json:"max_completion_tokens"`
+	} `json:"top_provider"`
+	Limit        struct{ Context, Output int }
+	Capabilities struct {
+		Tools     struct{ Supported *bool }
+		Reasoning struct {
+			Supported *bool
+			Effort    []string
+		}
+	}
+	Effort struct {
+		Levels  []string `json:"supported_levels"`
+		Default string   `json:"default_level"`
+	}
+	Wafer struct {
+		Context      int `json:"context_length"`
+		Output       int `json:"max_output_tokens"`
+		Capabilities struct {
+			Tools, Reasoning bool
+			Messages         struct {
+				Supported, Streaming, Tools bool
+				ToolStreaming               bool `json:"tool_streaming"`
+			}
+			Effort struct {
+				Efforts []string
+				Default string
+			} `json:"reasoning_effort"`
+		}
+	}
 	ID, Type, Name, Kind string
 	Features, Aliases    []string
 	Endpoints            []string `json:"supported_endpoints"`
@@ -68,8 +103,25 @@ func (m catalogModel) models(slot int) []string {
 	return nil
 }
 
-func (s *gateway) catalog(slot int, key string) []string {
-	endpoint := s.origins[slot] + "/v1/models"
+func (s *gateway) catalog(slot int, key string, p *provider) []string {
+	return s.catalogAt(slot, key, p, s.origins[slot])
+}
+
+func (s *gateway) catalogAt(slot int, key string, p *provider, origin string) []string {
+	if rows := staticCatalog(slot, p); rows != nil {
+		return rows
+	}
+	endpoint := origin + "/v1/models"
+	switch {
+	case slot == openRouter:
+		endpoint += "/user"
+	case slot == deepseek:
+		endpoint = strings.TrimSuffix(origin, "/anthropic") + "/models"
+	case slot == mimo:
+		endpoint = strings.TrimSuffix(origin, "/anthropic") + "/v1/models"
+	case slot >= len(codes):
+		endpoint = origin + "/models"
+	}
 	switch slot {
 	case cheaper:
 		endpoint += "?type=text&streaming=true"
@@ -92,9 +144,15 @@ func (s *gateway) catalog(slot int, key string) []string {
 		if slot == routerPlus {
 			req.Header.Set("Anthropic-Version", "2023-06-01")
 		}
-		res, err := s.client.Do(req)
+		res, err := s.request(slot, req)
 		if err != nil {
 			return nil
+		}
+		if (res.StatusCode == 404 || res.StatusCode == 405 || res.StatusCode == 501) && slot >= len(codes) {
+			res.Body.Close()
+			p.Manual = true
+			p.Confirm = true
+			return p.Selected
 		}
 		var c struct {
 			Data          []catalogModel
@@ -105,6 +163,12 @@ func (s *gateway) catalog(slot int, key string) []string {
 		res.Body.Close()
 		if res.StatusCode != 200 || readErr != nil || len(raw) > 4<<20 || json.Unmarshal(raw, &c) != nil || c.Data == nil {
 			return nil
+		}
+		if slot >= openDesign {
+			if c.NextPageToken != "" || c.Next != "" {
+				return nil
+			}
+			return accountCatalog(slot, p, c.Data)
 		}
 		for _, model := range c.Data {
 			for _, id := range model.models(slot) {

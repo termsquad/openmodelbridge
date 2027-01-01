@@ -53,7 +53,7 @@ try {
   writeFileSync(join(stage, 'npm-shrinkwrap.json'), JSON.stringify(lock) + '\n')
   const { supported, protocol } = await import(pathToFileURL(join(dist, 'compatibility.js')).href)
   writeFileSync(join(dist, 'package.json'), JSON.stringify({
-    type: 'module', version: manifest.version, protocol, plugin: plugin.digest('hex'),
+    type: 'module', version: manifest.version, protocol, providers: 18, plugin: plugin.digest('hex'),
     claude: supported, node: manifest.engines.node, platform: 'linux-x64',
   }))
   execFileSync('npm', ['pack', '--ignore-scripts', '--pack-destination', process.cwd()], {

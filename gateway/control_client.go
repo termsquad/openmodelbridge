@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"strconv"
@@ -42,23 +43,46 @@ func localControl(ctx context.Context, a action, result any) bool {
 	return resp.StatusCode == 200 && (result == nil || json.NewDecoder(resp.Body).Decode(result) == nil)
 }
 
-func connectTerminal(slot string, keyring bool) int {
+func connectTerminal(slot string, keyring, configure bool) int {
 	i, err := strconv.Atoi(slot)
-	if err != nil || i <= 0 || i >= len(codes) || os.Getenv("CLAUDECODE") != "" {
+	if err != nil || i < 0 || !configure && (i == 0 || i >= len(codes)) || os.Getenv("CLAUDECODE") != "" {
 		return 1
 	}
 	protectMemory()
+	a := action{Op: "connect", Slot: i, Keyring: keyring}
+	if configure {
+		// The pipe carries only public setup fields. Read the credential from
+		// the controlling terminal after the parent has stopped reading it.
+		var cfg struct {
+			Name, Base, Code, Variant string
+			Keyring, NoKey, Manual    bool
+		}
+		dec := json.NewDecoder(io.LimitReader(os.Stdin, 4096))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&cfg) != nil || dec.Decode(new(any)) != io.EOF {
+			return 1
+		}
+		a.Name, a.Base, a.Code, a.Variant = cfg.Name, cfg.Base, cfg.Code, cfg.Variant
+		a.Keyring, a.NoKey, a.Manual = cfg.Keyring, cfg.NoKey, cfg.Manual
+		if i == 0 && cfg.Base == "" || i > 0 && cfg.Code == "" {
+			return 1
+		}
+	}
 	key, ok := hiddenInput()
 	if !ok {
 		return 1
 	}
 	defer clear(key)
-	if len(key) == 0 {
+	if len(key) == 0 && !a.NoKey {
 		return 2
+	}
+	if len(key) > 0 {
+		a.Key = string(key)
+		a.NoKey = false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
 	defer cancel()
-	if !localControl(ctx, action{Op: "connect", Slot: i, Key: string(key), Keyring: keyring}, nil) {
+	if !localControl(ctx, a, nil) {
 		return 1
 	}
 	return 0

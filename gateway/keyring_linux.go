@@ -20,8 +20,8 @@ const (
 
 // Only the account gateway can contact the standard local user bus. Never
 // inherit an address, loader settings or a provider environment from a caller.
-func keyring(op string, i int, key string) (string, bool) {
-	if labBuild || pairHome != "@account" || codexHome != "" || i <= native || i >= len(codes) {
+func keyring(op string, code string, key string) (string, bool) {
+	if labBuild || pairHome != "@account" || codexHome != "" || !validCredentialCode(code) {
 		return "", false
 	}
 	uid := os.Getuid()
@@ -65,7 +65,7 @@ func keyring(op string, i int, key string) (string, bool) {
 		var reply struct{ Data json.RawMessage }
 		return ok && json.Unmarshal(out, &reply) == nil && json.Unmarshal(reply.Data, result) == nil
 	}
-	attrs := []string{"application", "openmodelbridge", "provider", codes[i]}
+	attrs := []string{"application", "openmodelbridge", "provider", code}
 	search := func() (string, bool) {
 		var items [][]string
 		if !query(&items, append([]string{"call", service, root, "org.freedesktop.Secret.Service", "SearchItems", "a{ss}", "2"}, attrs...)...) ||
@@ -114,7 +114,7 @@ func keyring(op string, i int, key string) (string, bool) {
 			remaining, ok := search()
 			return "", ok && remaining == ""
 		}
-		_, ok := run(secretTool, key, append([]string{"store", "--label=OpenModelBridge " + codes[i]}, attrs...)...)
+		_, ok := run(secretTool, key, append([]string{"store", "--label=OpenModelBridge " + code}, attrs...)...)
 		if !ok {
 			return "", false
 		}

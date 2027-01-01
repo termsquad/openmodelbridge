@@ -62,11 +62,17 @@ func (s *gateway) switchModel(a action) bool {
 	// Only the registered source may be historical. A destination must
 	// always resolve in the current catalog, including at selection time.
 	if from < 0 && a.Source == "picker" && known && old.Model == a.From {
-		for i := 1; i < len(codes); i++ {
-			if id, ok := strings.CutPrefix(a.From, "omb/"+codes[i]+"/"); ok && validID.MatchString(id) {
+		for i := 1; i < len(s.Providers); i++ {
+			if id, ok := strings.CutPrefix(a.From, "omb/"+s.code(i)+"/"); ok && s.code(i) != "" && validID.MatchString(id) {
 				from = i
 				break
 			}
+		}
+	}
+	if from < 0 && a.Source == "picker" && known && old.Model == a.From {
+		code, id, ok := strings.Cut(strings.TrimPrefix(a.From, "omb/"), "/")
+		if ok && strings.HasPrefix(a.From, "omb/") && validCredentialCode(code) && validID.MatchString(id) {
+			from = len(s.Providers)
 		}
 	}
 	to, _ := s.route(a.Model)

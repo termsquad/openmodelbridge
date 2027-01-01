@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sync"
+ "strings"
 	"time"
 )
 
@@ -17,20 +19,37 @@ const (
 	commandCode
 	routerPlus
 	fireworks
+	openDesign
+	openCode
+	stencil
+	zai
+	kimi
+	minimax
+	mimo
+	alibaba
+	stepfun
+	openRouter
+	deepseek
+	hyper
+	wafer
 )
 
-var codes = [...]string{"native", "ci", "cc", "rp", "fw"}
+var codes = [...]string{"native", "ci", "cc", "rp", "fw", "od", "oc", "omp", "zai", "kimi", "mm", "mimo", "ali", "step", "or", "ds", "hyper", "wafer"}
 var validID = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,180}$")
 var validSession = regexp.MustCompile("^[A-Za-z0-9-]{1,128}$")
 var validKey = regexp.MustCompile("^[!-~]+$")
 
 type provider struct {
-	Models   []string
-	Updated  time.Time
-	Attempt  time.Time
-	Keyring  bool
-	Stale    bool
-	Disabled bool
+	Code, Name, Base, Variant string                `json:",omitempty"`
+	NoKey, Manual, Confirm    bool                  `json:",omitempty"`
+	Selected, Catalog         []string              `json:",omitempty"`
+	Details                   map[string]capability `json:",omitempty"`
+	Models                    []string
+	Updated                   time.Time
+	Attempt                   time.Time
+	Keyring                   bool
+	Stale                     bool
+	Disabled                  bool
 }
 type record struct {
 	last       speed
@@ -41,33 +60,41 @@ type record struct {
 	Verified   bool
 }
 type state struct {
-	Providers [len(codes)]provider
+	Providers []provider
+	NextRoute uint64 `json:",omitempty"`
 	Sessions  map[string]record
 	Frozen    bool
 }
 type gateway struct {
 	state
-	updates *updates
-	mu      sync.Mutex
-	dir     string
-	origins [len(codes)]string
-	keys    [len(codes)]string
-	vault   func(string, int, string) (string, bool)
-	client  http.Client
-	pending map[string]proposal
-	fresh   map[string]startup
-	grant   string
-	active  int
-	codex   map[string]*codexThread
+	updates           *updates
+	mu                sync.Mutex
+	dir               string
+	origins, defaults []string
+	keys              []string
+	vault             func(string, string, string) (string, bool)
+	client            http.Client
+	pending           map[string]proposal
+	fresh             map[string]startup
+	grant             string
+	active            int
+	codex             map[string]*codexThread
 
 	codexGuest bool
 }
 
 func newGateway(dir string) *gateway {
-	return &gateway{dir: dir, pending: make(map[string]proposal), fresh: make(map[string]startup), state: state{Sessions: map[string]record{}},
-		origins: [len(codes)]string{"https://api.anthropic.com", "https://api.cheaperinference.com", "https://api.commandcode.ai/provider", "https://api.routerplus.com", "https://api.fireworks.ai/inference"},
+	g := &gateway{dir: dir, pending: make(map[string]proposal), fresh: make(map[string]startup), state: state{Sessions: map[string]record{}, Providers: make([]provider, len(codes))}, keys: make([]string, len(codes)),
+		origins: []string{"https://api.anthropic.com", "https://api.cheaperinference.com", "https://api.commandcode.ai/provider", "https://api.routerplus.com", "https://api.fireworks.ai/inference",
+			"https://amr-link.open-design.ai", "https://opencode.ai/inference/go", "https://cloud.stencil.so",
+			"https://api.z.ai", "https://api.kimi.ai/coding", "https://api.minimax.io/anthropic",
+			"https://api.xiaomimimo.com/anthropic", "https://coding-intl.dashscope.aliyuncs.com/apps/anthropic",
+			"https://api.stepfun.ai/step_plan", "https://openrouter.ai/api", "https://api.deepseek.com/anthropic",
+			"https://hyper.charm.land", "https://pass.wafer.ai"},
 		client: http.Client{Timeout: 10 * time.Minute, Transport: &http.Transport{MaxIdleConnsPerHost: 12, IdleConnTimeout: 60 * time.Second},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	g.defaults = slices.Clone(g.origins)
+	return g
 }
 
 // No third destination is available during two-provider validation.
@@ -101,12 +128,12 @@ func (s *gateway) route(id string) (int, string) {
 	if id == "claude-sonnet-5-6" || id == "claude-sonnet-4-6" || id == "claude-opus-4-6" || id == "claude-haiku-4-5-20251001" {
 		return 0, id
 	}
-	for i := 1; i < len(codes); i++ {
-		if s.origins[i] == "" {
+	for i := 1; i < len(s.Providers); i++ {
+		if s.origins[i] == "" || s.code(i) == "" {
 			continue
 		}
 		for _, m := range s.Providers[i].Models {
-			if "omb/"+codes[i]+"/"+m == id {
+			if "omb/"+s.code(i)+"/"+m == id {
 				return i, m
 			}
 		}
@@ -117,7 +144,7 @@ func (s *gateway) route(id string) (int, string) {
 // Record ownership before writing outside state.json. After an interrupted
 // store, disconnect and uninstall can still find the item without routing it.
 func (s *gateway) storeCredential(i int, key string) bool {
-	mode, ok := s.vault("probe", i, "")
+	mode, ok := s.vault("probe", s.code(i), "")
 	if !ok || mode != "keyring" {
 		return false
 	}
@@ -131,17 +158,17 @@ func (s *gateway) storeCredential(i int, key string) bool {
 	// Once the helper starts, even a nonzero exit can follow a committed
 	// write. Keep the disabled reference until success or explicit removal.
 	s.keys[i] = ""
-	_, ok = s.vault("store", i, key)
+	_, ok = s.vault("store", s.code(i), key)
 	return ok
 }
 
 func (s *gateway) credential(i int) string {
 	p := s.Providers[i]
-	if s.origins[i] == "" || p.Disabled {
+	if s.origins[i] == "" || p.Disabled || p.NoKey {
 		return ""
 	}
 	if p.Keyring {
-		v, ok := s.vault("lookup", i, "")
+		v, ok := s.vault("lookup", s.code(i), "")
 		if !ok || len(v) > 4096 || !validKey.MatchString(v) {
 			return ""
 		}
@@ -150,9 +177,9 @@ func (s *gateway) credential(i int) string {
 	return s.keys[i]
 }
 func auth(req *http.Request, i int, key string) {
-	if i == cheaper || i == routerPlus {
+	if i == cheaper || i == routerPlus || i == hyper || i == openDesign && strings.HasSuffix(req.URL.Path,"/messages") {
 		req.Header.Set("X-Api-Key", key)
-	} else {
+	} else if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 }
@@ -171,16 +198,16 @@ func (s *gateway) fetch(i int, manual bool) bool {
 		return false
 	}
 	key := s.credential(i)
-	if key == "" {
+	if !s.ready(i, key) {
 		return false
 	}
 	p.Stale = true
 	p.Attempt = time.Now()
-	rows := s.catalog(i, key)
+	rows := s.catalog(i, key, p)
 	if rows == nil {
 		return false
 	}
-	p.Models = rows
+	p.publish(rows)
 	p.Updated = time.Now()
 	p.Stale = false
 	return s.save()
