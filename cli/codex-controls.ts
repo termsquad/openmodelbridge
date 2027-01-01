@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { providerEntries, render, type Settings, type Snapshot, type Speed } from './config.js'
+import { externalSlots, providerEntries, render, type Settings, type Snapshot, type Speed } from './config.js'
 import { manageProvider } from './providers.js'
+import { codexGuest } from './platform.js'
 
 type Terminal = { thread: string, model: string, idle: boolean }
 type Action = (answer: string) => Promise<void>
@@ -82,7 +83,7 @@ export class CodexControls {
   private async providers() {
     const state = await this.control('status')
     if (state.Frozen) throw Error()
-    const entries = providerEntries(state)
+    const entries = providerEntries(state, codexGuest ? externalSlots.slice(0, 4) : externalSlots)
     const page = (offset: number): void => {
       const current = entries.slice(offset, offset + 4)
       const lines = current.map(({ slot: i, name }) => {
