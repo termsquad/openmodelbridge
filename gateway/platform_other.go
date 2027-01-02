@@ -14,4 +14,3 @@ func exclusive(string) (*os.File, error)                            { return nil
 func exchange(string, string) error                                 { return os.ErrInvalid }
 func keyring(action string, code string, key string) (string, bool) { return "", false }
 func protectMemory()                                                { os.Exit(1) }
-func hiddenInput() ([]byte, bool)                                   { return nil, false }

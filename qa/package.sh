@@ -20,7 +20,10 @@ npm install --prefix "$lab/consumer" --omit=optional --ignore-scripts --no-audit
 du -sh "$lab/consumer/node_modules"
 mkdir "$lab/standalone"
 cp qa/package.py qa/update.py "$lab/"
-if [[ ${2:-package} == migration ]]; then
+if [[ ${2:-package} == protected || ${2:-package} == blocked ]]; then
+  sed -i '/^setup()$/,$d' "$lab/package.py"
+  cat "qa/$2.py" >> "$lab/package.py"
+elif [[ ${2:-package} == migration ]]; then
   mkdir "$lab/old"
   case "${3:-0.1.0-experimental.9}" in
     0.1.0-experimental.9) integrity='nr9zeIBBEGRQHWq/93bHWu2xEfXiJD0Ns4oKFWveuMQgEdqdC5f8w8DyjgdGiIGBejSLu2PYbIvAuuF9el5gTA==' ;;

@@ -11,7 +11,6 @@ import {
   lstatSync,
 } from 'node:fs'
 import { join, isAbsolute } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { existsSync, readFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { accountBuild } from './target.js'
 import { homedir, networkInterfaces, userInfo } from 'node:os'
@@ -38,9 +37,8 @@ export const privatePair = accountBuild || Boolean(pairHome)
 function accountHome(path: string) {
   return /^\/home\/[a-zA-Z0-9._-]+$/.test(path) && userInfo().homedir === path
 }
-export function cleanPair(path: string, bound: string, env: NodeJS.ProcessEnv, swap: boolean) {
+export function cleanPair(path: string, bound: string, env: NodeJS.ProcessEnv) {
   return (
-    !swap &&
     (accountBuild ? accountHome(path) : /^\/tmp\/omb\.[a-zA-Z0-9]+\/home$/.test(path) && path === bound) &&
     !Object.keys(env).some((k) => {
       // Setup checks the new launcher with the dedicated profile already selected.
@@ -52,18 +50,9 @@ export function cleanPair(path: string, bound: string, env: NodeJS.ProcessEnv, s
   )
 }
 
-function unsafeSwap() {
-  const rows = readFileSync('/proc/swaps', 'utf8').trim().split('\n')
-  if (rows.length === 1 && rows[0].trim().split(/\s+/).join(' ') === 'Filename Type Size Used Priority')
-    return false
-  if (!accountBuild) return true
-  const gateway = fileURLToPath(new URL('./gateway', import.meta.url))
-  return spawnSync(gateway, ['--check-memory'], { stdio: 'ignore', timeout: 3000 }).status !== 0
-}
-
 export function checkPairShell() {
-  if (privatePair && !cleanPair(home, pairHome, process.env, unsafeSwap()))
-    throw Error('Activation blocked. Use the dedicated profile, no inherited provider settings and no disk-backed or unverified swap.')
+  if (privatePair && !cleanPair(home, pairHome, process.env))
+    throw Error('Activation blocked. Use the dedicated profile without inherited provider settings.')
 }
 
 const runtime = '/run/user/' + process.getuid?.()
@@ -134,9 +123,6 @@ export function checkPlatform() {
     throw Error('Activation blocked. Check Bash, flock, Bubblewrap, unprivileged namespaces, socat and OpenSSL.')
   }
 }
-export function checkCredentialMemory() {
-  if (unsafeSwap()) throw Error('Credentials require no swap or verified RAM-only zram.')
-}
 export function profile(before: Settings) {
   const identity = [
     dir,
@@ -165,9 +151,7 @@ export function profile(before: Settings) {
     ...(privatePair ? { forceLoginMethod: 'claudeai', model: 'claude-sonnet-5-6' } : {}),
     env: {
       ANTHROPIC_BASE_URL: 'https://127.0.0.1:19003',
-      NODE_EXTRA_CA_CERTS: dir + '/service.crt',
-      CLAUDE_CODE_CLIENT_CERT: dir + '/client.crt',
-      CLAUDE_CODE_CLIENT_KEY: dir + '/client.key',
+      NODE_EXTRA_CA_CERTS: dir + '/identity/service.crt',
     },
     permissions: {
       ...before.permissions,

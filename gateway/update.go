@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"golang.org/x/mod/semver"
+	"golang.org/x/sys/unix"
 )
 
 const npmRegistry = "https://registry.npmjs.org"
@@ -76,6 +77,8 @@ type health struct {
 }
 
 type updates struct {
+	recovery                    bool
+	agent                       *agent
 	listener                    *gatedListener
 	lock                        *os.File
 	dir, registry, current      string
@@ -173,7 +176,7 @@ func (u *updates) schedule(delay time.Duration) {
 	})
 }
 
-var distFile = regexp.MustCompile("^package/dist/([a-zA-Z0-9_-]+[.]js|gateway|package[.]json)$")
+var distFile = regexp.MustCompile("^package/dist/([a-zA-Z0-9_-]+[.]js|gateway|protected|package[.]json)$")
 var codexFile = regexp.MustCompile("^package/dist/(codex-guest[.](mjs|py)|ws/(LICENSE|package[.]json|index[.]js|lib/[a-zA-Z0-9_-]+[.]js))$")
 var pluginFile = regexp.MustCompile(`^package/plugin/([.]claude-plugin/plugin[.]json|hooks/(hooks[.]json|[A-Za-z0-9_-]+[.]js))$`)
 
@@ -265,6 +268,15 @@ func stage(dir string, pkg release, data []byte, claude string) error {
 	// The installed validator checks the new digest against the extracted
 	// files and runs Claude's plugin checks before the runtime can be swapped.
 	expected.Plugin = candidate.Plugin
+	if _, err := os.Stat(filepath.Join(next, "protected")); err != nil {
+		return bad
+	}
+	if _, err := os.Stat(filepath.Join(next, "claude-transport.js")); err != nil {
+		return bad
+	}
+	if _, err := os.Stat(filepath.Join(next, "migrate-transport.js")); err != nil {
+		return bad
+	}
 	if candidate != expected || candidate.Plugin == "" {
 		return bad
 	}
@@ -408,9 +420,12 @@ func (s *gateway) applyUpdate(ctx context.Context, version, claude string) strin
 				return "invalid"
 			}
 		}
-		keys = keys[:5]
+		if len(keys) < 5 {
+			s.mu.Unlock()
+			return "invalid"
+		}
 	}
-	if !u.handoff(ctx, keys, version, node) {
+	if !u.handoff(ctx, version, node) {
 		s.mu.Unlock()
 		return "rollback"
 	}
@@ -421,8 +436,23 @@ func (s *gateway) applyUpdate(ctx context.Context, version, claude string) strin
 
 // The existing process owns the listener, lock and RAM keys until the new
 // executable validates its state and TLS configuration. No secret crosses HTTP.
-func (u *updates) handoff(ctx context.Context, keys []string, version, node string) bool {
-	if exec.CommandContext(ctx, node, "candidate/cli.js", "--help").Run() != nil {
+func (u *updates) handoff(ctx context.Context, version, node string) bool {
+	renewal := node == ""
+	if !renewal && exec.CommandContext(ctx, node, "candidate/cli.js", "--help").Run() != nil {
+		return false
+	}
+	if u.agent == nil {
+		// Exclusive maintenance with no live credentials or listener.
+		if ctx.Err() != nil || exchange("dist", "candidate") != nil {
+			return false
+		}
+		reported, err := exec.CommandContext(ctx, node, "dist/cli.js", "--version").Output()
+		if err == nil && strings.TrimSpace(string(reported)) == version {
+			return true
+		}
+		if exchange("dist", "candidate") != nil {
+			os.Exit(1)
+		}
 		return false
 	}
 	// Passing an ExtraFile through exec can clear O_NONBLOCK on the
@@ -451,8 +481,17 @@ func (u *updates) handoff(ctx context.Context, keys []string, version, node stri
 	if err != nil {
 		return false
 	}
-	cmd := exec.Command("./candidate/gateway", cwd, "--handoff-v2")
-	cmd.ExtraFiles = []*os.File{socket, u.lock}
+	sender, receiver, err := pair(unix.SOCK_SEQPACKET)
+	if err != nil {
+		return false
+	}
+	defer sender.Close()
+	defer receiver.Close()
+	cmd := exec.Command("./candidate/gateway", cwd, "--handoff-v3")
+	if renewal {
+		cmd = exec.Command("./dist/gateway", cwd, "--renew")
+	}
+	cmd.ExtraFiles = []*os.File{socket, u.lock, receiver}
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		return false
@@ -466,12 +505,13 @@ func (u *updates) handoff(ctx context.Context, keys []string, version, node stri
 	if cmd.Start() != nil {
 		return false
 	}
+	receiver.Close()
 	swapped := false
 	defer func() {
 		if !committed {
 			cmd.Process.Kill()
 			cmd.Wait()
-			if swapped && exchange("dist", "candidate") != nil {
+			if swapped && (!activate(u.agent.root) || !renewal && exchange("dist", "candidate") != nil) {
 				// Never delete a possible rollback copy on filesystem failure.
 				os.Exit(1)
 			}
@@ -480,7 +520,12 @@ func (u *updates) handoff(ctx context.Context, keys []string, version, node stri
 	ready := make(chan bool, 1)
 	go func() {
 		var response [1]byte
-		if json.NewEncoder(input).Encode(keys) != nil {
+		var request [1]byte
+		if _, err := io.ReadFull(output, request[:]); err != nil || request[0] != 1 {
+			ready <- false
+			return
+		}
+		if _, ok := u.agent.call([]byte("T"), sender); !ok {
 			ready <- false
 			return
 		}
@@ -497,15 +542,17 @@ func (u *updates) handoff(ctx context.Context, keys []string, version, node stri
 	case <-time.After(5 * time.Second):
 		return false
 	}
-	if ctx.Err() != nil || exchange("dist", "candidate") != nil {
+	if ctx.Err() != nil || !renewal && exchange("dist", "candidate") != nil {
 		return false
 	}
 	swapped = true
 	// Exercise the permanent path after exchange, while the old process
 	// still owns the listener and new launches are excluded.
-	reported, err := exec.CommandContext(ctx, node, "dist/cli.js", "--version").Output()
-	if err != nil || strings.TrimSpace(string(reported)) != version || ctx.Err() != nil {
-		return false
+	if !renewal {
+		reported, err := exec.CommandContext(ctx, node, "dist/cli.js", "--version").Output()
+		if err != nil || strings.TrimSpace(string(reported)) != version || ctx.Err() != nil {
+			return false
+		}
 	}
 	if _, err = input.Write([]byte{1}); err != nil {
 		return false
@@ -532,5 +579,33 @@ func (u *updates) handoff(ctx context.Context, keys []string, version, node stri
 		}
 	case <-probe.Done():
 	}
+	if committed {
+		os.RemoveAll(u.agent.root)
+	}
 	return committed
+}
+
+// Renew only while idle. The same handoff validates the replacement and
+// transfers the unlock state before the old generation is retired.
+func (s *gateway) renew() {
+	u := s.updates
+	if !u.applying.CompareAndSwap(false, true) {
+		time.AfterFunc(time.Hour, s.renew)
+		return
+	}
+	defer u.applying.Store(false)
+	lock, err := exclusive(u.dir)
+	if err == nil {
+		defer lock.Close()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if !s.Frozen && s.active == 0 && !u.standby.Load() {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			if u.handoff(ctx, u.current, "") {
+				os.Exit(0)
+			}
+		}
+	}
+	time.AfterFunc(time.Hour, s.renew)
 }

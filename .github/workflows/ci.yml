@@ -29,6 +29,11 @@ jobs:
         run: npm run build
       - name: Launcher, routing and security regressions
         run: |
+          gcc -O2 -Wall -Werror -o /tmp/omb-locked qa/locked.c gateway/native/memory.c -lssl -lcrypto
+          gcc -O2 -Wall -Werror -o /tmp/omb-vault qa/vault.c gateway/native/memory.c gateway/native/vault.c -lcrypto
+          /tmp/omb-locked
+          /tmp/omb-vault
+          if (ulimit -l 0 && dist/protected check); then exit 1; fi
           node --test qa/*.test.mjs
           cd gateway
           go vet ./...
@@ -43,6 +48,7 @@ jobs:
           cd "$consumer"
           test "$(npx --offline openmodelbridge --version)" = "$version"
           test -x node_modules/openmodelbridge/dist/gateway
+          test -x node_modules/openmodelbridge/dist/protected
           test -f node_modules/openmodelbridge/dist/plugin.js
           test -f node_modules/openmodelbridge/plugin/hooks/hooks.json
           test -f node_modules/openmodelbridge/plugin/hooks/register.js

@@ -8,7 +8,7 @@ The npm package supports **native Linux x64** with **Claude Code 2.1.354**, **Co
 
 - Use a dedicated, unprivileged account with its real home under `/home`. Use a clean terminal without inherited provider credentials, endpoint overrides or a custom `CLAUDE_CONFIG_DIR`.
 - Install Node.js 22.15 or later in the 22.x series, or Node.js 24 or later, plus npm, OpenSSL, socat, util-linux `flock`, Bubblewrap and Bash with `mapfile -d` at `/bin/bash`.
-- Bubblewrap needs working unprivileged user and network namespaces. Swap must be off or use verified RAM-only zram without a backing device. Setup rejects disk-backed or unknown swap. Keep host security controls in place.
+- Bubblewrap needs working unprivileged user and network namespaces. Disk swap can stay enabled. The native helper needs OpenSSL 3 and enough locked memory for each process. If Linux refuses the lock, setup and local maintenance remain available. The helper blocks credential entry and authenticated requests.
 - Run `npx openmodelbridge setup` from a clean directory without project-level overrides. Setup checks for conflicting policies. The package includes the compiled gateway and needs no compiler, administrator privileges or TermSquad account.
 
 For compatible installations, close both assistants and use [`omb update`](updates.md#updating-an-existing-installation). This includes the previously published previews. For an incompatible private build or the former OpenCCModels package, use its original archive for removal.
@@ -48,7 +48,7 @@ Use `omb codex off` to return to the original `~/.codex` profile on the next lau
 
 ## Connecting providers
 
-Run `omb` in a private terminal and enter a number, name or short code. Choose the region and access type that match your key. Wait for `API key (hidden)` before typing it. An empty entry keeps the current key. Reopen `omb` to connect another provider.
+Run `omb` in a private terminal and enter a number, name or short code. On the first connection, create and confirm one passphrase for all providers. Choose the region and access type that match your key. Wait for `API key (hidden)` before typing it. An empty entry keeps the current key. Reopen `omb` to connect another provider.
 
 When a provider returns the models available to your account, the picker uses that list. When only a general catalog is available, select the models included in your subscription. To change the selection, reopen `omb`, choose the provider and press `m`. The selection survives restarts. A model removed from the catalog requires a new selection if it returns.
 
@@ -107,12 +107,14 @@ A new URL, region or access type creates a new route and requires fresh credenti
 
 ### Key storage
 
-The hidden prompt runs in a short-lived Go process with core dumps disabled. It sends the key to the gateway over authenticated loopback. Node receives only status information. Never enter a key in a conversation or command argument.
+Run `omb unlock` once after a gateway or system restart. Reopen Codex to reload the catalog. Claude and Codex sessions share the unlocked gateway. Keep the passphrase somewhere safe. Losing it prevents recovery of the encrypted keys.
 
-- **Linux keyring** requires an unlocked, persistent default Secret Service collection, `/usr/bin/secret-tool`, `/usr/bin/busctl` and the standard session bus at `/run/user/<uid>/bus`. Use a trusted, password-protected keyring. If you see **Keyring unavailable**, unlock it, run `omb providers` and reopen Codex.
-- **Memory only** applies to new connections without the required tools or session bus. Reconnect after the gateway exits. To move a temporary key to a working keyring, enter it again in `omb`. An upgrade never copies it to persistent storage automatically.
+- **Linux keyring** uses an unlocked persistent Secret Service collection, `secret-tool`, `busctl` and the standard user bus. Unlock the collection when required. An unavailable collection keeps its existing storage assignment.
+- **Encrypted file** is the default on a server without Secret Service. OpenModelBridge writes `~/.local/share/openmodelbridge/credentials.enc` with mode `0600` using an atomic replacement. Both destinations store the same encrypted records. The passphrase stays out of the file and keyring.
 
-If a keyring write cannot be confirmed, the provider stays disabled. Retry with `omb` or disconnect it to clear the entry. Disconnecting and uninstalling remove saved entries. Unlock the keyring first and repeat the same command after an interruption.
+A protected native process handles the hidden prompt, key derivation and encryption. It uses PBKDF2-HMAC-SHA256 with 600,000 iterations and a random salt to protect a random master key. AES-256-GCM protects individual keys and authenticates the provider route and destination. The master key stays in locked memory until the gateway stops. Disconnect removes the saved entry. Disable keeps it.
+
+For older keyring entries, `omb unlock` migrates the existing keys when the host has no swap or only verified RAM-backed zram and the policy stays stable. Disk swap or unknown backing leaves those entries pending. The new encrypted entry must pass verification before the legacy item is removed.
 
 ## Status line
 
@@ -136,6 +138,7 @@ Cache usage and token counts come from Claude Code. The input total includes cac
 
 - **Context leaves your machine.** The gateway runs on loopback. The selected provider receives your request, which can include earlier instructions, messages, code and tool results. OpenModelBridge runs no remote relay.
 - **Credentials stay separate.** Each assistant manages its own sign-in. The local gateway forwards Claude’s live subscription authorization only to Anthropic. External requests carry the selected provider’s key. See [key storage](#key-storage).
+- **Swap protection covers OpenModelBridge processes.** The helper disables core dumps and locks existing writable memory and future mappings before handling secrets. It keeps private mTLS identities and authorization headers out of Node and Go. The original assistants, terminal, host, hypervisor, hibernation images and snapshots have their own security boundaries. A compromised provider can reflect content in its response.
 - **Use trusted projects.** Unrestricted hooks, host-capable plugins, MCP servers, bypass modes and arbitrary programs running as your account fall outside the tested protections. The sandbox can limit network-dependent tools. External turns may require manual tool approval even in Auto Mode.
 - **Resume the original conversation.** Forks and branches are unsupported. In Claude Code, an unverified session ID, a missing startup hook or a gateway restart before the first turn can block inference. Start a fresh session if the original cannot be verified.
 - **Returning to Claude.** The gateway can omit unsigned reasoning from completed external turns in the outgoing copy. Saved history, signed reasoning, visible replies and tool exchanges stay intact. If that would empty a message or change an unfinished tool turn, the request stops. Finish the turn with the previous provider or start a new conversation.
@@ -154,6 +157,6 @@ Routing pauses during review. If a conversation needs migration, turn the integr
 
 ## Building from source
 
-In an isolated Linux development environment, use Node.js, npm and Go 1.22 or later. Run `npm ci --omit=optional --ignore-scripts` followed by `npm run pack:linux` for a private test archive. The default source build stays inactive. A raw root-level `npm pack` is unsuitable for installation.
+In an isolated Linux development environment, use Node.js, npm and Go 1.22 or later, GCC and OpenSSL 3 development headers. Run `npm ci --omit=optional --ignore-scripts` followed by `npm run pack:linux` for a private test archive. The default source build stays inactive. A raw root-level `npm pack` is unsuitable for installation.
 
 The [regression suite](validation/preview-recovery.md) uses disposable TermSquad guests, a pinned Claude Code distribution and synthetic credentials. Use one fresh guest per case. For example, run `termsquad sandbox run --artifact export -- bash qa/run.sh package` from the repository. See the [historical MVP report](mvp.md) for early experiments.

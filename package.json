@@ -1,6 +1,6 @@
 {
   "name": "openmodelbridge",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Your favorite models in Claude Code and Codex CLI.",
   "repository": {
     "type": "git",
@@ -21,7 +21,7 @@
     "node": "^22.15.0 || >=24"
   },
   "scripts": {
-    "build": "tsc && cd gateway && go build -trimpath -o ../dist/gateway .",
+    "build": "tsc && node scripts/build-native.mjs && cd gateway && go build -trimpath -o ../dist/gateway .",
     "test": "node --test qa/*.test.mjs && cd gateway && go test ./...",
     "pack:linux": "node scripts/pack-linux.mjs"
   },

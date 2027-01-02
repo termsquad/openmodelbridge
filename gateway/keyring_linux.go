@@ -21,7 +21,11 @@ const (
 // Only the account gateway can contact the standard local user bus. Never
 // inherit an address, loader settings or a provider environment from a caller.
 func keyring(op string, code string, key string) (string, bool) {
-	if labBuild || pairHome != "@account" || codexHome != "" || !validCredentialCode(code) {
+	return keyringOperation(op, code, key, nil)
+}
+
+func keyringOperation(op string, code string, key string, output *os.File) (string, bool) {
+	if labBuild || pairHome != "@account" || codexHome != "" || !validCredentialCode(code) && code != "vault" {
 		return "", false
 	}
 	uid := os.Getuid()
@@ -86,12 +90,21 @@ func keyring(op string, code string, key string) (string, bool) {
 	case "available":
 		return "", item != ""
 	case "lookup":
-		if item == "" {
+		if item == "" || code != "vault" {
 			return "", false
 		}
 		out, ok := run(secretTool, "", append([]string{"lookup"}, attrs...)...)
 		defer clear(out)
 		return string(out), ok
+	case "legacy":
+		if output == nil || item == "" || code == "vault" || !memoryOnlySwap(os.ReadFile) {
+			return "", false
+		}
+		cmd := exec.CommandContext(ctx, secretTool, append([]string{"lookup"}, attrs...)...)
+		cmd.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=/usr/bin:/bin", "LANG=C",
+			"XDG_RUNTIME_DIR=" + dir, "DBUS_SESSION_BUS_ADDRESS=" + address}
+		cmd.Stdout = output
+		return "", cmd.Run() == nil && memoryOnlySwap(os.ReadFile)
 	case "probe", "store", "clear":
 		var alias []string
 		var locked *bool

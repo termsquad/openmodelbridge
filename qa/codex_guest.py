@@ -335,14 +335,24 @@ def paired_terminal(native, during_session=None):
                     pick(label)
                     submit(fd, 'CHECK_' + label)
                     wait_for(fd, 'OMB_OK')
-                    assert mixed_calls[-1] == label
+                    # The terminal can repaint an earlier OMB_OK while
+                    # the newly selected request is still in flight.
+                    for _ in range(50):
+                        if mixed_calls[-1] == label:
+                            break
+                        terminal.read(fd, .1)
+                    assert mixed_calls[-1] == label, (label, mixed_calls)
                 assert len(mixed_calls) == 9
                 for label in custom_labels:
                     terminal.read(fd, .6)
                     pick(label)
                     submit(fd, 'CHECK_' + label)
                     wait_for(fd, 'OMB_OK')
-                    assert mixed_calls[-1] == label
+                    for _ in range(50):
+                        if mixed_calls[-1] == label:
+                            break
+                        terminal.read(fd, .1)
+                    assert mixed_calls[-1] == label, (label, mixed_calls)
                 if custom_labels:
                     print('PASS custom endpoint selection and streamed turns in the pinned Codex picker')
                 assert (workspace / 'patched.txt').read_text().strip() == 'patch-ok'
@@ -438,6 +448,11 @@ def connect(key, code=b'ci'):
     try:
         wait_for(fd, 'Providernumberorname', 'CheaperInference', 'CommandCode', 'RouterPlus', 'FireworksNexus')
         os.write(fd, code + b'\r')
+        if code == b'ci' and key == b'fixture-1':
+            wait_for(fd, 'passphrase(hidden)')
+            os.write(fd, b'isolated fixture phrase\r')
+            wait_for(fd, 'Confirmpassphrase(hidden)')
+            os.write(fd, b'isolated fixture phrase\r')
         wait_for(fd, 'APIkey(hidden)')
         assert not termios.tcgetattr(fd)[3] & termios.ECHO
         os.write(fd, key + b'\r')

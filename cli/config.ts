@@ -2,8 +2,9 @@ import { isDeepStrictEqual as same } from 'node:util'
 
 export type Settings = Record<string, any>
 export type Snapshot = {
+  Unlocked?: boolean; Storage?: string; ProtectionBlocked?: boolean
   Providers: {
-    Models: string[] | null; Stale: boolean; Disabled: boolean; Keyring: boolean
+    Models: string[] | null; Stale: boolean; Disabled: boolean; Keyring: boolean; Sealed?: boolean
     Code?: string; Name?: string; Base?: string; Variant?: string; NoKey?: boolean
     Confirm?: boolean; Manual?: boolean; Catalog?: string[]; Selected?: string[]
     Details?: Record<string, { Context?: number; Output?: number; Efforts?: string[]; Default?: string }>
@@ -62,6 +63,8 @@ export function providerStatus(data: Snapshot, slot: number, ready = readyLabel(
   const p = data.Providers[slot]
   if (p.Disabled) return 'Disabled'
   if (data.Available[slot]) return ready
+  if (p.Sealed && !data.Unlocked) return 'Locked · run omb unlock'
+  if (p.Keyring && !p.Sealed) return 'Migration pending'
   return p.Keyring ? 'Keyring unavailable' : 'Not connected'
 }
 

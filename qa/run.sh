@@ -17,6 +17,17 @@ sed -n '/^install_go() (/,/^)/p' experiments/isolation/run.sh > "$lab/toolchain.
 npm install --prefix "$lab/cli" --no-audit --no-fund --fetch-retries=1 @anthropic-ai/claude-code@2.1.354 &
 cli=$!
 install_go
+pkg=$(apt-cache show libssl-dev)
+rel=$(awk '/^Filename: /{print $2;exit}' <<<"$pkg")
+sha=$(awk '/^SHA256: /{print $2;exit}' <<<"$pkg")
+curl --retry 2 -fsSL "https://archive.ubuntu.com/ubuntu/$rel" -o "$lab/ssl.deb"
+echo "$sha  $lab/ssl.deb" | sha256sum -c -
+dpkg-deb -x "$lab/ssl.deb" "$lab/ssl"
+export CPATH="$lab/ssl/usr/include:$lab/ssl/usr/include/x86_64-linux-gnu"
+for library in libssl libcrypto; do
+  ln -s "/usr/lib/x86_64-linux-gnu/$library.so.3" "$lab/ssl/usr/lib/x86_64-linux-gnu/$library.so.3"
+done
+export LIBRARY_PATH="$lab/ssl/usr/lib/x86_64-linux-gnu"
 export GOROOT="$lab/toolchain/usr/lib/go-1.22"
 (cd gateway && "$lab/toolchain/usr/lib/go-1.22/bin/go" build -tags omb_lab -o "$lab/compiled" .) &
 compile=$!
@@ -35,6 +46,12 @@ sed -i 's|occ/|omb/|g;s|occ[.]|omb.|g' "$lab/measure.py" "$lab/probe.py"
 sed -i 's|PATH=str(LAB)+|PATH=str(LAB/"home/.local/bin")+":"+str(LAB)+|' "$lab/measure.py"
 wait "$deps"
 node_modules/.bin/tsc
+node scripts/build-native.mjs
+gcc -O2 -Wall -Werror -o "$lab/locked" qa/locked.c gateway/native/memory.c -lssl -lcrypto
+gcc -O2 -Wall -Werror -o "$lab/vault" qa/vault.c gateway/native/memory.c gateway/native/vault.c -lcrypto
+"$lab/locked"
+"$lab/vault"
+if (ulimit -l 0 && dist/protected check); then exit 1; fi
 wait "$compile"
 cp "$lab/compiled" dist/gateway
 if [[ ${1:-main} == migration || ${1:-main} == update ]]; then
@@ -45,7 +62,7 @@ else
   (cd gateway && gofmt -w *.go && go test ./... && go vet ./...)
 fi
 cp gateway/*.go export/gateway/
-if [[ ${1:-main} == package || ${1:-main} == update || ${1:-main} == migration || ${1:-main} == codex-package || ${1:-main} == keyring || ${1:-main} == expanded ]]; then
+if [[ ${1:-main} == blocked || ${1:-main} == protected || ${1:-main} == package || ${1:-main} == update || ${1:-main} == migration || ${1:-main} == codex-package || ${1:-main} == keyring || ${1:-main} == expanded ]]; then
   cp -r scripts package-lock.json export/
   if [[ $1 == codex-package || $1 == keyring || $1 == expanded ]]; then
     if [[ $1 == expanded ]]; then
@@ -63,6 +80,8 @@ if [[ ${1:-main} == package || ${1:-main} == update || ${1:-main} == migration |
       -e 's|https://api.fireworks.ai|http://127.0.0.1:19007|' \
       -e 's|https://api.routerplus.com|http://127.0.0.1:19006|' gateway/state.go
     sed -i '/^function authenticated()/i nativeEnv.CODEX_CA_CERTIFICATE = nativeHome + "/workspace.crt"' scripts/codex-guest.mjs
+  elif [[ $1 == protected ]]; then
+    sed -i -e 's|https://api.anthropic.com|http://127.0.0.1:19009|' -e 's|https://api.cheaperinference.com|http://127.0.0.1:19009|' gateway/state.go
   elif [[ $1 == update ]]; then
     # This disposable test build must never leave the guest.
     sed -i 's|https://registry.npmjs.org|http://127.0.0.1:19009|' gateway/update.go

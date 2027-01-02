@@ -1,17 +1,16 @@
 package main
 
 import (
-	"bytes"
-	"crypto/tls"
-	"crypto/x509"
+	"context"
 	"encoding/json"
-	"encoding/pem"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/user"
+	"path/filepath"
 	"regexp"
 	"strconv"
 
@@ -43,18 +42,22 @@ func allowCodexGuest(bound, target string) bool {
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "--check-memory" {
-		if pairHome != "@account" || !platformReady() || !memoryOnlySwap(os.ReadFile) {
+		if pairHome != "@account" || !platformReady() || exec.Command(filepath.Join(filepath.Dir(os.Args[0]), "protected"), "check").Run() != nil {
 			os.Exit(1)
 		}
 		return
 	}
-	inherited := len(os.Args) == 3 && os.Args[2] == "--handoff-v2" && pairHome == "@account"
+	legacy := len(os.Args) == 3 && os.Args[2] == "--handoff-v2" && pairHome == "@account"
+	renewing := len(os.Args) == 3 && os.Args[2] == "--renew" && pairHome == "@account"
+	inherited := legacy || renewing || len(os.Args) == 3 && os.Args[2] == "--handoff-v3" && pairHome == "@account"
 	guest := len(os.Args) == 3 && os.Args[2] == "--codex-guest" && allowCodexGuest(pairHome, codexHome)
-	connecting := len(os.Args) == 4 && (os.Args[2] == "--connect" || os.Args[2] == "--store" || os.Args[2] == "--configure")
+	recovery := len(os.Args) == 3 && os.Args[2] == "--recover" && pairHome == "@account"
+	offline := recovery || len(os.Args) == 3 && os.Args[2] == "--maintenance" && pairHome == "@account"
+	connecting := len(os.Args) == 4 && (os.Args[2] == "--connect" || os.Args[2] == "--store" || os.Args[2] == "--configure" || os.Args[2] == "--unlock")
 	if codexHome != "" && (!allowCodexGuest(pairHome, codexHome) || (!guest && !connecting)) {
 		os.Exit(1)
 	}
-	if !platformReady() || (!inherited && !connecting && !guest && len(os.Args) != 2) || os.Chdir(os.Args[1]) != nil {
+	if !platformReady() || (!inherited && !connecting && !guest && !offline && len(os.Args) != 2) || os.Chdir(os.Args[1]) != nil {
 		os.Exit(1)
 	}
 	g := newGateway(".")
@@ -80,7 +83,7 @@ func main() {
 		} else if !regexp.MustCompile("^/tmp/omb[.][a-zA-Z0-9]+/home$").MatchString(home) {
 			os.Exit(1)
 		}
-		if err != nil || !memoryOnlySwap(os.ReadFile) ||
+		if err != nil ||
 			os.Getenv("HOME") != home || cwd != home+"/.local/share/openmodelbridge" {
 			os.Exit(1)
 		}
@@ -94,6 +97,12 @@ func main() {
 		os.Exit(1)
 	}
 	if connecting {
+		if os.Args[2] == "--unlock" {
+			if os.Getenv("CLAUDECODE") != "" || !localControl(context.Background(), action{Op: "unlock"}, nil) {
+				os.Exit(1)
+			}
+			return
+		}
 		os.Exit(connectTerminal(os.Args[3], os.Args[2] == "--store", os.Args[2] == "--configure"))
 	}
 	lock := protectProcess(inherited)
@@ -105,19 +114,33 @@ func main() {
 	if !g.loadProviders() {
 		os.Exit(1)
 	}
-	pool := x509.NewCertPool()
-	var pinned [2][]byte
-	for i, file := range []string{"client.crt", "control.crt"} {
-		data, err := os.ReadFile(file)
-		block, _ := pem.Decode(data)
-		if err != nil || block == nil || !pool.AppendCertsFromPEM(data) {
+	if offline {
+		if !g.maintenance(recovery) {
 			os.Exit(1)
 		}
-		pinned[i] = block.Bytes
+		return
 	}
+	g.agent, err = startAgent(inherited && !renewing)
+	if err != nil {
+		os.Exit(1)
+	}
+	defer g.agent.close()
+	go func() { <-g.agent.done; os.Exit(1) }()
+	if !g.agent.prepare() || g.agent.startBootstrap() != nil {
+		os.Exit(1)
+	}
+	admin, err := listenPrivate(filepath.Join(g.agent.root, "control.sock"), "unix")
+	if err != nil {
+		os.Exit(1)
+	}
+	defer admin.Close()
 	handler := func(w http.ResponseWriter, r *http.Request) {
-		leaf := r.TLS.PeerCertificates[0].Raw
-		if bytes.Equal(leaf, pinned[1]) {
+		conn, ok := r.Context().Value(connContextKey{}).(*securedConn)
+		if !ok {
+			reject(w, 403)
+			return
+		}
+		if conn.admin {
 			if r.Method != "POST" || r.URL.Path != "/control" {
 				reject(w, 404)
 				return
@@ -125,7 +148,7 @@ func main() {
 			g.control(w, r)
 			return
 		}
-		if !bytes.Equal(leaf, pinned[0]) || (g.updates != nil && g.updates.standby.Load()) {
+		if g.updates != nil && g.updates.standby.Load() {
 			reject(w, 403)
 			return
 		}
@@ -141,12 +164,10 @@ func main() {
 		g.messages(w, r)
 	}
 	server := http.Server{Addr: "127.0.0.1:19003", Handler: http.HandlerFunc(handler), ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second,
-		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool}, ErrorLog: log.New(io.Discard, "", 0)}
-	cert, err := tls.LoadX509KeyPair("service.crt", "service.key")
-	if err != nil {
-		os.Exit(1)
-	}
-	server.TLSConfig.Certificates = []tls.Certificate{cert}
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			return context.WithValue(ctx, connContextKey{}, c)
+		}, ErrorLog: log.New(io.Discard, "", 0)}
+	server.SetKeepAlivesEnabled(false)
 	var listener net.Listener
 	if inherited {
 		file := os.NewFile(3, "listener")
@@ -158,19 +179,45 @@ func main() {
 	if err != nil {
 		os.Exit(1)
 	}
+	if !inherited && !activate(g.agent.root) {
+		os.Exit(1)
+	}
 	if pairHome == "@account" {
 		gate := &gatedListener{TCPListener: listener.(*net.TCPListener)}
 		listener = gate
-		g.updates = &updates{dir: ".", current: readInstall("dist").Version, registry: npmRegistry, listener: gate, lock: lock}
+		g.updates = &updates{dir: ".", current: readInstall("dist").Version, registry: npmRegistry, listener: gate, lock: lock, agent: g.agent}
 		if inherited {
-			var keys []string
-			if json.NewDecoder(os.Stdin).Decode(&keys) != nil || len(keys) != 5 && len(keys) != len(g.keys) {
+			if legacy {
+				if _, ok := g.agent.call([]byte("L"), os.Stdin); !ok {
+					os.Exit(1)
+				}
+			} else {
+				channel := os.NewFile(5, "protected handoff")
+				if _, err := os.Stdout.Write([]byte{1}); err != nil {
+					os.Exit(1)
+				}
+				if _, ok := g.agent.call([]byte("D"), channel); !ok {
+					os.Exit(1)
+				}
+				channel.Close()
+				if _, unlocked := g.agent.call([]byte("R"), nil); unlocked {
+					for i, p := range g.Providers {
+						if p.Sealed {
+							if _, ok := g.sealed(i); !ok {
+								os.Exit(1)
+							}
+						}
+					}
+				}
+			}
+			if _, err := os.Stdout.Write([]byte{1}); err != nil {
 				os.Exit(1)
 			}
-			copy(g.keys, keys)
-			os.Stdout.Write([]byte{1})
 			var commit [1]byte
 			if n, _ := os.Stdin.Read(commit[:]); n != 1 || commit[0] != 1 {
+				os.Exit(1)
+			}
+			if !activate(g.agent.root) {
 				os.Exit(1)
 			}
 			g.updates.current = readInstall("dist").Version
@@ -191,12 +238,18 @@ func main() {
 			}()
 		}
 	}
-	if server.ServeTLS(listener, "", "") != nil {
+	if g.updates != nil {
+		time.AfterFunc(335*24*time.Hour, g.renew)
+	}
+	go server.Serve(&securedListener{Listener: admin, agent: g.agent, admin: true})
+	if server.Serve(&securedListener{Listener: listener, agent: g.agent}) != nil {
 		os.Exit(1)
 	}
 }
 
 type action struct {
+	Ticket                    []byte `json:",omitempty"`
+	terminal                  *os.File
 	Claude, Conversation      string
 	Op, Session, Model, Key   string
 	From, Requested, Source   string
@@ -211,6 +264,25 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&a) != nil {
 		reject(w, 400)
 		return
+	}
+	if s.agent != nil {
+		if a.Key != "" {
+			reject(w, 400)
+			return
+		}
+		if len(a.Ticket) != 0 {
+			if a.Op != "connect" && a.Op != "unlock" {
+				reject(w, 403)
+				return
+			}
+			file, ok := s.agent.terminals.LoadAndDelete(string(a.Ticket))
+			if !ok {
+				reject(w, 403)
+				return
+			}
+			a.terminal = file.(*os.File)
+			defer a.terminal.Close()
+		}
 	}
 	if s.updates != nil {
 		if s.updates.standby.Load() {
@@ -253,7 +325,18 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch a.Op {
+	case "unlock":
+		if s.agent == nil || !s.unlock(a.terminal, false) || !s.migrateKeyring() {
+			reject(w, 403)
+			return
+		}
+		io.WriteString(w, "{}")
+		return
 	case "storage":
+		if s.agent != nil {
+			json.NewEncoder(w).Encode(s.storage())
+			return
+		}
 		if s.vault == nil || i == native && s.origins[openDesign] == "" {
 			reject(w, 400)
 			return
@@ -331,7 +414,12 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for n := 1; n < len(s.Providers); n++ {
-			if s.Providers[n].Keyring {
+			if s.Providers[n].Sealed {
+				if !s.removeSealed(s.code(n)) {
+					reject(w, 503)
+					return
+				}
+			} else if s.Providers[n].Keyring {
 				if _, ok := s.vault("clear", s.code(n), ""); !ok {
 					reject(w, 503)
 					return
@@ -342,6 +430,12 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 				s.origins[n] = ""
 			}
 			s.keys[n] = ""
+		}
+		if s.Storage == "keyring" {
+			if _, ok := s.vault("clear", "vault", ""); !ok {
+				reject(w, 503)
+				return
+			}
 		}
 	case "prepare", "selection":
 		if !s.switchModel(a) {
@@ -376,7 +470,12 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 			delete(s.queries, i)
 			p.Disabled = true
 		case "disconnect":
-			if p.Keyring {
+			if p.Sealed {
+				if !s.removeSealed(s.code(i)) {
+					reject(w, 503)
+					return
+				}
+			} else if p.Keyring {
 				if _, ok := s.vault("clear", s.code(i), ""); !ok {
 					reject(w, 503)
 					return
@@ -422,16 +521,21 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 	available := make([]bool, len(s.Providers))
 	available[0] = true
 	for i := 1; i < len(s.Providers); i++ {
-		if p := s.Providers[i]; p.Keyring && !p.Disabled {
+		if p := s.Providers[i]; p.Keyring && !p.Disabled && s.agent == nil {
 			_, available[i] = s.vault("available", s.code(i), "")
 		} else {
 			available[i] = s.ready(i, s.credential(i))
 		}
 	}
+	unlocked := false
+	if s.agent != nil {
+		_, unlocked = s.agent.call([]byte("R"), nil)
+	}
 	json.NewEncoder(w).Encode(struct {
 		state
+		Unlocked  bool
 		Available []bool
 		PID       int
 		Connected string `json:",omitempty"`
-	}{s.state, available, os.Getpid(), connected})
+	}{s.state, unlocked, available, os.Getpid(), connected})
 }

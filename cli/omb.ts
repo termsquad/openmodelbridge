@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { manageProvider } from './providers.js'
 import { accountBuild } from './target.js'
@@ -22,7 +23,7 @@ async function main() {
   const toggle = (command === 'claude' || command === 'codex') &&
     process.argv.length === 4 && (mode === 'on' || mode === 'off')
   if (
-    (process.argv.length !== 2 && command !== 'update' && !toggle && !providers && !line) ||
+    (process.argv.length !== 2 && command !== 'update' && command !== 'unlock' && !toggle && !providers && !line) ||
     process.env.CODEX_THREAD_ID ||
     ((toggle || providers || line) && process.env.CLAUDECODE) ||
     !process.stdin.isTTY ||
@@ -42,7 +43,15 @@ async function main() {
       selectProfile()
       if (command !== 'update') checkLauncher()
     } else if (command && !providers && !line && !(toggle && command === 'codex')) throw Error()
-    if (providers) {
+    if (command === 'unlock') {
+      if (process.argv.length !== 3 || process.env.CLAUDECODE) throw Error()
+      const state = await ensure()
+      if ((!state.Unlocked || state.Providers.some(p => p.Keyring && !p.Sealed)) &&
+          spawnSync(dir + '/dist/gateway', [dir, '--unlock', '0'], { stdio: 'inherit' }).status !== 0)
+        throw Error()
+      if (!codexGuest) await syncPicker()
+      console.log('Provider credentials unlocked.')
+    } else if (providers) {
       if (!codexGuest) installation()
       const state = await ensure()
       if (state.Frozen) throw Error()
@@ -52,11 +61,12 @@ async function main() {
         if (!await manageProvider(input, ask, control, state)) return
       }
       const current = await control(mode ? 'status' : 'catalog')
+      if (current.ProtectionBlocked) console.log('Protected memory unavailable. Authenticated requests are blocked.')
       if (!codexGuest) await syncPicker()
       for (const { slot: i, name, code } of providerEntries(current, slots)) {
         const item = current.Providers[i]
         const status = providerStatus(current, i, 'Key configured')
-        const storage = item.NoKey ? ' · No API key' : item.Keyring ? ' · Linux keyring' : current.Available[i] ? ' · Memory only' : ''
+        const storage = item.NoKey ? ' · No API key' : item.Keyring ? ' · Linux keyring' : item.Sealed ? ' · Encrypted file' : ''
         console.log(code, name, '·', status, '·', current.Available[i] ? item.Models?.length ?? 0 : 0, 'models' + storage)
       }
       console.log('Use omb providers <refresh|disable|enable|disconnect> <code>. Run omb to connect.')

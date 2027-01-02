@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -48,6 +50,7 @@ type provider struct {
 	Updated                   time.Time
 	Attempt                   time.Time
 	Keyring                   bool
+	Sealed                    bool `json:",omitempty"`
 	Stale                     bool
 	Disabled                  bool
 }
@@ -60,6 +63,7 @@ type record struct {
 	Verified   bool
 }
 type state struct {
+	Storage   string `json:",omitempty"`
 	Providers []provider
 	NextRoute uint64 `json:",omitempty"`
 	Sessions  map[string]record
@@ -67,6 +71,7 @@ type state struct {
 }
 type gateway struct {
 	state
+	agent             *agent
 	updates           *updates
 	mu                sync.Mutex
 	dir               string
@@ -176,6 +181,13 @@ func (s *gateway) lookupCredential(i int) string {
 	if s.origins[i] == "" || p.NoKey || i == mimo && p.Variant == "" {
 		return ""
 	}
+	if s.agent != nil {
+		key, ok := s.sealed(i)
+		if !ok {
+			return ""
+		}
+		return key.reference()
+	}
 	if p.Keyring {
 		v, ok := s.vault("lookup", s.code(i), "")
 		if !ok || len(v) > 4096 || !validKey.MatchString(v) {
@@ -186,6 +198,15 @@ func (s *gateway) lookupCredential(i int) string {
 	return s.keys[i]
 }
 func auth(req *http.Request, i int, key string) {
+	if strings.HasPrefix(key, envelope) {
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(key, envelope))
+		var sealed sealedKey
+		if err != nil || json.Unmarshal(raw, &sealed) != nil {
+			return
+		}
+		*req = *req.WithContext(context.WithValue(req.Context(), credentialContextKey{}, sealed))
+		key = "protected"
+	}
 	if i == cheaper || i == routerPlus || i == hyper || i == openDesign && strings.HasSuffix(req.URL.Path, "/messages") {
 		req.Header.Set("X-Api-Key", key)
 	} else if key != "" {

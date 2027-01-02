@@ -3,10 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -16,21 +15,20 @@ import (
 // Use the same pinned control channel for terminal entry and handoff checks.
 // Neither caller uses proxy settings, redirects or a provider endpoint.
 func localControl(ctx context.Context, a action, result any) bool {
-	cert, err := tls.LoadX509KeyPair("control.crt", "control.key")
-	ca, readErr := os.ReadFile("service.crt")
-	roots := x509.NewCertPool()
-	if err != nil || readErr != nil || !roots.AppendCertsFromPEM(ca) {
+	conn, err := controlConnection(&a)
+	if err != nil {
 		return false
 	}
-	client := http.Client{Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{
-		MinVersion: tls.VersionTLS13, RootCAs: roots, Certificates: []tls.Certificate{cert},
-	}}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	defer conn.Close()
+	client := http.Client{Transport: &http.Transport{DisableKeepAlives: true,
+		DialContext: func(context.Context, string, string) (net.Conn, error) { return conn, nil }},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	data, err := json.Marshal(a)
 	if err != nil {
 		return false
 	}
 	defer clear(data)
-	req, err := http.NewRequestWithContext(ctx, "POST", "https://127.0.0.1:19003/control", bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, "POST", "http://127.0.0.1:19003/control", bytes.NewReader(data))
 	if err != nil {
 		return false
 	}
@@ -40,6 +38,9 @@ func localControl(ctx context.Context, a action, result any) bool {
 		return false
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == 204 && a.Op == "connect" {
+		os.Exit(2)
+	}
 	return resp.StatusCode == 200 && (result == nil || json.NewDecoder(resp.Body).Decode(result) == nil)
 }
 
@@ -68,19 +69,7 @@ func connectTerminal(slot string, keyring, configure bool) int {
 			return 1
 		}
 	}
-	key, ok := hiddenInput()
-	if !ok {
-		return 1
-	}
-	defer clear(key)
-	if len(key) == 0 && !a.NoKey {
-		return 2
-	}
-	if len(key) > 0 {
-		a.Key = string(key)
-		a.NoKey = false
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	if configure {
 		var result struct{ Connected string }

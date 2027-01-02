@@ -58,7 +58,7 @@ def status():
 def exercise(dialog, menu):
     before = status()
     assert all(p['Keyring'] for p in before['Providers'][1:5]), 'expected persistent connections'
-    assert count() == 4, 'expected four unique items'
+    assert count() == 1, 'expected a single encrypted vault'
     assert (home / '.local/share/keyrings/login.keyring').is_file()
     assert b'fixture-' not in (home / '.local/share/keyrings/login.keyring').read_bytes()
     os.kill(before['PID'], signal.SIGTERM)
@@ -66,7 +66,9 @@ def exercise(dialog, menu):
     screen = dialog([str(menu), 'providers'], 'Run omb to connect', '')
     after = status()
     assert screen.count('Linux keyring') == 4 and after['PID'] != before['PID']
-    assert after['Available'] == [True] * 5 + [False] * 13
+    assert not after['Unlocked'] and not any(after['Available'][1:])
+    assert 'unlocked' in dialog([str(menu), 'unlock'], 'passphrase (hidden)', 'isolated fixture phrase')
+    assert status()['Available'] == [True] * 5 + [False] * 13
     settings = home / '.local/share/openmodelbridge-claude/settings.json'
     def picker():
         return {row['model'].split('/')[1] for row in json.loads(settings.read_text())['modelPicker']['options']}
@@ -84,7 +86,7 @@ def exercise(dialog, menu):
     os.kill(daemon, signal.SIGTERM)
     time.sleep(.5)
     login()
-    assert daemon_pid() != daemon and count() == 4
+    assert daemon_pid() != daemon and count() == 1
     assert status()['Available'] == [True] * 5 + [False] * 13
     print('PASS locked keyring blocked credentials and recovered after a new keyring login')
     for op in ('disable', 'enable', 'disconnect'):
@@ -93,7 +95,7 @@ def exercise(dialog, menu):
         assert 'Run omb to connect' in screen
         assert status()['Available'][4] == (op == 'enable')
         assert ('fw' in picker()) == (op == 'enable')
-        assert count() == (3 if op == 'disconnect' else 4)
+        assert count() == 1
     print('PASS disable retained the shared key and disconnect removed it')
 
     # Separate custom routes can carry independent credentials for the same ID.
@@ -119,13 +121,14 @@ def exercise(dialog, menu):
                 terminal.stop(pid, fd)
             else:
                 os.close(fd)
-    assert count() == 5
+    assert count() == 1
     os.kill(status()['PID'], signal.SIGTERM)
     time.sleep(.25)
     dialog([str(menu), 'providers'], 'Run omb to connect', '')
+    assert 'unlocked' in dialog([str(menu), 'unlock'], 'passphrase (hidden)', 'isolated fixture phrase')
     assert status()['Available'][18:] == [True, True]
     assert {'custom1', 'custom2'} <= picker()
     for code, remaining in [('custom1', 4), ('custom2', 3)]:
         dialog([str(menu), 'providers', 'disconnect', code], 'yes/no', 'yes')
-        assert count() == remaining and code not in picker()
+        assert count() == 1 and code not in picker()
     print('PASS custom keyring isolation, restart and individual removal')

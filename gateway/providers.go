@@ -208,7 +208,8 @@ func (s *gateway) connectLocked(a action) int {
 	if creating {
 		i = len(s.Providers)
 	}
-	if i == 0 || len(a.Key) > 4096 || a.Key != "" && !validKey.MatchString(a.Key) || a.Key == "" && (i < len(codes) || !a.NoKey) || a.NoKey && (a.Key != "" || a.Keyring) {
+	protected := s.agent != nil && !a.NoKey
+	if i == 0 || protected && a.terminal == nil || len(a.Key) > 4096 || a.Key != "" && !validKey.MatchString(a.Key) || !protected && a.Key == "" && (i < len(codes) || !a.NoKey) || a.NoKey && (a.Key != "" || a.Keyring) {
 		return 400
 	}
 	var old provider
@@ -228,7 +229,7 @@ func (s *gateway) connectLocked(a action) int {
 	if !creating && i >= len(codes) && p.Base == "" {
 		p.Base, p.Name, p.Manual = old.Base, old.Name, old.Manual
 	}
-	if i == alibaba && !strings.HasPrefix(a.Key, "sk-sp-") || i == mimo && !strings.HasPrefix(a.Key, "tp-") && !strings.HasPrefix(a.Key, "ttp-") || i == stencil && !strings.HasPrefix(a.Key, "sk-omp-") {
+	if !protected && (i == alibaba && !strings.HasPrefix(a.Key, "sk-sp-") || i == mimo && !strings.HasPrefix(a.Key, "tp-") && !strings.HasPrefix(a.Key, "ttp-") || i == stencil && !strings.HasPrefix(a.Key, "sk-omp-")) {
 		return 400
 	}
 	if !validSelection(p.Selected, nil) || i <= fireworks && (p.Variant != "" || a.Selected != nil) || i >= openDesign && i < len(codes) && s.origins[openDesign] == "" {
@@ -251,6 +252,32 @@ func (s *gateway) connectLocked(a action) int {
 	if !changed {
 		p.Updated = old.Updated
 	}
+	var sealed sealedKey
+	if protected {
+		if !s.unlock(a.terminal, true) {
+			return 403
+		}
+		code := p.Code
+		if creating || changed {
+			code = s.nextCode(i)
+			p.Code = code
+		} else {
+			code = s.code(i)
+		}
+		sealed.Binding = s.keyBinding(i, code, origin)
+		cmd := append([]byte("K"), sealed.Binding...)
+		var status byte
+		sealed.Cipher, status = s.agent.exchange(append(cmd, 0), a.terminal)
+		if status == '2' {
+			return 204
+		}
+		if status != '1' {
+			return 403
+		}
+		a.Key = sealed.reference()
+		p.Sealed = true
+		p.Keyring = s.Storage == "keyring"
+	}
 	rows, current := s.query(i, a.Key, &p, origin)
 	if !current {
 		return 409
@@ -261,7 +288,7 @@ func (s *gateway) connectLocked(a action) int {
 	if creating {
 		i = len(s.Providers)
 	}
-	if creating || changed {
+	if (creating || changed) && !protected {
 		p.Code = s.nextCode(i)
 	}
 	p.publish(rows)
@@ -272,7 +299,11 @@ func (s *gateway) connectLocked(a action) int {
 		s.keys = append(s.keys, "")
 		s.origins = append(s.origins, "")
 	}
-	if old.Keyring && (changed || a.NoKey) {
+	if old.Sealed && (changed || a.NoKey) {
+		if !s.removeSealed(s.code(i)) {
+			return 503
+		}
+	} else if old.Keyring && (changed || a.NoKey) {
 		if _, ok := s.vault("clear", s.code(i), ""); !ok {
 			return 503
 		}
@@ -285,7 +316,19 @@ func (s *gateway) connectLocked(a action) int {
 	}
 	s.origins[i] = origin
 	s.keys[i] = ""
-	if a.Keyring {
+	if protected {
+		p.Disabled = true
+		s.Providers[i] = p
+		store, err := s.loadStore()
+		if err != nil {
+			return 503
+		}
+		store.Items[s.code(i)] = sealed.Cipher
+		if !s.save() || !s.writeStore(store) {
+			return 503
+		}
+		p.Disabled = false
+	} else if a.Keyring {
 		// Persist the disabled owner before a helper can commit the secret.
 		p.Disabled = true
 		s.Providers[i] = p

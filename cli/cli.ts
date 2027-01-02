@@ -14,7 +14,7 @@ async function main() {
     return
   }
   if (!op || op === '--help' || op === '-h') {
-    console.log('OpenModelBridge\n  npx openmodelbridge setup\n    Detect Claude Code and Codex CLI. Choose one or both and connect providers once.\n  npx openmodelbridge setup claude\n  npx openmodelbridge setup codex\n  omb\n  omb providers\n  omb claude off\n  omb claude on\n  omb codex off\n  omb codex on\n  omb update\n  npx openmodelbridge uninstall')
+    console.log('OpenModelBridge\n  npx openmodelbridge setup\n    Detect Claude Code and Codex CLI. Choose one or both and connect providers once.\n  npx openmodelbridge setup claude\n  npx openmodelbridge setup codex\n  omb\n  omb providers\n  omb unlock\n  omb claude off\n  omb claude on\n  omb codex off\n  omb codex on\n  omb update\n  npx openmodelbridge uninstall')
     return
   }
   if (op === 'setup' && process.argv.length > 3 &&
@@ -27,6 +27,9 @@ async function main() {
   if (existsSync(removing) && op !== 'uninstall') throw Error('Removal pending. Run uninstall to finish.')
   if (op !== 'setup' && op !== 'uninstall' && existsSync(dir + '/install.json')) selectProfile()
   switch (op) {
+    case 'update':
+      if (!existsSync(dir + '/install.json')) throw Error('Run setup first.')
+      return (await import('./update.js')).update(true)
     case 'setup':
       return setup(args === 'claude' || args === 'codex' ? args : undefined)
     case 'uninstall':
