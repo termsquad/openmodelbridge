@@ -13,11 +13,12 @@ const failure = 'Exit code 1\nbwrap: Creating new namespace failed: nesting dept
 const bwrap = '/usr/bin/bwrap'
 const env = { PATH: '/usr/bin:/bin', LANG: 'C' }
 const modes = new Set(['default', 'manual', 'acceptEdits', 'auto'])
+const maxTimeout = 600000
 
 function foreground(input: any) {
   return typeof input?.command === 'string' && input.command.length > 0 && !input.command.includes('\0') &&
     (input.run_in_background === undefined || input.run_in_background === false) &&
-    (input.timeout === undefined || (Number.isSafeInteger(input.timeout) && input.timeout > 0 && input.timeout <= 600000)) &&
+    (input.timeout === undefined || (Number.isSafeInteger(input.timeout) && input.timeout > 0 && input.timeout <= maxTimeout)) &&
     Object.keys(input).every(k => ['command', 'description', 'timeout', 'run_in_background'].includes(k))
 }
 
@@ -143,12 +144,17 @@ function sandbox(command: string, timeout: number, socket: Socket, valid: () => 
     '--chdir', '/work', '--clearenv',
     '--setenv', 'PATH', env.PATH, '--setenv', 'HOME', '/tmp/home', '--setenv', 'LANG', 'C.UTF-8',
     '--seccomp', '3', '--', '/bin/bash', '--noprofile', '--norc', '-s',
-  ], { env, stdio: ['pipe', 'pipe', 'pipe', 'pipe'], timeout: Math.min(timeout, 20000), killSignal: 'SIGKILL' })
+  ], { env, stdio: ['pipe', 'pipe', 'pipe', 'pipe'] })
   let stopped = false
   const stop = () => {
     stopped = true
     child.kill('SIGKILL')
   }
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    stop()
+  }, timeout)
   socket.once('close', stop)
   child.once('error', () => socket.destroy())
   const fd = child.stdio[3]!
@@ -166,9 +172,11 @@ function sandbox(command: string, timeout: number, socket: Socket, valid: () => 
   child.stdout.setEncoding('utf8').on('data', data => { stdout = bounded(stdout, data) })
   child.stderr.setEncoding('utf8').on('data', data => { stderr = bounded(stderr, data) })
   child.once('close', code => {
+    clearTimeout(timer)
     socket.removeListener('close', stop)
     try {
       if (socket.destroyed) return
+      if (timedOut) throw Error('Isolated Bash timed out after ' + timeout + ' ms. No files were saved.')
       if (stopped) throw Error('Isolated Bash stopped before completion.')
       if (code === 0 && workspace) {
         if (!valid()) throw Error()
@@ -211,7 +219,10 @@ export function serveBash(server: Server, args: string[]) {
           return socket.end()
         }
         const valid = () => process.cwd() === root && eligible(args)
-        if (op === 'run' && gate.consume(e) && valid()) return sandbox(e.command, e.timeout ?? 20000, socket, valid)
+        if (op === 'run' && gate.consume(e) && valid()) {
+          socket.setTimeout(maxTimeout)
+          return sandbox(e.command, e.timeout ?? 120000, socket, valid)
+        }
       } catch { /* Never echo hook payloads. */ }
       socket.destroy()
     }
@@ -229,7 +240,7 @@ if (process.argv[1] === script) {
       if (input.length > 60000) throw Error()
     }
     const socket = connect('\0omb-' + id)
-    socket.setTimeout(25000, () => socket.destroy())
+    socket.setTimeout(process.argv[2] === 'run' ? maxTimeout : 25000, () => socket.destroy())
     socket.on('error', () => process.exit(1))
     socket.pipe(process.stdout)
     socket.write(JSON.stringify([process.argv[2], JSON.parse(input)]) + '\n')

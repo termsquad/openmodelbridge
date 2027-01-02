@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { dirname } from 'node:path'
+import { getHeapStatistics } from 'node:v8'
 import { chmodSync, closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync,
-  openSync, readFileSync, readSync, readdirSync, readlinkSync, renameSync, rmSync, rmdirSync, symlinkSync,
-  unlinkSync, writeFileSync } from 'node:fs'
+  openSync, readSync, readdirSync, readlinkSync, renameSync, rmSync, rmdirSync, statfsSync, symlinkSync,
+  unlinkSync, writeSync } from 'node:fs'
 
 const { O_RDONLY, O_NOFOLLOW, O_DIRECTORY, O_NONBLOCK } = constants
 const changed = 'Project changed during Bash execution. Check the changes before retrying.'
@@ -28,29 +29,48 @@ function regular<T>(path: string, size: number, fn: (fd: number) => T) {
   } finally { closeSync(fd) }
 }
 
-function digest(path: string, size: number, buffer: Buffer) {
+function digest(path: string, size: number, buffer: Buffer, dest?: string, mode = 0o600) {
   return regular(path, size, fd => {
     const hash = createHash('sha256')
-    let remaining = size
-    while (remaining > 0) {
-      const n = readSync(fd, buffer, 0, Math.min(buffer.length, remaining), null)
-      if (!n) throw Error(changed)
-      hash.update(buffer.subarray(0, n))
-      remaining -= n
-    }
-    return hash.digest('hex')
+    const out = dest ? openSync(dest, 'wx', mode) : undefined
+    try {
+      let remaining = size
+      while (remaining > 0) {
+        const n = readSync(fd, buffer, 0, Math.min(buffer.length, remaining), null)
+        if (!n) throw Error(changed)
+        hash.update(buffer.subarray(0, n))
+        if (out !== undefined) {
+          let offset = 0
+          while (offset < n) {
+            const written = writeSync(out, buffer, offset, n - offset)
+            if (!written) throw Error('Could not write isolated Bash file.')
+            offset += written
+          }
+        }
+        remaining -= n
+      }
+      if (fstatSync(fd).size !== size) throw Error(changed)
+      return hash.digest('hex')
+    } finally { if (out !== undefined) closeSync(out) }
   })
 }
 
 function scan(root: string, copy?: string, lower?: Tree, bounded = true) {
   const tree: Tree = new Map(lower)
   const buffer = Buffer.allocUnsafe(256 * 1024)
+  // Budget only staged data. Leave space for concurrent work and rollback.
+  // Count logical bytes so a sparse input cannot exhaust disk on copy.
+  const space = statfsSync(root)
+  const byteBudget = space.bavail * space.bsize / 4
+  const heap = getHeapStatistics()
+  const entryBudget = (heap.heap_size_limit - heap.used_heap_size) / 16384
   let entries = 0
   let bytes = 0
   function visit(base: string, prefix: string, depth: number) {
     if (depth > 64) throw Error(limit)
     for (const name of readdirSync(base)) {
-      if ((bounded && ++entries > 20000) || name.includes('\uFFFD')) throw Error(limit)
+      if (name.includes('\uFFFD')) throw Error(limit)
+      if (bounded && ++entries > entryBudget) throw Error('Insufficient memory for isolated Bash file metadata.')
       const key = prefix + name
       const path = base + '/' + name
       const s = lstatSync(path, { bigint: true })
@@ -77,14 +97,10 @@ function scan(root: string, copy?: string, lower?: Tree, bounded = true) {
       } else {
         if (!s.isFile() || s.nlink !== 1n) throw Error(protectedPath)
         bytes += Number(s.size)
-        if (bounded && bytes > 256 * 1024 * 1024) throw Error(limit)
-        const data = copy ? regular(path, Number(s.size), fd => readFileSync(fd)) : undefined
-        const hash = data ? createHash('sha256').update(data).digest('hex') : digest(path, Number(s.size), buffer)
+        if (bounded && bytes > byteBudget) throw Error('Insufficient free space for isolated Bash changes.')
+        const hash = digest(path, Number(s.size), buffer, copy && copy + '/' + key)
         tree.set(key, { kind: 'file', mode, digest: hash, identity })
-        if (copy && data) {
-          writeFileSync(copy + '/' + key, data, { flag: 'wx', mode: 0o600 })
-          chmodSync(copy + '/' + key, mode)
-        }
+        if (copy) chmodSync(copy + '/' + key, mode)
       }
     }
   }
@@ -160,7 +176,7 @@ function publish(root: string, stage: string, before: Tree, after: Tree, changes
     const source = stage + '/work/' + key
     const temp = stage + '/next'
     const mode = old ? (old.mode & 0o677) | (entry.mode & 0o100) : entry.mode & 0o700
-    writeFileSync(temp, regular(source, lstatSync(source).size, fd => readFileSync(fd)), { flag: 'wx', mode })
+    if (digest(source, lstatSync(source).size, buffer, temp, mode) !== entry.digest) throw Error(changed)
     const made = lstatSync(temp, { bigint: true })
     if (old) renameSync(temp, target)
     else linkSync(temp, target)

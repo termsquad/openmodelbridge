@@ -38,7 +38,7 @@ Each integrated session has its own loopback listener. The launcher checks the n
 
 Approved commands run in a separate sandbox at `/work`. Use relative paths. Ordinary file changes, build output and local Git commits can persist. On hosts with compatible OverlayFS, a large project can stay writable because only the changed layer needs temporary storage. The bridge checks for conflicts and protected changes before saving. Unsupported projects retain read-only Bash access. See [workspace limits and recovery](validation/claude-bash.md#project-writes).
 
-Bash remains offline. Use local dependencies. Each delegated command has a fresh temporary home and at most 20 seconds to run. Background jobs, additional project policies and unknown failure types stay with the native sandbox and can fail on these hosts. Codex has a separate executor.
+Bash remains offline. Use local dependencies. Each delegated command gets a fresh temporary home. The default timeout is two minutes. Claude allows up to ten minutes for the entire call, including workspace preparation and saving changes. Background jobs, additional project policies and unknown failure types stay with the native sandbox and can fail on these hosts. Codex has a separate executor.
 
 - `omb claude off` restores the original profile, picker, commands and status line the next time you run `claude`.
 - `omb claude on` returns to the separate profile. Resume and continue see only the selected profile’s history.

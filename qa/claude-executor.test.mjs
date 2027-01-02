@@ -59,6 +59,20 @@ test('Native Claude decisions precede any delegation and normal results pass thr
   assert.equal(calls, 1)
 })
 
+test('Long foreground commands allow time for the approved worker and writeback', async () => {
+  let handler
+  register((name, filter, fn) => {
+    if (name === 'tool.call' && filter.tool === 'Bash') handler = fn
+  })
+  for (const timeout of [undefined, 90000, 600000]) {
+    let options
+    const $ = { process: { run: async (_, opts) => { options = opts; return { exitCode: 1 } } } }
+    await handler($, { ...request, timeout }, async () => ({ text: error, isError: true }))
+    assert.equal(JSON.parse(options.stdin).timeout, timeout)
+    assert.ok(options.timeoutMs >= (timeout ?? 120000) && options.timeoutMs <= 600000)
+  }
+})
+
 test('An unknown failure, interrupted process or unavailable executor cannot report success', async () => {
   let handler
   register((name, filter, fn) => {

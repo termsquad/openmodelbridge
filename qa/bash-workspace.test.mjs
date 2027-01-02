@@ -148,6 +148,38 @@ test('An overlay keeps a large unchanged input out of the writable layer', t => 
   assert.ok(existsSync(root + '/large'))
 })
 
+test('Large build output is streamed into the project with its final bytes intact', t => {
+  const { root, state } = project(t)
+  const work = bashWorkspace(root, state, true)
+  t.after(() => work.close())
+  const file = work.path + '/build'
+  writeFileSync(file, 'head')
+  truncateSync(file, 257 * 1024 * 1024)
+  fs.appendFileSync(file, 'tail')
+  work.commit()
+  const fd = fs.openSync(root + '/build', 'r')
+  try {
+    const data = Buffer.alloc(4)
+    assert.equal(fs.readSync(fd, data, 0, 4, 257 * 1024 * 1024), 4)
+    assert.equal(data.toString(), 'tail')
+  } finally { fs.closeSync(fd) }
+})
+
+test('A sparse output over the available space budget rejects the entire change set', t => {
+  const { root, state } = project(t)
+  const work = bashWorkspace(root, state, true)
+  t.after(() => work.close())
+  writeFileSync(work.path + '/small', 'discard')
+  writeFileSync(work.path + '/sparse', '')
+  truncateSync(work.path + '/sparse', 1024 * 1024)
+  const mock = t.mock.method(fs, 'statfsSync', () => ({ bsize: 4096, bavail: 100 }))
+  syncBuiltinESMExports()
+  try { assert.throws(() => work.commit(), /Insufficient free space/) }
+  finally { mock.mock.restore(); syncBuiltinESMExports() }
+  assert.equal(existsSync(root + '/small'), false)
+  assert.equal(existsSync(root + '/sparse'), false)
+})
+
 test('An overlay still rejects edits to a protected path and concurrent updates', t => {
   const { root, state } = project(t)
   const work = bashWorkspace(root, state, true)
