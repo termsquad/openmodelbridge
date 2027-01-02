@@ -79,14 +79,14 @@ export async function inspectCodex(binary: string, flags: string[], managed: boo
   const root = '/home/omb-probe'
   const child = spawn('bwrap', ['--unshare-user', '--unshare-pid', '--unshare-net', '--die-with-parent',
     '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/home',
-    '--ro-bind', binary, binary, '--dir', root + '/.codex', '--chdir', root,
+    '--ro-bind', binary, binary, '--dir', root + '/.codex', '--dir', root + '/workspace', '--chdir', root + '/workspace',
     '--', binary, 'app-server', '--stdio', ...flags], {
     env: { HOME: root, CODEX_HOME: root + '/.codex', PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8' },
     stdio: ['pipe', 'pipe', 'ignore'],
   })
   const closed = new Promise<number | null>(resolve => child.once('close', resolve))
   const timer = setTimeout(() => child.kill('SIGKILL'), 12000)
-  const methods = ['initialize', 'configRequirements/read', 'config/read', 'hooks/list', 'model/list', 'thread/list']
+  const methods = ['initialize', 'configRequirements/read', 'config/read', 'hooks/list', 'model/list', 'thread/list', 'thread/start']
   const results: any[] = []
   child.stdin.on('error', () => child.kill())
   child.on('error', () => child.stdout.destroy())
@@ -96,14 +96,18 @@ export async function inspectCodex(binary: string, flags: string[], managed: boo
     for await (const line of createInterface({ input: child.stdout })) {
       const msg = JSON.parse(line)
       if (msg.id === undefined) continue
+      if (msg.id === 6 && /bwrap: No permissions to create a new namespace/.test(msg.error?.message))
+        throw Error(conflict + 'cannot start a sandboxed thread. Nested Bubblewrap namespaces are denied.')
       if (msg.error || msg.id !== results.length || !msg.result) break
       results.push(msg.result)
-      if (results.length === methods.length) {
-        verifyCodex(results, binary, managed)
+      if (msg.id === 5) verifyCodex(results, binary, managed)
+      if (msg.id === 6) {
+        if (!msg.result.thread?.id || msg.result.thread.ephemeral !== true)
+          throw Error(conflict + 'cannot verify an isolated ephemeral thread.')
         break
       }
       if (!msg.id) child.stdin.write('{"method":"initialized"}\n')
-      send(results.length)
+      send(results.length, msg.id === 5 ? { ephemeral: true, cwd: root + '/workspace' } : {})
     }
   } finally {
     // Let Bubblewrap reap the app-server before handing the session to the TUI.
