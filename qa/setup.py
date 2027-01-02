@@ -30,6 +30,10 @@ def configure_both(keys=b'\r', connect=False, repeat=False):
             expect(menu_prompt)
             os.write(fd, b'ci\r' if connect else b'\r')
         if connect:
+            for prompt in ('OpenModelBridge passphrase (hidden)', 'Confirm passphrase (hidden)'):
+                expect(prompt)
+                assert not termios.tcgetattr(fd)[3] & termios.ECHO
+                os.write(fd, b'fixture-vault-phrase\r')
             expect('API key (hidden)')
             assert not termios.tcgetattr(fd)[3] & termios.ECHO
             os.write(fd, b'fixture-1\r')
