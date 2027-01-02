@@ -149,6 +149,8 @@ async function probe(binary: string, flags: string[], managed: boolean, root: st
       if (msg.id === 6) {
         if (!msg.result.thread?.id || msg.result.thread.ephemeral !== true)
           throw Error(conflict + 'cannot verify an isolated ephemeral thread.')
+        if (split && managed && msg.result.approvalPolicy !== 'untrusted')
+          throw Error(conflict + 'cannot enforce native tool approvals with the managed permission hook.')
         break
       }
       if (!msg.id) child.stdin!.write('{"method":"initialized"}\n')

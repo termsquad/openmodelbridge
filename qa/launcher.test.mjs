@@ -165,3 +165,18 @@ test('personal Claude settings are not project settings when setup starts at HOM
   }
   assert.equal(readFileSync(personal, 'utf8'), '{"language":"English"}')
 })
+
+test('mandatory sandbox refusal uses the structured startup result before any turn', async () => {
+  const { sandboxRefused } = await import('../dist/compatibility.js')
+  const result = { type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 0,
+    startup_failure_reason: 'sandbox_required_unavailable', errors: ['Localised diagnostic'] }
+  const check = (change = {}, status = 1) => sandboxRefused(status, JSON.stringify({ ...result, ...change }))
+  assert.equal(check(), true)
+  assert.equal(check({}, 0), false)
+  assert.equal(check({}, null), false)
+  for (const change of [{ type: 'assistant' }, { subtype: 'success' }, { is_error: false }, { num_turns: 1 },
+    { startup_failure_reason: undefined }, { startup_failure_reason: 'login_required' }])
+    assert.equal(check(change), false)
+  assert.equal(sandboxRefused(1, 'Sandbox required but unavailable'), false)
+  assert.equal(sandboxRefused(1, '{}\n' + JSON.stringify(result)), false)
+})

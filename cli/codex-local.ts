@@ -7,7 +7,21 @@ import { Socket } from 'node:net'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 
+const environmentId = 'omb'
+
+// Keep approval decisions in Codex and its managed hook. An approval never
+// changes the fixed tool sandbox reconstructed by the observer.
+export function localRequest(m: any, managed: boolean) {
+  if (m.method === 'environment/add' || m.method === 'thread/environment/attach') throw Error()
+  if (managed && (m.method === 'thread/settings/update' || m.method === 'turn/settings/update') &&
+      m.params?.approvalPolicy != null && m.params.approvalPolicy !== 'untrusted') throw Error()
+  if (m.method !== 'thread/start' && m.method !== 'thread/resume' && m.method !== 'turn/start') return m
+  return { ...m, params: { ...m.params, ...(managed ? { approvalPolicy: 'untrusted' } : {}),
+    environments: [{ environmentId, cwd: process.cwd() }] } }
+}
+
 export function localAppServer(fd: number, binary: string, args: string[]) {
+  const managed = args.includes('features.hooks=true')
   const pipe = new Socket({ fd, readable: true, writable: true })
   const token = randomBytes(32).toString('hex')
   const id = randomUUID()
@@ -31,19 +45,17 @@ export function localAppServer(fd: number, binary: string, args: string[]) {
     app.once('close', code => process.exit(code ?? 1))
     let complete!: () => void
     const registered = new Promise<void>(resolve => { complete = resolve })
-    const environmentId = 'omb'
     createInterface({ input: app.stdout }).on('line', line => {
       const message = JSON.parse(line)
+      if (managed && message.method === 'hook/completed' && message.params?.run?.eventName === 'permissionRequest' &&
+          message.params.run.status !== 'completed') fail()
       if (message.id !== id) return process.stdout.write(line + '\n')
       if (!message.result || message.error) fail()
       complete()
     })
     void (async () => {
       for await (const line of createInterface({ input: process.stdin })) {
-        const m = JSON.parse(line)
-        if (m.method === 'environment/add' || m.method === 'thread/environment/attach') fail()
-        if (m.method === 'thread/start' || m.method === 'thread/resume' || m.method === 'turn/start')
-          m.params = { ...m.params, environments: [{ environmentId, cwd: process.cwd() }] }
+        const m = localRequest(JSON.parse(line), managed)
         app.stdin.write(JSON.stringify(m) + '\n')
         if (m.method === 'initialized') {
           app.stdin.write(JSON.stringify({ id, method: 'environment/add',

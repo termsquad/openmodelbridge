@@ -16,6 +16,8 @@ Codex setup queries the local app-server in an empty profile without network acc
 
 An empty `/etc/codex` is allowed. The TermSquad system permission bridge requires Python's `tomllib`, the root-owned hook executable and a matching enabled managed `PermissionRequest` hook. Additional managed rules that cannot be verified across both provider profiles block Codex. Ask the administrator to review a reported conflict. Leave managed settings intact.
 
+With the managed hook and separate executor, Codex uses its native `untrusted` approval policy. Review command prompts in Codex. Approval leaves the workspace and network restrictions in force.
+
 For compatible installations, close both assistants and use [`omb update`](updates.md#updating-an-existing-installation). For a stopped 0.2.0 gateway, follow the recovery instructions in that guide. For an incompatible private build or the former OpenCCModels package, use its original archive for removal.
 
 ## Choosing assistants
@@ -31,6 +33,8 @@ Setup uses `~/.local/bin` when the names are available and it takes precedence o
 The launcher runs the original executable with a separate Claude Code profile at `~/.local/share/openmodelbridge-claude`. Sign in there through Claude Code. The launcher can start the official login before creating the private network namespace. You can also run `claude auth login` separately. Keep the profile under launcher control. Never export its path globally or open it directly with the original binary.
 
 Each integrated session has its own loopback listener. The launcher checks the network namespace before passing the listener to the host-side relay. Claude trusts the public service certificate. The protected relay holds the private identities and authenticates to the gateway. The original CLI runs inside the private network, so features that require a direct Internet connection may be unavailable.
+
+**Bash on restricted hosts.** Claude Code needs a second Bubblewrap namespace for sandboxed Bash. On the [tested TermSquad VM](validation/codex/local-executor.md#follow-up-to-ed8ec25), chat, Read and provider switching worked, but Bash failed because the VM denied nested namespaces. Keep the mandatory sandbox enabled. Codex has a separate executor for these hosts.
 
 - `omb claude off` restores the original profile, picker, commands and status line the next time you run `claude`.
 - `omb claude on` returns to the separate profile. Resume and continue see only the selected profile’s history.

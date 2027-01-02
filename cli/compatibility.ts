@@ -36,6 +36,16 @@ function identity(original: string) {
   return [path, s.dev, s.ino, s.ctimeNs, s.size].join(':')
 }
 
+// A diagnostic string or an unrelated startup failure cannot prove refusal.
+export function sandboxRefused(status: number | null, stdout: string) {
+  if (status !== 1) return false
+  try {
+    const r = JSON.parse(stdout)
+    return r.type === 'result' && r.subtype === 'error_during_execution' && r.is_error === true &&
+      r.num_turns === 0 && r.startup_failure_reason === 'sandbox_required_unavailable'
+  } catch { return false }
+}
+
 export function checkVersion(original: string) {
   let key: string
   try { key = identity(original) } catch { throw Error(versionError) }
@@ -45,7 +55,7 @@ export function checkVersion(original: string) {
   const installed = existsSync(dist + '/plugin/hooks/register.js')
   if (installed && existsSync(cache)) {
     const saved = json(cache)
-    if (saved.key === key && saved.version === version && identity(original) === key) return
+    if (saved.structuredRefusal === true && saved.key === key && saved.version === version && identity(original) === key) return
   }
   const cwd = mkdtempSync('/tmp/omb-claude-')
   try {
@@ -54,20 +64,21 @@ export function checkVersion(original: string) {
     const options = { cwd, env, timeout: 10000, encoding: 'utf8' as const }
     const help = spawnSync(original, ['--help'], options)
     for (const flag of ['--settings', '--plugin-dir', '--session-id', '--resume', '--model', '--include-hook-events'])
-      if (help.status !== 0 || !help.stdout.split(/\s+/).includes(flag))
+      if (help.status !== 0 || !help.stdout.split(/[\s,=]+/).includes(flag))
         throw Error('Unsupported Claude Code. Required option unavailable: ' + flag)
     // An empty PATH must make the CLI refuse a mandatory sandbox before a turn.
     const settings = JSON.stringify({ sandbox: profile({}).sandbox })
     const probe = spawnSync('bwrap', ['--unshare-user', '--unshare-net', '--ro-bind', '/', '/',
-      '--dev', '/dev', '--bind', cwd, cwd, '--setenv', 'PATH', cwd, '--', original, '--settings', settings, '-p', 'probe'], options)
-    if (probe.status !== 1 || !/sandbox required but unavailable/i.test(probe.stderr + probe.stdout))
+      '--dev', '/dev', '--bind', cwd, cwd, '--setenv', 'PATH', cwd, '--', original, '--settings', settings,
+      '-p', 'probe', '--verbose', '--output-format', 'stream-json', '--include-hook-events'], options)
+    if (!sandboxRefused(probe.status, probe.stdout))
       throw Error('Unsupported Claude Code. Cannot verify mandatory sandbox refusal when dependencies are absent.')
     if (installed) {
       cpSync(dist + '/plugin', cwd + '/plugin', { recursive: true })
       try { validatePlugin(cwd, original) }
       catch { throw Error('Unsupported Claude Code. Offline plugin validation or command tests failed.') }
       if (identity(original) !== key) throw Error(versionError)
-      write(cache, { key, version })
+      write(cache, { key, version, structuredRefusal: true })
     }
   } finally { rmSync(cwd, { force: true, recursive: true }) }
 }

@@ -73,3 +73,19 @@ test('project instructions may repeat only the verified policy context', () => {
   for (const change of [{ cwd: 'file:///other' }, { workspaceRoots: [cwd, 'file:///other'] }, { extra: true }])
     assert.throws(() => read({ ...context, ...change }))
 })
+
+test('managed split sessions keep native approvals through startup, resume and subsequent turns', async () => {
+  const { localRequest } = await import('../dist/codex-local.js')
+  for (const method of ['thread/start', 'thread/resume', 'turn/start']) {
+    const m = { method, params: { approvalPolicy: 'never', environments: [], model: 'test' } }
+    const { params } = localRequest(m, true)
+    assert.equal(params.approvalPolicy, 'untrusted')
+    assert.deepEqual(params.environments, [{ environmentId: 'omb', cwd: process.cwd() }])
+    assert.equal(params.model, 'test')
+    assert.equal(localRequest(m, false).params.approvalPolicy, 'never')
+  }
+  for (const method of ['thread/settings/update', 'turn/settings/update'])
+    assert.throws(() => localRequest({ method, params: { approvalPolicy: 'never' } }, true))
+  const denied = { id: 8, result: { decision: 'decline' } }
+  assert.deepEqual(localRequest(denied, true), denied)
+})

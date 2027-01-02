@@ -12,7 +12,28 @@ The observer starts the official Codex `exec-server` over standard I/O with an e
 
 The observer reconstructs supported operations using the project root and verified binary. An optional `policyContext` must match that root and working directory exactly. Unrecognized sandbox fields and conflicting restrictions fail locally. Even background file metadata requests carry the mandatory policy to the executor. Tool processes receive an explicit environment with a temporary home and a system search path. They have restricted filesystem access and no network.
 
-## Validation
+## Follow-up to ed8ec25
+
+**Partial VM support.** Claude Code could converse, read a project file and switch providers. Its Bash tool could not start a nested sandbox. Codex could request approval and run an approved command in its separate sandbox.
+
+The VM ran offline npx setup with the complete Linux x64 0.2.3 archive built by job `3a21b78c-d908-4a72-8150-4f73253f1c4a` (SHA-256 `a6213d67eaa0f5f5ac564a4089d1f709b30b49fa94c1b659232bd71cd82d40c6`). The VM had 12 GiB of active swap and no system socat. The build contained the production endpoints. All inference used local custom providers with synthetic credentials.
+
+### Codex approval
+
+- On the installed Codex 0.180.0, an isolated app-server probe with a local model fixture requested a workspace copy. The real TermSquad `PermissionRequest` hook emitted start and completion events. Codex then emitted `item/commandExecution/requestApproval`. Declining prevented process creation. Accepting a separate request started a `linuxSeccomp` process and created the copy.
+- The packaged launcher used the managed split path. The Codex terminal asked before two distinct copy operations. Both destinations were absent while awaiting a decision. A scripted rejection left the first absent. One-time approval created a byte-identical second copy. The terminal provided the decision. There was no connected remote MCP approver. This test covers command approval, not every trusted command or an interactive patch approval.
+- Codex accepts `untrusted` on the thread API but rejects that spelling in TOML on this build. The adapter sets it for managed split starts, resumes and turns. The startup probe requires the corresponding effective policy. The observer still rejects requests outside the verified sandbox.
+
+### Claude compatibility and VM results
+
+- Job `b2e82bd7-a562-4f83-ba08-934cb2ab7530` failed the two new regressions before implementation (exit 1). The archive job passed both and the banner regression, and tested the official 2.1.354 executable (exit 0). Both guests confirmed cleanup. A separate official 2.1.358 copy passed on the VM. Changing only its reported version to a synthetic 3.0.0 passed the real capability checks. A replacement with that same banner and only the old English refusal text was rejected. This simulates a version change, not a test of a released 3.0.0.
+- The probe requires a single structured startup failure with reason `sandbox_required_unavailable`, zero turns and exit 1. Old cached results must be revalidated. It does not depend on the language of the error description.
+- An initial synthetic API helper produced two authorization fields. The relay rejected them. The successful interactive test used one public dummy login marker in the disposable bridge profile. The mock also had to distinguish auxiliary requests without tools from main turns. Neither change altered the archive. No live login or billing was tested.
+- Opened `/providers`, streamed a first reply and used the native `Read` tool. After confirming a change in `/model`, the second authenticated provider received the earlier user marker, reply and file result. Both providers returned distinct replies. The mocks checked the selected model and bearer, absence of the native API key header and absence of literal fixture secrets in request bodies.
+- Bash attempted to copy a synthetic file. Bubblewrap reported that it could not create another namespace and the destination remained absent. The protected Claude listener already uses the first namespace. Claude has no Codex executor in this integration. The [mandatory sandbox settings](https://code.claude.com/docs/en/sandbox-admin-config) stayed enabled. Setup success does not establish Bash availability.
+- Uninstall requested migration of external history. The test cancelled before contacting Anthropic and discarded the isolated test installation, synthetic profiles and temporary shell file. This was fixture cleanup, not a successful migration or normal uninstall. The test gateway and protected worker exited. Original launcher, shell and settings metadata and the pre-existing bridge marker matched the baseline. The managed policy digest was unchanged. No AppArmor or swap settings were changed.
+
+## Validation at ed8ec25
 
 - Ubuntu 26.04.1 x64, 12 GiB active swap, Codex CLI 0.180.0, an independent official Claude Code 2.1.358 binary and no system socat. The unmodified release archive from job `e44d2380-8484-4d53-989c-4b4d89afea32` had SHA-256 `622ca6ac7c2d7ec3e46b3b0a76c61ca3cd2d39ca8150e4973d3f6d535ed6cfde`.
 - Ran offline npx setup from home with the local package. Selected both assistants, verified both launcher versions and ran Claude plugin validation through the protected launcher. Verified the bundled socat executable and source checksums and the included license. A temporary shell startup file was created and removed in the test. The existing Bash startup file and original assistant settings retained their metadata.
