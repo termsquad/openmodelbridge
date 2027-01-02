@@ -113,14 +113,24 @@ export function run(bin: string, ...args: string[]) {
 export function checkPlatform() {
   if (lstatSync(previousPreview + '/install.json', { throwIfNoEntry: false }))
     throw Error('Existing preview detected. Uninstall it with its original package before setup.')
+  probe('util-linux flock', '/usr/bin/flock', '--version')
+  probe('Bash mapfile -d', '/bin/bash', '-p', '-c', 'mapfile -d "" -t args </dev/null')
+  probe('Bubblewrap with unprivileged user, PID and network namespaces', 'bwrap',
+    '--unshare-user', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--', '/usr/bin/true')
+  probe('OpenSSL', 'openssl', 'version')
+}
+
+export function checkClaudeSandbox() {
+  probe('Claude Code Linux sandbox', 'socat', '-V')
+}
+
+function probe(check: string, bin: string, ...args: string[]) {
   try {
-    run('/usr/bin/flock', '--version')
-    run('/bin/bash', '-p', '-c', 'mapfile -d "" -t args </dev/null')
-    run('bwrap', '--unshare-user', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--', '/usr/bin/true')
-    run('socat', '-V')
-    run('openssl', 'version')
-  } catch {
-    throw Error('Activation blocked. Check Bash, flock, Bubblewrap, unprivileged namespaces, socat and OpenSSL.')
+    run(bin, ...args)
+  } catch (error) {
+    const reason = (error as NodeJS.ErrnoException).code === 'ENOENT'
+      ? `${bin} not found` : `${bin} check failed`
+    throw Error(`Activation blocked. ${check}: ${reason}.`)
   }
 }
 export function profile(before: Settings) {
