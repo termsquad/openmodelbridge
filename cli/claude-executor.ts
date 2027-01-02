@@ -6,6 +6,7 @@ import { dirname } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { dir, home, node, profile, profileDir, settings } from './linux.js'
 import { accountBuild } from './target.js'
+import { bashWorkspace } from './bash-workspace.js'
 
 const script = dir + '/dist/claude-executor.js'
 const failure = 'Exit code 1\nbwrap: Creating new namespace failed: nesting depth or /proc/sys/user/max_*_namespaces exceeded (ENOSPC)'
@@ -96,9 +97,13 @@ export function bashListener(args: string[], ready: (server: Server) => void) {
   return server
 }
 
-function sandbox(command: string, socket: Socket) {
+function sandbox(command: string, socket: Socket, valid: () => boolean) {
   const filter = spawnSync(dir + '/dist/protected', ['bash-filter'], { env, timeout: 2000 })
   if (filter.status !== 0 || !filter.stdout.length) throw Error()
+  // Keep the original read-only path available for unsupported projects.
+  let workspace: ReturnType<typeof bashWorkspace> | undefined
+  try { workspace = bashWorkspace('.', dir) } catch { /* No writable host mount. */ }
+  if (workspace) process.once('exit', workspace.remove)
   const child = spawn(bwrap, [
     '--unshare-user', '--disable-userns', '--unshare-net', '--unshare-pid', '--unshare-ipc',
     '--unshare-uts', '--new-session', '--die-with-parent', '--cap-drop', 'ALL',
@@ -106,11 +111,16 @@ function sandbox(command: string, socket: Socket) {
     '--ro-bind', '/usr/lib64', '/usr/lib64', '--ro-bind', '/usr/share', '/usr/share',
     '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',
     '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--dir', '/tmp/home',
-    '--ro-bind', '.', '/work', '--chdir', '/work', '--clearenv',
+    ...(workspace ? ['--bind', workspace.path, '/work'] : ['--ro-bind', '.', '/work']),
+    '--chdir', '/work', '--clearenv',
     '--setenv', 'PATH', env.PATH, '--setenv', 'HOME', '/tmp/home', '--setenv', 'LANG', 'C.UTF-8',
     '--seccomp', '3', '--', '/bin/bash', '--noprofile', '--norc', '-s',
   ], { env, stdio: ['pipe', 'pipe', 'pipe', 'pipe'], timeout: 20000, killSignal: 'SIGKILL' })
-  const stop = () => { child.kill('SIGKILL') }
+  let stopped = false
+  const stop = () => {
+    stopped = true
+    child.kill('SIGKILL')
+  }
   socket.once('close', stop)
   child.once('error', () => socket.destroy())
   const fd = child.stdio[3]!
@@ -129,7 +139,24 @@ function sandbox(command: string, socket: Socket) {
   child.stderr.setEncoding('utf8').on('data', data => { stderr = bounded(stderr, data) })
   child.once('close', code => {
     socket.removeListener('close', stop)
-    socket.end(JSON.stringify({ stdout, stderr, code }))
+    try {
+      if (socket.destroyed) return
+      if (stopped) throw Error('Isolated Bash stopped before completion.')
+      if (code === 0 && workspace) {
+        if (!valid()) throw Error()
+        workspace.commit()
+      }
+      if (code !== 0 && !workspace) stderr = 'This project is read-only in isolated Bash. ' + stderr
+      socket.end(JSON.stringify({ stdout, stderr, code }))
+    } catch (error) {
+      const message = error instanceof Error && !('code' in error) ? error.message : ''
+      socket.end(JSON.stringify({ code: 1, stderr: message || 'Could not apply isolated Bash changes.' }))
+    } finally {
+      if (workspace) {
+        process.off('exit', workspace.remove)
+        try { workspace.close() } catch { console.error('Could not remove the temporary Bash workspace.') }
+      }
+    }
   })
 }
 
@@ -152,8 +179,8 @@ export function serveBash(server: Server, args: string[]) {
           gate.record(e)
           return socket.end()
         }
-        if (op === 'run' && gate.consume(e) && process.cwd() === root && eligible(args))
-          return sandbox(e.command, socket)
+        const valid = () => process.cwd() === root && eligible(args)
+        if (op === 'run' && gate.consume(e) && valid()) return sandbox(e.command, socket, valid)
       } catch { /* Never echo hook payloads. */ }
       socket.destroy()
     }

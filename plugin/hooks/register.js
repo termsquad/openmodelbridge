@@ -70,7 +70,7 @@ export function register(on) {
       const child = await $.process.run(['__NODE__', script, 'run'], { stdin: JSON.stringify(event) })
       if (child.exitCode !== 0 || !child.stdout) return reply
       const { stdout, stderr, code } = JSON.parse(child.stdout)
-      if (code !== 0) return { deny: 'Isolated Bash failed (read-only project, use Edit or Write). ' + (stderr || stdout) }
+      if (code !== 0) return { deny: 'Isolated Bash failed. ' + (stderr || stdout) }
       return { result: { stdout, stderr, interrupted: false } }
     } catch { return reply }
   })
