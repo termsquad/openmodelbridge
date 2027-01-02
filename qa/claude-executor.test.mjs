@@ -29,7 +29,7 @@ test('Only an exact, recent Bash failure admits one foreground call', () => {
 test('Permission, policy, cancellation and unsupported inputs stay closed', () => {
   for (const change of [{ is_interrupt: true }, { hook_event_name: 'PreToolUse' }, { tool_name: 'Read' },
     { cwd: '/other' }, { permission_mode: 'bypassPermissions' }, { error: 'Permission denied' },
-    { tool_input: { ...input, run_in_background: true } }, { tool_input: { ...input, timeout: 1 } }]) {
+    { tool_input: { ...input, run_in_background: true } }, { tool_input: { ...input, timeout: -1 } }]) {
     const gate = bashAdmission('/project')
     gate.record({ ...event, ...change })
     assert.equal(gate.consume(request), false)
@@ -71,4 +71,23 @@ test('An unknown failure, interrupted process or unavailable executor cannot rep
     const r = await handler($, request, async () => native)
     assert.ok(r === native || r.deny)
   }
+})
+
+test('Native approval, not the mode name, admits supported foreground commands', () => {
+  for (const permission_mode of ['manual', 'acceptEdits', 'auto']) {
+    const gate = bashAdmission('/project')
+    const options = { timeout: 10000, run_in_background: false }
+    assert.equal(gate.consume({ ...request, ...options }), false)
+    gate.record({ ...event, permission_mode, tool_input: { ...input, ...options } })
+    assert.equal(gate.consume({ ...request, ...options }), true)
+    assert.equal(gate.consume({ ...request, ...options }), false)
+  }
+  for (const permission_mode of ['plan', 'bypassPermissions', 'unknown']) {
+    const gate = bashAdmission('/project')
+    gate.record({ ...event, permission_mode })
+    assert.equal(gate.consume(request), false)
+  }
+  const gate = bashAdmission('/project')
+  gate.record({ ...event, tool_input: { ...input, timeout: 10000 } })
+  assert.equal(gate.consume({ ...request, timeout: 15000 }), false)
 })

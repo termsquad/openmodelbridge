@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { connect, createServer, Server, Socket } from 'node:net'
 import { dirname } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -12,9 +12,17 @@ const script = dir + '/dist/claude-executor.js'
 const failure = 'Exit code 1\nbwrap: Creating new namespace failed: nesting depth or /proc/sys/user/max_*_namespaces exceeded (ENOSPC)'
 const bwrap = '/usr/bin/bwrap'
 const env = { PATH: '/usr/bin:/bin', LANG: 'C' }
+const modes = new Set(['default', 'manual', 'acceptEdits', 'auto'])
+
+function foreground(input: any) {
+  return typeof input?.command === 'string' && input.command.length > 0 && !input.command.includes('\0') &&
+    (input.run_in_background === undefined || input.run_in_background === false) &&
+    (input.timeout === undefined || (Number.isSafeInteger(input.timeout) && input.timeout > 0 && input.timeout <= 600000)) &&
+    Object.keys(input).every(k => ['command', 'description', 'timeout', 'run_in_background'].includes(k))
+}
 
 export function bashAdmission(root: string) {
-  const pending = new Map<string, { command: string, expires: number }>()
+  const pending = new Map<string, { command: string, timeout?: number, expires: number }>()
   const seen = new Set<string>()
   return {
     record(e: any, now = performance.now()) {
@@ -25,16 +33,16 @@ export function bashAdmission(root: string) {
       for (const [key, p] of pending) if (p.expires <= now) pending.delete(key)
       const input = e.tool_input
       if (e.hook_event_name !== 'PostToolUseFailure' || e.tool_name !== 'Bash' ||
-          e.is_interrupt !== false || e.permission_mode !== 'default' || e.cwd !== root || e.error !== failure ||
-          typeof input?.command !== 'string' || !input.command || input.command.includes('\0') ||
-          Object.keys(input).some(k => !['command', 'description'].includes(k))) return
-      pending.set(id, { command: input.command, expires: now + 10000 })
+          e.is_interrupt !== false || !modes.has(e.permission_mode) || e.cwd !== root || e.error !== failure ||
+          !foreground(input)) return
+      pending.set(id, { command: input.command, timeout: input.timeout, expires: now + 10000 })
     },
     consume(e: any, now = performance.now()) {
       const p = pending.get(e.tool_use_id)
       pending.delete(e.tool_use_id)
-      return !!p && p.expires > now && e.tool === 'Bash' && e.command === p.command &&
-        Object.keys(e).every(k => ['tool', 'tool_use_id', 'command', 'description'].includes(k))
+      const { tool, tool_use_id, ...input } = e
+      return !!p && p.expires > now && tool === 'Bash' && input.command === p.command &&
+        input.timeout === p.timeout && foreground(input)
     },
   }
 }
@@ -46,7 +54,8 @@ function eligible(args: string[]) {
     const root = process.cwd()
     if (!accountBuild || !root.startsWith(home + '/') || root.includes('/.') || realpathSync(root) !== root ||
         args[0] !== '--settings' || args[2] !== '--plugin-dir' || args[3] !== dir + '/dist/plugin' ||
-        args.slice(4).some(s => /^--(add-dir|plugin-dir|setting|worktree|dangerously-|permission-mode)/.test(s))) return false
+        args.slice(4).some((s, i) => /^--(add-dir|plugin-dir|setting|worktree|dangerously-)/.test(s) ||
+          (s.startsWith('--permission-mode') && !modes.has(s === '--permission-mode' ? args[i + 5] : s.split('=')[1])))) return false
     const exists = (p: string) => lstatSync(p, { throwIfNoEntry: false })
     if (exists('/etc/claude-code') || exists(profileDir + '/settings.local.json') ||
         exists(profileDir + '/managed-settings.json')) return false
@@ -97,12 +106,31 @@ export function bashListener(args: string[], ready: (server: Server) => void) {
   return server
 }
 
-function sandbox(command: string, socket: Socket, valid: () => boolean) {
+// Probe the actual project and state filesystems without running user code.
+// Older Bubblewrap builds retain the original private copy.
+function supportsOverlay() {
+  const tmp = mkdtempSync(dir + '/overlay-')
+  try {
+    for (const name of ['work', 'upper']) mkdirSync(tmp + '/' + name, { mode: 0o700 })
+    return spawnSync(bwrap, ['--unshare-user', '--disable-userns', '--unshare-net', '--unshare-pid',
+      '--die-with-parent', '--cap-drop', 'ALL', '--ro-bind', '/usr', '/usr',
+      '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',
+      '--overlay-src', '.', '--overlay', tmp + '/upper', tmp + '/work', '/work', '--', '/usr/bin/true'],
+      { env, stdio: 'ignore', timeout: 3000 }).status === 0
+  } finally {
+    const scratch = tmp + '/work/work'
+    if (lstatSync(scratch, { throwIfNoEntry: false })?.isDirectory()) chmodSync(scratch, 0o700)
+    rmSync(tmp, { recursive: true, force: true })
+  }
+}
+
+function sandbox(command: string, timeout: number, socket: Socket, valid: () => boolean) {
   const filter = spawnSync(dir + '/dist/protected', ['bash-filter'], { env, timeout: 2000 })
   if (filter.status !== 0 || !filter.stdout.length) throw Error()
   // Keep the original read-only path available for unsupported projects.
   let workspace: ReturnType<typeof bashWorkspace> | undefined
-  try { workspace = bashWorkspace('.', dir) } catch { /* No writable host mount. */ }
+  const overlay = supportsOverlay()
+  try { workspace = bashWorkspace('.', dir, overlay) } catch { /* No writable host mount. */ }
   if (workspace) process.once('exit', workspace.remove)
   const child = spawn(bwrap, [
     '--unshare-user', '--disable-userns', '--unshare-net', '--unshare-pid', '--unshare-ipc',
@@ -111,11 +139,11 @@ function sandbox(command: string, socket: Socket, valid: () => boolean) {
     '--ro-bind', '/usr/lib64', '/usr/lib64', '--ro-bind', '/usr/share', '/usr/share',
     '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',
     '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--dir', '/tmp/home',
-    ...(workspace ? ['--bind', workspace.path, '/work'] : ['--ro-bind', '.', '/work']),
+    ...(workspace?.mounts ?? ['--ro-bind', '.', '/work']),
     '--chdir', '/work', '--clearenv',
     '--setenv', 'PATH', env.PATH, '--setenv', 'HOME', '/tmp/home', '--setenv', 'LANG', 'C.UTF-8',
     '--seccomp', '3', '--', '/bin/bash', '--noprofile', '--norc', '-s',
-  ], { env, stdio: ['pipe', 'pipe', 'pipe', 'pipe'], timeout: 20000, killSignal: 'SIGKILL' })
+  ], { env, stdio: ['pipe', 'pipe', 'pipe', 'pipe'], timeout: Math.min(timeout, 20000), killSignal: 'SIGKILL' })
   let stopped = false
   const stop = () => {
     stopped = true
@@ -144,6 +172,9 @@ function sandbox(command: string, socket: Socket, valid: () => boolean) {
       if (stopped) throw Error('Isolated Bash stopped before completion.')
       if (code === 0 && workspace) {
         if (!valid()) throw Error()
+        if (overlay && spawnSync(dir + '/dist/protected', ['bash-overlay-check'],
+          { cwd: workspace.path, env, stdio: 'ignore', timeout: 3000 }).status !== 0)
+          throw Error('Unsupported overlay changes. No files were saved.')
         workspace.commit()
       }
       if (code !== 0 && !workspace) stderr = 'This project is read-only in isolated Bash. ' + stderr
@@ -180,7 +211,7 @@ export function serveBash(server: Server, args: string[]) {
           return socket.end()
         }
         const valid = () => process.cwd() === root && eligible(args)
-        if (op === 'run' && gate.consume(e) && valid()) return sandbox(e.command, socket, valid)
+        if (op === 'run' && gate.consume(e) && valid()) return sandbox(e.command, e.timeout ?? 20000, socket, valid)
       } catch { /* Never echo hook payloads. */ }
       socket.destroy()
     }

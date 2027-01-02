@@ -1,8 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
-  renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+  renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { bashWorkspace } from '../dist/bash-workspace.js'
 
@@ -130,4 +132,56 @@ test('Read-only project files and restricted staging directories stay safe', t =
   chmodSync(work.path + '/src', 0)
   work.close()
   assert.deepEqual(readdirSync(state), [])
+})
+
+test('An overlay keeps a large unchanged input out of the writable layer', t => {
+  const { root, state } = project(t)
+  writeFileSync(root + '/large', '')
+  truncateSync(root + '/large', 257 * 1024 * 1024)
+  const work = bashWorkspace(root, state, true)
+  t.after(() => work.close())
+  assert.deepEqual(readdirSync(work.path), [])
+  writeFileSync(work.path + '/output', 'built')
+  work.commit()
+  assert.equal(read(root + '/output'), 'built')
+  assert.equal(read(root + '/src/a'), 'before')
+  assert.ok(existsSync(root + '/large'))
+})
+
+test('An overlay still rejects edits to a protected path and concurrent updates', t => {
+  const { root, state } = project(t)
+  const work = bashWorkspace(root, state, true)
+  t.after(() => work.close())
+  writeFileSync(work.path + '/output', 'discard')
+  writeFileSync(work.path + '/.gitconfig', 'blocked')
+  assert.throws(() => work.commit(), /protected/)
+  assert.equal(existsSync(root + '/output'), false)
+  rmSync(work.path + '/.gitconfig')
+  writeFileSync(root + '/src/a', 'concurrent')
+  assert.throws(() => work.commit(), /changed/)
+  assert.equal(existsSync(root + '/output'), false)
+})
+
+test('A later filesystem failure rolls back earlier file replacements and creations', t => {
+  const { root, start } = project(t)
+  writeFileSync(root + '/src/b', 'second')
+  const work = start()
+  writeFileSync(work.path + '/created', 'discard')
+  writeFileSync(work.path + '/src/a', 'changed')
+  writeFileSync(work.path + '/src/b', 'failure')
+  const rename = fs.renameSync
+  let failed = false
+  const mock = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (!failed && to.endsWith('/b')) {
+      failed = true
+      throw Error('simulated I/O failure')
+    }
+    return rename(from, to)
+  })
+  syncBuiltinESMExports()
+  try { assert.throws(() => work.commit(), /simulated I\/O failure/) }
+  finally { mock.mock.restore(); syncBuiltinESMExports() }
+  assert.equal(read(root + '/src/a'), 'before')
+  assert.equal(read(root + '/src/b'), 'second')
+  assert.equal(existsSync(root + '/created'), false)
 })

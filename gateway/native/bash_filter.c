@@ -1,3 +1,6 @@
+#define _XOPEN_SOURCE 700
+#include <ftw.h>
+#include <sys/xattr.h>
 #include "agent.h"
 #include <errno.h>
 #include <linux/audit.h>
@@ -26,4 +29,21 @@ int bash_filter(void) {
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
     };
     return write(STDOUT_FILENO, filter, sizeof filter) != sizeof filter;
+}
+
+// A sparse upper layer is only unambiguous for ordinary copy-up and
+// device whiteouts. Never turn opaque directories or redirects into edits.
+static int check_entry(const char *path, const struct stat *st, int type, struct FTW *info) {
+    (void)st;
+    if (type == FTW_DNR || type == FTW_NS || info->level > 65) return 1;
+    const char *attrs[] = {"user.overlay.opaque", "user.overlay.redirect",
+                           "user.overlay.metacopy", "user.overlay.whiteout"};
+    for (size_t i = 0; i < sizeof attrs / sizeof attrs[0]; i++) {
+        if (lgetxattr(path, attrs[i], NULL, 0) >= 0 || errno != ENODATA) return 1;
+    }
+    return 0;
+}
+
+int check_overlay(void) {
+    return nftw(".", check_entry, 16, FTW_PHYS | FTW_MOUNT) != 0;
 }

@@ -186,6 +186,7 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "terminal")) return relay(3, 2);
     if (argc == 2 && !strcmp(argv[1], "claude")) return relay(3, 3);
     if (argc == 2 && !strcmp(argv[1], "bash-filter")) return bash_filter();
+    if (argc == 2 && !strcmp(argv[1], "bash-overlay-check")) return check_overlay();
     if (!protect_memory() || !OPENSSL_init_ssl(OPENSSL_INIT_NO_LOAD_CONFIG, NULL)) return 1;
     if (argc == 2 && !strcmp(argv[1], "check")) return 0;
     if (argc == 2 && !strcmp(argv[1], "broker")) return broker();

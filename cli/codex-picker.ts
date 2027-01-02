@@ -199,8 +199,8 @@ export class CodexPicker {
       if (side === 'client' && m.method === 'turn/start' && this.declined && !p &&
         fields(m.params).threadId === this.thread) {
         return { id: requestId(m.id), error: {
-          code: -32600, message: 'OpenModelBridge did not send this turn. Use /model to reselect ' +
-            destination(this.current, this.native) + ' or choose another model.',
+          code: -32600, message: 'OpenModelBridge did not send this turn. Context sharing was declined or expired. ' +
+            'Use /model to reselect ' + this.current + ' or choose another model.',
         } }
       }
       if (p && !p.consent) check(this.now() < p.deadline)
