@@ -53,6 +53,7 @@ jobs:
           tar -tzf *.tgz | grep -Fx package/npm-shrinkwrap.json
           consumer=$(mktemp -d)
           npm install --prefix "$consumer" --omit=optional --ignore-scripts "$PWD"/*.tgz
+          node "$GITHUB_WORKSPACE/qa/packed-socat.mjs" "$consumer/node_modules/openmodelbridge"
           cd "$consumer"
           node -e 'const p=require("./node_modules/openmodelbridge/package.json"); if (p.private || p.scripts || p.name !== "openmodelbridge") process.exit(1)'
           test "v$(npx --offline openmodelbridge --version)" = "$GITHUB_REF_NAME"

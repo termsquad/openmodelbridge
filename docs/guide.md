@@ -8,7 +8,7 @@ The npm package supports **native Linux x64** with **Claude Code 2.1.354**, **Co
 
 - Use a dedicated, unprivileged account with its real home under `/home`. Use a clean terminal without inherited provider credentials, endpoint overrides or a custom `CLAUDE_CONFIG_DIR`.
 - Install Node.js 22.15 or later in the 22.x series, or Node.js 24 or later, plus npm, OpenSSL, util-linux `flock`, Bubblewrap and Bash with `mapfile -d` at `/bin/bash`.
-- Claude Code 2.1.354 also requires `socat` for its Linux Bash sandbox. Claude refuses to start without it because OpenModelBridge requires a working sandbox (`sandbox.failIfUnavailable`). The native mTLS relay handles API traffic separately. Codex-only installations do not need `socat`.
+- Claude Code needs `socat` for its mandatory Linux sandbox. OpenModelBridge prefers a compatible system copy and otherwise uses [bundled socat 1.8.1.3](../third-party/socat/README.md) for the Claude process tree only. No administrator access or shell configuration is needed for this helper. A failed integrity or execution check blocks Claude. Codex does not use it.
 - Bubblewrap needs working unprivileged user and network namespaces. Disk swap can stay enabled. The native helper needs OpenSSL 3 and enough locked memory for each process. If Linux refuses the lock, setup and local maintenance remain available. The helper blocks credential entry and authenticated requests.
 - Run `npx openmodelbridge setup` from a clean directory without project-level overrides. Setup checks for conflicting policies. The package includes the compiled gateway and needs no compiler, administrator privileges or TermSquad account.
 

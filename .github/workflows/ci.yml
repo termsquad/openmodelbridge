@@ -45,6 +45,7 @@ jobs:
           tar -tzf "openmodelbridge-$version.tgz" | grep -Fx package/npm-shrinkwrap.json
           consumer=$(mktemp -d)
           npm install --prefix "$consumer" --omit=optional --ignore-scripts "$PWD/openmodelbridge-$version.tgz"
+          node "$GITHUB_WORKSPACE/qa/packed-socat.mjs" "$consumer/node_modules/openmodelbridge"
           cd "$consumer"
           test "$(npx --offline openmodelbridge --version)" = "$version"
           test -x node_modules/openmodelbridge/dist/gateway

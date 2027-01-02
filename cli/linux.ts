@@ -1,3 +1,4 @@
+import { socatDirectory } from './socat.js'
 import {
   openSync,
   closeSync,
@@ -121,7 +122,7 @@ export function checkPlatform() {
 }
 
 export function checkClaudeSandbox() {
-  probe('Claude Code Linux sandbox', 'socat', '-V')
+  socatDirectory(profileDir, true)
 }
 
 function probe(check: string, bin: string, ...args: string[]) {
@@ -425,9 +426,10 @@ export function execLocked(args: string[]) {
     'set -e',
     'mapfile -d "" -t command < <("$@")',
     'wait "$!"',
-    '(( ${#command[@]} >= 2 ))',
+    '(( ${#command[@]} >= 3 ))',
     'if [[ -n ${command[0]} ]]; then export CLAUDE_CONFIG_DIR="${command[0]}"; fi',
-    'exec -- "${command[@]:1}"',
+    'if [[ -n ${command[1]} ]]; then export PATH="${command[1]}:$PATH"; fi',
+    'exec -- "${command[@]:2}"',
   ].join('\n')
   const preflight = 'const [entry, ...args] = process.argv.splice(1); await (await import(entry)).main(args)'
   const argv = ['/usr/bin/flock', '-s', '-n', '-F', dir + '/sessions.lock',
@@ -439,7 +441,7 @@ export function launchCommand(original: string, args: string[]) {
   accessSync(original, constants.X_OK)
   if (!isAbsolute(original) || realpathSync(original) === entry) throw Error()
   // Only NUL-delimited data crosses the pipe. Never interpret arguments as shell code.
-  process.stdout.write([process.env.CLAUDE_CONFIG_DIR ?? '', original, ...args, ''].join('\0'))
+  process.stdout.write([process.env.CLAUDE_CONFIG_DIR ?? '', socatDirectory(dir + '/dist'), original, ...args, ''].join('\0'))
 }
 
 // flock operates on the open file description. The parent keeps its copy

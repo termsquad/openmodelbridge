@@ -12,6 +12,7 @@ const dist = join(stage, 'dist')
 try {
   execFileSync('node_modules/.bin/tsc', ['--outDir', dist], { stdio: 'inherit' })
   execFileSync(process.execPath, ['scripts/build-native.mjs', dist], { stdio: 'inherit' })
+  execFileSync(process.execPath, ['scripts/build-socat.mjs', dist], { stdio: 'inherit' })
   writeFileSync(join(dist, 'target.js'), 'export const accountBuild = true\n')
   // Keep the terminal transport independent of the npx cache.
   for (const file of ['codex-guest.mjs', 'codex-guest.py'])

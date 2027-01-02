@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 
-test('Linux setup reports the failed probe and reserves socat for Claude', t => {
+test('Linux setup reports the failed probe and checks Claude separately', t => {
   const dir = mkdtempSync(join(tmpdir(), 'omb-deps-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   function probe(name) {
@@ -19,7 +19,7 @@ test('Linux setup reports the failed probe and reserves socat for Claude', t => 
   assert.match(probe('checkPlatform'), /openssl not found/)
   symlinkSync('/usr/bin/true', join(dir, 'openssl'))
   assert.equal(probe('checkPlatform'), '')
-  assert.match(probe('checkClaudeSandbox'), /Claude Code Linux sandbox: socat not found/)
+  assert.match(probe('checkClaudeSandbox'), /Claude Code needs a compatible socat/)
   symlinkSync('/usr/bin/false', join(dir, 'socat'))
-  assert.match(probe('checkClaudeSandbox'), /socat check failed/)
+  assert.match(probe('checkClaudeSandbox'), /Claude Code needs a compatible socat/)
 })
