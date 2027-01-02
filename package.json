@@ -1,6 +1,6 @@
 {
   "name": "openmodelbridge",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Your favorite models in Claude Code and Codex CLI.",
   "repository": {
     "type": "git",

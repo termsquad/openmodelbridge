@@ -14,7 +14,7 @@ base = 'http://127.0.0.1:19009'
 source = next(original.parent.glob('openmodelbridge-*.tgz'))
 cache = app/'updates.json'
 mode = 'ok'
-version = '0.2.2'
+version = '0.2.3'
 requests = []
 waiting = threading.Event()
 resume = threading.Event()
@@ -221,7 +221,7 @@ automatic()
 automatic()
 assert requests.count('/openmodelbridge/latest')==1,requests
 text = render()
-assert '7 tokens in / 8 tokens out' in text and 'Update available: v0.2.2 · omb update' in text,text
+assert '7 tokens in / 8 tokens out' in text and 'Update available: v0.2.3 · omb update' in text,text
 assert requests.count('/openmodelbridge/latest')==1
 expire()
 automatic()
@@ -359,7 +359,7 @@ def queued_change():
 offer(version,'overlap')
 with ThreadPoolExecutor(1) as pool:
     pending=pool.submit(queued_change)
-    update('Updated OpenModelBridge to v0.2.2')
+    update('Updated OpenModelBridge to v0.2.3')
     pending.result()
 print('PASS: no mutation from the old gateway during handoff')
 assert version_now()==version and control('status')['PID']!=initial['PID']
@@ -371,8 +371,8 @@ print('PASS: independent custom key and manual selection survived handoff')
 preserved=[p.read_bytes() for p in tracked]
 assert 'up to date' in dialog(['omb','update'],'up to date','')
 print('PASS: credentials, preferences, routing, profile, history and no-op update')
-offer('0.2.3')
-update('Updated OpenModelBridge to v0.2.3')
+offer('0.2.4')
+update('Updated OpenModelBridge to v0.2.4')
 assert version_now()==version
 intact()
 control('refresh',Slot=1)
@@ -394,19 +394,19 @@ echo '2.1.355 (Claude Code)'
     assert run('claude','--version').returncode != 0
     assert 'Launch remains blocked' in dialog(['omb','update'],'Launch remains blocked','')
     for reason in ('ok','pin-only'):
-        offer('0.2.4',reason)
+        offer('0.2.5',reason)
         update('compatibility')
-        assert version_now()=='0.2.3' and run('claude','--continue').returncode != 0
+        assert version_now()=='0.2.4' and run('claude','--continue').returncode != 0
     preserved=[p.read_bytes() for p in tracked]
-    offer('0.2.4','compatible-claude')
-    update('Updated OpenModelBridge to v0.2.4')
+    offer('0.2.5','compatible-claude')
+    update('Updated OpenModelBridge to v0.2.5')
     intact()
     assert run('claude','--version').stdout.startswith('2.1.355 ')
     control('refresh',Slot=1)
     original.write_text(original.read_text().replace('2.1.355','2.1.354'))
     assert run('claude','--version').returncode != 0
-    offer('0.2.5')
-    update('Updated OpenModelBridge to v0.2.5')
+    offer('0.2.6')
+    update('Updated OpenModelBridge to v0.2.6')
 finally:
     saved.replace(original)
 assert run('claude','--version').stdout.startswith('2.1.354 ')
@@ -439,19 +439,19 @@ def plugin_snapshot():
     return {p.relative_to(app):p.read_bytes() for p in (app/'dist/plugin').rglob('*') if p.is_file()}
 previous_plugin = plugin_snapshot()
 for error in ('hash','missing','path','wrong-name','broken','empty','two-entries'):
-    offer('0.2.6','plugin-'+error)
+    offer('0.2.7','plugin-'+error)
     update('compatibility')
-    assert version_now()=='0.2.5' and control('status')['PID']==prev_pid and plugin_snapshot()==previous_plugin
+    assert version_now()=='0.2.6' and control('status')['PID']==prev_pid and plugin_snapshot()==previous_plugin
 print('PASS: inconsistent or invalid plugin rejected before replacement')
-offer('0.2.6','plugin-rollback')
+offer('0.2.7','plugin-rollback')
 update('previous version was retained')
-assert version_now()=='0.2.5' and control('status')['PID']==prev_pid
+assert version_now()=='0.2.6' and control('status')['PID']==prev_pid
 assert previous_plugin and plugin_snapshot()==previous_plugin
 menu('Manage a provider.')
 preserved=[p.read_bytes() for p in tracked]
-offer('0.2.6','plugin-valid')
+offer('0.2.7','plugin-valid')
 toggle('off')
-update('Updated OpenModelBridge to v0.2.6')
+update('Updated OpenModelBridge to v0.2.7')
 intact()
 assert directory() == directory(original) != str(profile)
 toggle('on')

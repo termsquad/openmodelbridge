@@ -35,6 +35,7 @@ export const {
   startGateway,
   stopGateway,
   profile,
+  checkClaudeSandbox,
   checkPlatform,
   service,
   provisionService,

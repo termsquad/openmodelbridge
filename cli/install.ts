@@ -50,6 +50,7 @@ import {
   linkClient,
   removeLauncher,
   checkLauncher,
+  checkClaudeSandbox,
   checkPlatform,
   service,
   provisionService,
@@ -83,7 +84,10 @@ function detect(client: Client, first: boolean): Assistant {
     : json(meta).original
   const { original, file } = originalCLI(saved || undefined, client, !first && !saved)
   const binary = client === 'codex' ? codexBinary(original) : undefined
-  if (client === 'claude') checkVersion(original)
+  if (client === 'claude') {
+    checkVersion(original)
+    checkClaudeSandbox()
+  }
   return { client, original, file, binary, installed: Boolean(saved) }
 }
 

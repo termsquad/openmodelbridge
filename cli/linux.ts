@@ -1,3 +1,4 @@
+import { socatDirectory } from './socat.js'
 import {
   openSync,
   closeSync,
@@ -113,14 +114,24 @@ export function run(bin: string, ...args: string[]) {
 export function checkPlatform() {
   if (lstatSync(previousPreview + '/install.json', { throwIfNoEntry: false }))
     throw Error('Existing preview detected. Uninstall it with its original package before setup.')
+  probe('util-linux flock', '/usr/bin/flock', '--version')
+  probe('Bash mapfile -d', '/bin/bash', '-p', '-c', 'mapfile -d "" -t args </dev/null')
+  probe('Bubblewrap with unprivileged user, PID and network namespaces', 'bwrap',
+    '--unshare-user', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--', '/usr/bin/true')
+  probe('OpenSSL', 'openssl', 'version')
+}
+
+export function checkClaudeSandbox() {
+  socatDirectory(profileDir, true)
+}
+
+function probe(check: string, bin: string, ...args: string[]) {
   try {
-    run('/usr/bin/flock', '--version')
-    run('/bin/bash', '-p', '-c', 'mapfile -d "" -t args </dev/null')
-    run('bwrap', '--unshare-user', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--', '/usr/bin/true')
-    run('socat', '-V')
-    run('openssl', 'version')
-  } catch {
-    throw Error('Activation blocked. Check Bash, flock, Bubblewrap, unprivileged namespaces, socat and OpenSSL.')
+    run(bin, ...args)
+  } catch (error) {
+    const reason = (error as NodeJS.ErrnoException).code === 'ENOENT'
+      ? `${bin} not found` : `${bin} check failed`
+    throw Error(`Activation blocked. ${check}: ${reason}.`)
   }
 }
 export function profile(before: Settings) {
@@ -415,9 +426,10 @@ export function execLocked(args: string[]) {
     'set -e',
     'mapfile -d "" -t command < <("$@")',
     'wait "$!"',
-    '(( ${#command[@]} >= 2 ))',
+    '(( ${#command[@]} >= 3 ))',
     'if [[ -n ${command[0]} ]]; then export CLAUDE_CONFIG_DIR="${command[0]}"; fi',
-    'exec -- "${command[@]:1}"',
+    'if [[ -n ${command[1]} ]]; then export PATH="${command[1]}:$PATH"; fi',
+    'exec -- "${command[@]:2}"',
   ].join('\n')
   const preflight = 'const [entry, ...args] = process.argv.splice(1); await (await import(entry)).main(args)'
   const argv = ['/usr/bin/flock', '-s', '-n', '-F', dir + '/sessions.lock',
@@ -429,7 +441,7 @@ export function launchCommand(original: string, args: string[]) {
   accessSync(original, constants.X_OK)
   if (!isAbsolute(original) || realpathSync(original) === entry) throw Error()
   // Only NUL-delimited data crosses the pipe. Never interpret arguments as shell code.
-  process.stdout.write([process.env.CLAUDE_CONFIG_DIR ?? '', original, ...args, ''].join('\0'))
+  process.stdout.write([process.env.CLAUDE_CONFIG_DIR ?? '', socatDirectory(dir + '/dist'), original, ...args, ''].join('\0'))
 }
 
 // flock operates on the open file description. The parent keeps its copy
