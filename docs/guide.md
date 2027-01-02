@@ -34,7 +34,9 @@ The launcher runs the original executable with a separate Claude Code profile at
 
 Each integrated session has its own loopback listener. The launcher checks the network namespace before passing the listener to the host-side relay. Claude trusts the public service certificate. The protected relay holds the private identities and authenticates to the gateway. The original CLI runs inside the private network, so features that require a direct Internet connection may be unavailable.
 
-**Bash on restricted hosts.** Claude Code needs a second Bubblewrap namespace for sandboxed Bash. On the [tested TermSquad VM](validation/codex/local-executor.md#follow-up-to-ed8ec25), chat, Read and provider switching worked, but Bash failed because the VM denied nested namespaces. Keep the mandatory sandbox enabled. Codex has a separate executor for these hosts.
+**Bash on restricted hosts.** On the [tested TermSquad VM](validation/claude-bash.md), Bubblewrap cannot start inside Claude's private namespace. From a project directory below your home, Claude can run approved foreground commands in a separate Bubblewrap sandbox. The project is read-only at `/work`. Use relative paths, `/tmp` for scratch files within one command and Claude's native `Edit` or `Write` for persistent changes. Bash has no network access.
+
+This limited mode requires the standard bridge policy and default permissions (Manual Mode in Claude Code 2.1.358). If Auto Mode is active, Shift+Tab cycles permission modes for the session. Additional project settings, custom tool timeouts, background jobs and unrecognized failures stay with Claude's native sandbox and may fail on these hosts. Each delegated command has a 20-second limit and a fresh temporary home. The mandatory sandbox remains enabled. Codex uses its own executor.
 
 - `omb claude off` restores the original profile, picker, commands and status line the next time you run `claude`.
 - `omb claude on` returns to the separate profile. Resume and continue see only the selected profile’s history.
