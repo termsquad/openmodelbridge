@@ -67,3 +67,48 @@ All reported confirmed cleanup. In the successful Claude integration job, four c
 The available guests lacked zram, disk swap and verified encrypted swap. Those configurations require separate runs against preconfigured guests. The harness must never activate, resize or disable host swap. A gateway restart exercises persistence across process loss. A full system reboot, memory pressure and long-running certificate renewal need independent validation.
 
 The tested protections apply to OpenModelBridge processes. The original assistants, user terminal, host, hypervisor, hibernation and VM snapshots have separate security boundaries. The same-user tests cover the supported confined project tools and direct socket checks. They do not establish protection from arbitrary unconfined software running as the same account.
+
+## TermSquad VM with active disk swap
+
+On 2027-01-02 the maintainer authorized a targeted run on the current VM. The source revision was `33fe62e`. The VM ran Ubuntu 26.04.1 x64 with Node 22.23.4, an 8 MiB soft and hard `RLIMIT_MEMLOCK` and an active swap file of 12,582,908 KiB. Linux reported 5,602,112 KiB in use at the initial check. The same swap file and size were visible inside the test namespace and after cleanup. No swap configuration changed.
+
+The private 0.2.1 archive was built in TermSquad job `ec3b0c79-4636-47e4-bc36-2ca337a1b01d`. Its SHA-256 was `f146dd71117097a26628641940a86f4d6c42a85be7b5c28c3489fd2cbf8fcdf6`. The published 0.2.0 archive matched the SHA-512 pinned in [the migration fixture](../../qa/package.sh). Both were installed using npm with lifecycle scripts disabled. The comparison guest produced the same archive hashes.
+
+### Installation and isolation
+
+- Bubblewrap supplied a fresh tmpfs home, private PID and network namespaces, loopback only, a clean environment and read-only mounts for the test inputs and system executables. The existing account profiles and project directories were outside the namespace. The host Codex policy remained visible. The test used the pinned Claude Code 2.1.354 and a separate Codex 0.180.0 binary, with a private copy of socat.
+- The published 0.2.0 memory check returned 1. Its setup refused swap and left the installation directory and launcher absent. The 0.2.1 packaged memory check returned 0.
+- The 0.2.1 setup attempt stopped at the nested Bubblewrap check. A direct probe inside the test namespace confirmed that the stacked AppArmor policy denied the second namespace. A first-level Bubblewrap probe succeeded. This leaves fresh setup on the VM unverified.
+- To test the installed runtime, a disposable guest ran the normal 0.2.1 setup as an unprivileged user with a synthetic account at the same home path. Job `7eb4ca8f-0e41-446e-a8b0-d224c7c02f18` exited 127 during its final archive listing because `rg` was unavailable. Setup and archive creation had already completed. The archive contained a clean installation, public certificates and no keys, vault or conversation history. The VM verified the archive members, compared the installed binaries to the packaged binaries and mounted the expected executable paths inside the namespace. Both guest jobs confirmed cleanup.
+
+### Credential lifecycle on the VM
+
+The gateway started under the real swap configuration. The test used a new synthetic OpenAI-compatible provider on loopback with manual model selection. The fixture generated a random API key and a separate passphrase in memory. It checked the hidden prompts, the `0600` file, the encrypted envelope and the absence of both markers in regular files in the test home. The provider required exactly one matching bearer header and checked the selected model. Requests used the installed native client and the gateway's mTLS path.
+
+After five warm-up requests and 40 measured requests the test stopped just the gateway. The next invocation started a new PID with a new service certificate. The route was locked. One `omb unlock` restored an authenticated request with the original API key and byte-identical ciphertext. Disconnect removed the provider's encrypted entry.
+
+During the first authenticated request, four `protected` processes reported 412, 1,076, 1,084 and 1,160 KiB of locked memory. Each reported zero `VmSwap` and zero soft and hard core limits. The [mapping test](../../qa/locked.c) on the same VM checked writable mappings and future anonymous allocations, exercised TLS 1.3, PBKDF2 and a 4 MiB transfer, and reported 1,336 KiB locked. These are process observations under active swap. No artificial memory pressure was applied.
+
+### Performance
+
+The published build could not run on this VM, so both versions were measured sequentially in the same no-swap TermSquad guest, job `796b4454-9853-4b14-8d13-4fd55c92f189`. Each version used an empty home, the same loopback mock, 5 warm-up requests and 40 sequential nonstreaming requests. Each request opened a fresh connection. Timing began before the client connected and ended at the first response byte or after reading the response. The full 0.2.1 path includes launching a protected client. The 0.2.0 client used its own TLS implementation directly. The VM run used the same workload with the staged 0.2.1 installation.
+
+| Environment | Version | Median first byte | P95 first byte | Median total | Gateway RSS |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Comparison guest | 0.2.0 | 2.831 ms | 3.572 ms | 2.901 ms | 14,128 KiB |
+| Comparison guest | 0.2.1 | 56.108 ms | 60.321 ms | 56.155 ms | 11,576 KiB |
+| VM with active swap | 0.2.1 | 74.727 ms | 84.571 ms | 74.837 ms | 12,012 KiB |
+
+The paired run added 53.277 ms to median time to first byte. Gateway RSS excludes the broker and transient workers. These timings describe short local requests. They do not isolate swap overhead or predict provider latency. The comparison guest exited 0 with confirmed cleanup.
+
+### Removal and security review
+
+The synthetic Messages session had no official Claude transcript. The normal uninstaller stopped at the history check. The test terminated its own gateway and destroyed the private PID namespace and tmpfs home, including the synthetic session and remaining vault. A separate clean-profile run completed the normal `npx openmodelbridge uninstall` path and verified that the application and launcher links were gone. All task-owned files, downloaded packages, temporary tools and exported archives were removed. The final check found no gateway or protected worker processes, no OpenModelBridge installation under the real account and no active sandbox jobs.
+
+The original Claude and Codex commands returned versions 2.1.358 and 0.180.0 in a separate read-only executable check with an empty home. The launcher metadata and the metadata of `~/.claude/settings.json` and `~/.codex/config.toml` matched before and after the test. The live `~/.claude.json` and `~/.codex` directory metadata changed during the run. Neither path was mounted into the test environments. The test did not inspect or restore live session data.
+
+The review traced terminal input, key derivation, storage, request authentication, mTLS bootstrapping, handoff and removal. The native helper locks memory before reading secrets. The broker supplies role-specific identities over private descriptors. The management path checks the executable and role in addition to the account and requires control mTLS. Project confinement remains essential. The new vault stores ciphertext in both backends. The old plaintext lookup remains gated by the swap check.
+
+Two recovery details merit review before release. During first enrollment, [the store initializer](../../gateway/sealed.go) records the storage choice before writing the envelope. A failed first write can leave a selected store with no readable envelope. A subsequent unlock then fails closed. Also, [legacy migration](../../gateway/keyring_linux.go) checks the swap policy before and after the plaintext lookup. Those checks cannot establish that the policy stayed stable throughout the operation. Neither condition was induced on the shared VM.
+
+The VM was not rebooted. This run establishes operation with active disk swap for the staged runtime. Fresh installation under the nested policy, full reboot, memory pressure, zram, encrypted disk swap and a live Codex integration under the host's managed policy remain outside this evidence.
