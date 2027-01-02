@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, lstatSync, readdirSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, mkdtempSync, rmSync, mkdirSync } from 'node:fs'
+import { connectExecutor, localMounts, localApp, verifyExecutor } from './codex-executor.js'
 import { createInterface } from 'node:readline'
 
 const policy = '/etc/codex/requirements.toml'
@@ -76,28 +77,45 @@ export function verifyCodex(results: any[], binary: string, managed: boolean) {
 
 // Query the installed app-server without user settings, login, network or turns.
 export async function inspectCodex(binary: string, flags: string[], managed: boolean) {
-  const root = '/home/omb-probe'
+  try {
+    await probe(binary, flags, managed, '/home/omb-probe', false)
+    return false
+  } catch (e) {
+    if (e !== nested) throw e
+  }
+  const root = mkdtempSync(process.env.HOME! + '/.omb-probe-')
+  try {
+    mkdirSync(root + '/workspace', { mode: 0o700 })
+    await verifyExecutor(binary, root)
+    await probe(binary, flags, managed, root, true)
+    return true
+  } finally { rmSync(root, { recursive: true, force: true }) }
+}
+
+const nested = Error('Nested Bubblewrap namespaces are denied.')
+async function probe(binary: string, flags: string[], managed: boolean, root: string, split: boolean) {
   const child = spawn('bwrap', ['--unshare-user', '--unshare-pid', '--unshare-net', '--die-with-parent',
     '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/home',
     '--ro-bind', binary, binary, '--dir', root + '/.codex', '--dir', root + '/workspace', '--chdir', root + '/workspace',
-    '--', binary, 'app-server', '--stdio', ...flags], {
+    ...(split ? localMounts : []), '--', ...(split ? localApp : []), binary, 'app-server', '--stdio', ...flags], {
     env: { HOME: root, CODEX_HOME: root + '/.codex', PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8' },
-    stdio: ['pipe', 'pipe', 'ignore'],
+    stdio: ['pipe', 'pipe', 'ignore', 'pipe'],
   })
+  const executor = split ? connectExecutor(child, 3, binary, root + '/workspace') : undefined
   const closed = new Promise<number | null>(resolve => child.once('close', resolve))
   const timer = setTimeout(() => child.kill('SIGKILL'), 12000)
   const methods = ['initialize', 'configRequirements/read', 'config/read', 'hooks/list', 'model/list', 'thread/list', 'thread/start']
   const results: any[] = []
-  child.stdin.on('error', () => child.kill())
-  child.on('error', () => child.stdout.destroy())
-  const send = (id: number, params = {}) => child.stdin.write(JSON.stringify({ id, method: methods[id], params }) + '\n')
+  child.stdin!.on('error', () => child.kill())
+  child.on('error', () => child.stdout!.destroy())
+  const send = (id: number, params = {}) => child.stdin!.write(JSON.stringify({ id, method: methods[id], params }) + '\n')
   try {
     send(0, { clientInfo: { name: 'openmodelbridge', version: '1' }, capabilities: { experimentalApi: true } })
-    for await (const line of createInterface({ input: child.stdout })) {
+    for await (const line of createInterface({ input: child.stdout! })) {
       const msg = JSON.parse(line)
       if (msg.id === undefined) continue
       if (msg.id === 6 && /bwrap: No permissions to create a new namespace/.test(msg.error?.message))
-        throw Error(conflict + 'cannot start a sandboxed thread. Nested Bubblewrap namespaces are denied.')
+        throw split ? Error(conflict + 'cannot start a sandboxed thread using the separate executor.') : nested
       if (msg.error || msg.id !== results.length || !msg.result) break
       results.push(msg.result)
       if (msg.id === 5) verifyCodex(results, binary, managed)
@@ -106,13 +124,14 @@ export async function inspectCodex(binary: string, flags: string[], managed: boo
           throw Error(conflict + 'cannot verify an isolated ephemeral thread.')
         break
       }
-      if (!msg.id) child.stdin.write('{"method":"initialized"}\n')
+      if (!msg.id) child.stdin!.write('{"method":"initialized"}\n')
       send(results.length, msg.id === 5 ? { ephemeral: true, cwd: root + '/workspace' } : {})
     }
   } finally {
     // Let Bubblewrap reap the app-server before handing the session to the TUI.
-    child.stdin.end()
+    child.stdin!.end()
     await closed
+    await executor
     clearTimeout(timer)
   }
   if (results.length === methods.length) {

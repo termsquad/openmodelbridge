@@ -3,6 +3,8 @@ import { accessSync, constants, existsSync, globSync, lstatSync, mkdirSync, mkdt
 import { createServer, Server } from 'node:net'
 import { dirname, join, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { localAppServer } from './codex-local.js'
+import { connectExecutor, localApp, localMounts } from './codex-executor.js'
 import { inspectCodex, managedHooks } from './codex-policy.js'
 import { codexVersion } from './codex.js'
 import { relayCodex } from './codex-relay.js'
@@ -39,10 +41,11 @@ export async function checkCodex(binary: string) {
     if (!help.includes('--remote') || !help.includes('app-server') || !help.includes('resume'))
       throw Error('Unsupported Codex CLI. OpenModelBridge requires remote, app-server and resume support.')
     const managed = managedHooks()
-    await inspectCodex(binary, policyFlags(binary, managed), managed)
+    const split = await inspectCodex(binary, policyFlags(binary, managed), managed)
     const after = lstatSync(binary, { bigint: true })
     if (after.dev !== stat.dev || after.ino !== stat.ino || after.ctimeNs !== stat.ctimeNs)
       throw Error('Activation blocked. Codex changed during compatibility checks. Retry the command.')
+    return split
   } finally { rmSync(tmp, { recursive: true, force: true }) }
 }
 
@@ -101,7 +104,7 @@ function policyFlags(binary: string, managed: boolean) {
 }
 
 // Expose the selected profile to Codex without mounting the rest of the user's home.
-export function nativeCommand(binary: string, profile: string, args: string[], server: boolean) {
+export function nativeCommand(binary: string, profile: string, args: string[], server: boolean, split = false) {
   const cwd = process.cwd()
   if (accountBuild) workspace(binary)
   if (!server && args.some(a => /^(-c|--config|-C|--cd|-s|--sandbox|--dangerously|--yolo|--profile|-p|--remote|--add-dir|--enable|--disable)/.test(a)))
@@ -110,7 +113,7 @@ export function nativeCommand(binary: string, profile: string, args: string[], s
     '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/var/tmp',
     '--tmpfs', hiddenRuntime, '--tmpfs', '/home', '--bind', profile, profile, '--ro-bind', binary, binary, ...codeModeMount(binary),
     '--bind', cwd, cwd, '--chdir', cwd,
-    '--', binary, ...args, ...policyFlags(binary, managedHooks(profile)),
+    ...(split ? localMounts : []), '--', ...(split ? localApp : []), binary, ...args, ...policyFlags(binary, managedHooks(profile)),
     ...(server ? ['-c', 'model_provider="openai"', '-c', 'check_for_update_on_startup=false'] : [])]
 }
 
@@ -130,7 +133,7 @@ export function approvedRollout(root: string, id: string) {
   return matches[0]
 }
 
-export function externalServer(binary: string, picker: Pick<CodexPicker, 'externalThread'> & Partial<Pick<CodexPicker, 'externalResume'>>) {
+export function externalServer(binary: string, picker: Pick<CodexPicker, 'externalThread'> & Partial<Pick<CodexPicker, 'externalResume'>>, split = false) {
   guard()
   checkPairShell()
   const profile = accountBuild ? process.env.CODEX_HOME! : home + '/.local/share/openmodelbridge-codex'
@@ -177,15 +180,16 @@ export function externalServer(binary: string, picker: Pick<CodexPicker, 'extern
   ], {
     env: { HOME: home, CODEX_HOME: target, PATH: '/usr/local/bin:/usr/bin:/bin',
       LANG: 'C.UTF-8', TMPDIR: '/var/tmp', TERM: 'xterm-256color' },
-    stdio: ['pipe', 'pipe', 'ignore', 'ipc'],
+    stdio: ['pipe', 'pipe', 'ignore', 'ipc', 'pipe'],
   })
+  if (split) connectExecutor(child, 4, binary, cwd)
   const timer = setTimeout(() => child.kill(), 8000)
   child.once('message', (message, handle) => {
     if (message !== 'listener' || !(handle instanceof Server)) return child.kill()
     const close = relayCodex(handle, picker)
     child.once('exit', close)
     clearTimeout(timer)
-    child.send({ ready: true, hooks })
+    child.send({ ready: true, hooks, split })
   })
   child.once('exit', () => clearTimeout(timer))
   return child
@@ -227,8 +231,9 @@ if (process.argv[1] === helper) {
     listener.close(() => {
       process.disconnect!()
       const binary = process.argv[2]
-      process.execve!(binary, [binary, 'app-server', '--stdio',
-        '-c', 'features.hooks=' + message.hooks, '-c', 'features.plugins=false'], process.env as Record<string, string>)
+      const args = ['app-server', '--stdio', '-c', 'features.hooks=' + message.hooks, '-c', 'features.plugins=false']
+      if ('split' in message && message.split === true) return localAppServer(4, binary, args)
+      process.execve!(binary, [binary, ...args], process.env as Record<string, string>)
     })
   })
 }
