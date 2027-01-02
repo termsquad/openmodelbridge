@@ -46,15 +46,16 @@ async function main() {
     if (command === 'unlock') {
       if (process.argv.length !== 3 || process.env.CLAUDECODE) throw Error()
       const state = await ensure()
-      if ((!state.Unlocked || state.Providers.some(p => p.Keyring && !p.Sealed)) &&
+      const pending = state.Providers.some(p => p.Keyring && !p.Sealed)
+      if (pending) console.log('Legacy keyring entries remain pending. The service cannot guarantee protected plaintext access.')
+      if (pending && !state.Storage) return
+      if (!state.Unlocked &&
           spawnSync(dir + '/dist/gateway', [dir, '--unlock', '0'], { stdio: 'inherit' }).status !== 0)
         throw Error()
       if (!codexGuest) await syncPicker()
       const current = await control('status')
       if (!current.Unlocked) throw Error()
       console.log('Provider credentials unlocked.')
-      if (current.Providers.some(p => p.Keyring && !p.Sealed))
-        console.log('Legacy keyring entries remain pending. Retry omb unlock in a supported migration environment.')
     } else if (providers) {
       if (!codexGuest) installation()
       const state = await ensure()

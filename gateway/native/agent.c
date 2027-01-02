@@ -99,19 +99,7 @@ static int read_key(packet *p, unsigned char *out) {
     if (!master_ready() || p->size < 3 || p->data[p->size - 1]) return 0;
     char *binding = (char *)p->data + 1;
     unsigned char key[KEY_LIMIT];
-    int n = 0;
-    if (p->data[0] == 'M') {
-        unsigned char ch = 0;
-        ssize_t got;
-        while ((got = read(p->fd, &ch, 1)) == 1) {
-            if (ch < 33 || ch > 126 || n == KEY_LIMIT) { n = -1; break; }
-            key[n++] = ch;
-        }
-        OPENSSL_cleanse(&ch, sizeof ch);
-        if (got < 0) n = -1;
-    } else {
-        n = hidden(p->fd, "API key (hidden): ", key, 0);
-    }
+    int n = hidden(p->fd, "API key (hidden): ", key, 0);
     int valid = n > 0;
     if (!strncmp(binding, "ali:", 4)) valid = n >= 6 && !memcmp(key, "sk-sp-", 6);
     if (!strncmp(binding, "mimo:", 5)) valid = (n >= 3 && !memcmp(key, "tp-", 3)) ||
@@ -150,7 +138,7 @@ static int broker(void) {
         out[1] = 0;
         switch (in.data[0]) {
         case 'C': case 'U': n = read_phrase(&in, out + 1); break;
-        case 'K': case 'M': n = read_key(&in, out + 1); break;
+        case 'K': n = read_key(&in, out + 1); break;
         case 'F': forget_master(); n = 1; break;
         case 'R': n = master_ready(); break;
         case 'T': case 'D': n = transfer_master(in.fd, in.data[0] == 'T'); break;

@@ -62,7 +62,7 @@ else
   (cd gateway && gofmt -w *.go && go test ./... && go vet ./...)
 fi
 cp gateway/*.go export/gateway/
-if [[ ${1:-main} == blocked || ${1:-main} == protected || ${1:-main} == package || ${1:-main} == update || ${1:-main} == migration || ${1:-main} == codex-package || ${1:-main} == keyring || ${1:-main} == expanded ]]; then
+if [[ ${1:-main} == latency || ${1:-main} == blocked || ${1:-main} == protected || ${1:-main} == package || ${1:-main} == update || ${1:-main} == migration || ${1:-main} == codex-package || ${1:-main} == keyring || ${1:-main} == expanded ]]; then
   cp -r scripts package-lock.json export/
   if [[ $1 == codex-package || $1 == keyring || $1 == expanded ]]; then
     if [[ $1 == expanded ]]; then

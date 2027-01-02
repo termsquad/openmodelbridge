@@ -216,6 +216,11 @@ func (s *gateway) connectLocked(a action) int {
 	if !creating {
 		old = s.Providers[i]
 	}
+	// A replacement must never orphan or overwrite a pending plaintext
+	// keyring item. Only an explicit disconnect may forget that entry.
+	if s.agent != nil && old.Keyring && !old.Sealed {
+		return 409
+	}
 	p := provider{Base: a.Base, Name: a.Name, Variant: a.Variant, NoKey: a.NoKey, Manual: a.Manual, Keyring: a.Keyring, Code: old.Code, Selected: a.Selected}
 	if i >= len(codes) && !creating && old.Code == "" {
 		return 400

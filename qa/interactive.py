@@ -227,7 +227,8 @@ save('clean_removal',dict(ended='removed' in removed,files_gone=not app.exists()
 if os.getenv('CASE') == 'private-check':
     assert RESULT['clean_removal']['ended'] and not app.exists() and restored==original
     raise SystemExit(0)
-# Seed only this disposable secondary profile with its own synthetic login helper.
+# Seed only this disposable secondary profile. The lab launcher receives
+# the fixed subscription marker through client_env.
 write_config(dict(BASE))
 assert 'Ready.' in admin('setup',skip)
 assert 'CheaperInference connected' in admin('omb',[(prompt,'1'),*create_phrase,('API key (hidden)',AUTH[1])])
@@ -315,7 +316,10 @@ if os.environ.get('CASE') == 'retirement':
     os.chdir('project')
     try:
         nonstream.clear()
+        # The uninstaller launches the original CLI for the consented turn.
+        # Match the signed-in synthetic session without a second API key.
         pid,fd=terminal.start(*unprivileged(USER),'/usr/bin/env','-i',*[k+'='+v for k,v in env.items()],
+                              'CLAUDE_CODE_OAUTH_TOKEN=mock-native',
                               str(LAB/'openmodelbridge'),'uninstall')
         try:
             screen=terminal.read(fd,2)

@@ -326,7 +326,7 @@ func (s *gateway) control(w http.ResponseWriter, r *http.Request) {
 	}
 	switch a.Op {
 	case "unlock":
-		if s.agent == nil || !s.unlock(a.terminal, false) || !s.migrateKeyring() {
+		if s.agent == nil || !s.unlock(a.terminal, false) {
 			reject(w, 403)
 			return
 		}

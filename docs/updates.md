@@ -12,7 +12,7 @@ The public versions `0.1.0-experimental.9`, `0.1.0-experimental.10` and `0.2.0-b
 
 The updater checks `latest` immediately and accepts only a newer stable release. Repeating setup with a different version stops before replacing the launcher. For an incompatible private build from before experimental.9, use its original archive for removal. Never delete an unresolved profile to force an upgrade.
 
-For a stopped 0.2.0 gateway that cannot start, use `npx openmodelbridge@latest update` once the protected release is available. The recovery command requires the gateway and session locks, checks the registry and validates the candidate. It retains the old identity files through the new gateway's authenticated startup and records the settings migration for retry. A stopped gateway has already lost any keys that existed only in RAM. Existing keyring items remain available for migration with `omb unlock` under the conditions in the [key storage guide](guide.md#key-storage).
+For a stopped 0.2.0 gateway that cannot start, use `npx openmodelbridge@latest update` once the protected release is available. The recovery command requires the gateway and session locks, checks the registry and validates the candidate. It retains the old identity files through the new gateway's authenticated startup and records the settings migration for retry. A stopped gateway has already lost any keys that existed only in RAM. Existing plaintext keyring items remain pending until protected access is available. See the [key storage guide](guide.md#key-storage).
 
 ## Local identities
 

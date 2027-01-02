@@ -63,11 +63,12 @@ type record struct {
 	Verified   bool
 }
 type state struct {
-	Storage   string `json:",omitempty"`
-	Providers []provider
-	NextRoute uint64 `json:",omitempty"`
-	Sessions  map[string]record
-	Frozen    bool
+	Storage        string `json:",omitempty"`
+	StoragePending bool   `json:",omitempty"`
+	Providers      []provider
+	NextRoute      uint64 `json:",omitempty"`
+	Sessions       map[string]record
+	Frozen         bool
 }
 type gateway struct {
 	state

@@ -116,7 +116,9 @@ Run `omb unlock` once after a gateway or system restart. Reopen Codex to reload 
 
 A protected native process handles the hidden prompt, key derivation and encryption. It uses PBKDF2-HMAC-SHA256 with 600,000 iterations and a random salt to protect a random master key. AES-256-GCM protects individual keys and authenticates the provider route and destination. The master key stays in locked memory until the gateway stops. Disconnect removes the saved entry. Disable keeps it.
 
-For older keyring entries, `omb unlock` migrates the existing keys when the host has no swap or only verified RAM-backed zram and the policy stays stable. The old Secret Service path can expose plaintext to pageable processes. Disk swap, including encrypted disk swap, or unknown backing leaves those entries pending. The new encrypted entry must pass verification before the legacy item is removed. New encrypted connections can use the existing keyring while migration is pending.
+Older plaintext keyring entries stay pending. Secret Service and its helper cannot prove that all copies stay in locked memory. OpenModelBridge leaves the original items intact and defers migration on every swap configuration. New encrypted connections can use the existing keyring while migration is pending. An explicit disconnect still forgets the selected item.
+
+If the first vault write fails, retry the connection in `omb`. OpenModelBridge keeps the selected backend and checks whether the encrypted envelope was committed. A committed envelope requires its original passphrase. A confirmed missing initial envelope can be created again. An unavailable backend, damaged envelope or missing established store blocks access until recovery.
 
 ## Status line
 

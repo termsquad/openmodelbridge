@@ -133,18 +133,22 @@ if previous == '0.2.0':
     after = vault.status()
     assert after['Sessions'] == before['Sessions'] and not after['Available'][1]
     assert vault.count() == 1 and after['Providers'][1]['Keyring']
+    original_items = vault.bus('SearchItems', 'a{ss}', '1', 'application', 'openmodelbridge')
     pid, fd = terminal.start('omb', 'unlock')
     try:
-        for label in ('passphrase (hidden)', 'Confirm passphrase'):
-            assert label in terminal.read(fd, 1)
-            os.write(fd, b'isolated fixture phrase\r')
-        assert 'unlocked' in terminal.read(fd, 3)
+        screen = terminal.read(fd, 3)
+        assert 'Legacy keyring entries remain pending' in screen
+        assert 'passphrase (hidden)' not in screen and 'API key (hidden)' not in screen
     finally:
         terminal.stop(pid, fd)
-    assert vault.count() == 1 and vault.status()['Available'][1]
+    state = vault.status()
+    assert not state['Unlocked'] and not state['Available'][1] and not state.get('Storage')
+    assert state['Providers'][1]['Keyring'] and not state['Providers'][1].get('Sealed')
+    assert vault.bus('SearchItems', 'a{ss}', '1', 'application', 'openmodelbridge') == original_items
+    assert not (app / 'credentials.enc').exists()
     assert run('claude', '--version').stdout.startswith('2.1.354 ')
     assert run('codex', '--version').stdout.startswith('codex-cli 0.180.0')
-    print('PASS stopped 0.2.0 recovery, old identities retained until activation and legacy keyring migration')
+    print('PASS stopped 0.2.0 recovery and deferred plaintext migration without prompting or clearing')
     server.shutdown()
     raise SystemExit(0)
 assert 'Install this update?' in dialog(['omb', 'update'], 'Install this update?', 'n')

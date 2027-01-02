@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -54,12 +56,6 @@ func (s *gateway) storage() string {
 
 func (s *gateway) loadStore() (credentials, error) {
 	var store credentials
-	if s.Storage == "" {
-		if _, err := os.Lstat(storePath); !os.IsNotExist(err) {
-			return store, errProtection
-		}
-		return credentials{Items: map[string][]byte{}}, nil
-	}
 	var data string
 	if s.Storage == "keyring" {
 		if s.storage() != "keyring" {
@@ -68,14 +64,27 @@ func (s *gateway) loadStore() (credentials, error) {
 		var ok bool
 		data, ok = s.vault("lookup", "vault", "")
 		if !ok {
+			if s.StoragePending {
+				if _, absent := s.vault("absent", "vault", ""); absent {
+					return s.emptyStore()
+				}
+			}
 			return store, errProtection
 		}
 	} else if s.Storage == "file" {
-		bytes, err := readPrivate(storePath)
+		bytes, err := readPrivate(s.storeFile())
 		if err != nil {
+			if s.StoragePending && os.IsNotExist(err) {
+				return s.emptyStore()
+			}
 			return store, err
 		}
 		data = string(bytes)
+	} else if s.Storage == "" {
+		if _, err := os.Lstat(s.storeFile()); !os.IsNotExist(err) {
+			return store, errProtection
+		}
+		return s.emptyStore()
 	} else {
 		return store, errProtection
 	}
@@ -92,6 +101,21 @@ func (s *gateway) loadStore() (credentials, error) {
 	return store, nil
 }
 
+func (s *gateway) storeFile() string {
+	return filepath.Join(s.dir, storePath)
+}
+
+// Only an unfinished first write may be retried. A missing established
+// store, an invalid envelope or an unavailable backend must fail closed.
+func (s *gateway) emptyStore() (credentials, error) {
+	for _, p := range s.Providers {
+		if p.Sealed {
+			return credentials{}, errProtection
+		}
+	}
+	return credentials{Items: map[string][]byte{}}, nil
+}
+
 func (s *gateway) writeStore(store credentials) bool {
 	raw, err := json.Marshal(store)
 	if err != nil {
@@ -100,7 +124,7 @@ func (s *gateway) writeStore(store credentials) bool {
 	data := envelope + base64.StdEncoding.EncodeToString(raw)
 	switch s.Storage {
 	case "file":
-		return writePrivate(storePath, []byte(data))
+		return writePrivate(s.storeFile(), []byte(data))
 	case "keyring":
 		if s.storage() != "keyring" {
 			return false
@@ -122,29 +146,21 @@ func (s *gateway) unlock(tty *os.File, create bool) bool {
 	if err != nil {
 		return false
 	}
-	if s.Storage != "" {
+	if len(store.Wrapped) != 0 {
 		_, ok := s.agent.call(append([]byte("U"), store.Wrapped...), tty)
-		return ok
+		return ok && s.finishStore()
 	}
 	if !create {
-		for _, p := range s.Providers {
-			if p.Keyring && !p.Sealed {
-				// Do not create an empty store or request a new phrase
-				// when the old service cannot safely release its item.
-				if !memoryOnlySwap(os.ReadFile) {
-					return false
-				}
-				create = true
-				break
-			}
-		}
-		if !create {
-			return false
-		}
+		return false
 	}
 	mode := s.storage()
 	if mode == "unavailable" {
 		return false
+	}
+	if s.Storage == "" && mode == "keyring" {
+		if _, absent := s.vault("absent", "vault", ""); !absent {
+			return false
+		}
 	}
 	wrapped, ok := s.agent.call([]byte("C"), tty)
 	if !ok {
@@ -152,74 +168,30 @@ func (s *gateway) unlock(tty *os.File, create bool) bool {
 	}
 	store.Wrapped = wrapped
 	s.Storage = mode
+	s.StoragePending = true
 	if !s.save() || !s.writeStore(store) {
 		s.agent.call([]byte("F"), nil)
 		return false
 	}
-	return true
+	saved, err := s.loadStore()
+	if err != nil || !bytes.Equal(saved.Wrapped, wrapped) || len(saved.Items) != 0 {
+		s.agent.call([]byte("F"), nil)
+		return false
+	}
+	return s.finishStore()
 }
 
-// Keep the old reference until the encrypted replacement can be read back
-// and authenticated. A retry can finish an interrupted clear without a
-// second plaintext lookup.
-func (s *gateway) migrateKeyring() bool {
-	for i, p := range s.Providers {
-		if !p.Keyring || p.Sealed {
-			continue
-		}
-		if s.Storage != "keyring" || !memoryOnlySwap(os.ReadFile) {
-			// A pending legacy item must not block other encrypted
-			// connections. Keep it unavailable and retry on unlock.
-			if s.Storage == "keyring" {
-				return true
-			}
-			return false
-		}
-		store, err := s.loadStore()
-		if err != nil {
-			return false
-		}
-		code := s.code(i)
-		key := sealedKey{Binding: s.keyBinding(i, code, s.origins[i]), Cipher: store.Items[code]}
-		if len(key.Cipher) == 0 {
-			reader, writer, err := os.Pipe()
-			if err != nil {
-				return false
-			}
-			done := make(chan bool, 1)
-			go func() {
-				_, ok := keyringOperation("legacy", code, "", writer)
-				writer.Close()
-				done <- ok
-			}()
-			msg := append([]byte("M"), key.Binding...)
-			cipher, ok := s.agent.call(append(msg, 0), reader)
-			reader.Close()
-			if !<-done || !ok {
-				return false
-			}
-			store.Items[code] = cipher
-			if !s.writeStore(store) {
-				return false
-			}
-			saved, err := s.loadStore()
-			if err != nil {
-				return false
-			}
-			key.Cipher = saved.Items[code]
-		}
-		if _, ok := s.agent.call(key.command('V', 0), nil); !ok {
-			return false
-		}
-		if _, ok := s.vault("clear", code, ""); !ok {
-			return false
-		}
-		s.Providers[i].Sealed = true
-		if !s.save() {
-			return false
-		}
+func (s *gateway) finishStore() bool {
+	if !s.StoragePending {
+		return true
 	}
-	return true
+	s.StoragePending = false
+	if s.save() {
+		return true
+	}
+	s.StoragePending = true
+	s.agent.call([]byte("F"), nil)
+	return false
 }
 
 func (s *gateway) sealed(i int) (sealedKey, bool) {

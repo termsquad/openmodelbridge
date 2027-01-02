@@ -4,6 +4,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <stdio.h>
 #include <string.h>
@@ -176,6 +177,13 @@ int relay(int fd, int mode) {
     if (!admin && remote >= 0) {
         struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = htons(19003),
                                     .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+        // TLS 1.3 sends the client Finished and the first HTTP bytes in
+        // separate records. Avoid waiting for a delayed ACK on loopback.
+        int enabled = 1;
+        if (setsockopt(remote, IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof enabled)) {
+            close(remote);
+            return 1;
+        }
         if (connect(remote, (struct sockaddr *)&addr, sizeof addr)) { close(remote); remote = -1; }
     }
     SSL *tls = SSL_new(ctx);

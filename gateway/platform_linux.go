@@ -4,33 +4,10 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
 )
-
-// A zram device may still write pages to a backing disk. Require explicit
-// evidence for every active device and refuse missing or ambiguous sysfs data.
-func memoryOnlySwap(read func(string) ([]byte, error)) bool {
-	raw, err := read("/proc/swaps")
-	rows := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if err != nil || strings.Join(strings.Fields(rows[0]), " ") != "Filename Type Size Used Priority" {
-		return false
-	}
-	for _, row := range rows[1:] {
-		f := strings.Fields(row)
-		if len(f) != 5 || f[1] != "partition" || !regexp.MustCompile(`^/dev/zram[0-9]+$`).MatchString(f[0]) {
-			return false
-		}
-		backing, err := read("/sys/block/" + filepath.Base(f[0]) + "/backing_dev")
-		if err != nil || strings.TrimSpace(string(backing)) != "none" {
-			return false
-		}
-	}
-	return true
-}
 
 func exclusive(dir string) (*os.File, error) {
 	f, err := os.OpenFile(filepath.Join(dir, "sessions.lock"), os.O_CREATE|os.O_RDWR, 0600)
