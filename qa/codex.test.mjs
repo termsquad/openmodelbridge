@@ -118,12 +118,20 @@ test('effective managed permission hooks and isolation must survive Codex config
     filesystem: { ':root': 'deny', ':minimal': 'read', ':tmpdir': 'deny', ':slash_tmp': 'deny', '/bin/codex': 'read' } }
   const config = { permissions: { 'omb-workspace': permissions }, default_permissions: 'omb-workspace',
     features: { hooks: true, plugins: false } }
-  const requirements = { hooks: { PermissionRequest: [{ hooks: [{ command }] }] } }
+  const rule = { matcher: hook.matcher, hooks: [{ type: 'command', command, timeoutSec: 310, async: false }] }
+  const requirements = { hooks: { PermissionRequest: [rule], SessionStart: [] } }
   const row = { errors: [], warnings: [], hooks: [hook] }
   const results = [{ platformOs: 'linux' }, { requirements }, { config }, { data: [row] }, { data: [] }, { data: [] }]
   const verify = () => verifyCodex(results, '/bin/codex', true)
   verify()
+  permissions.network.proxy_url = null
+  permissions.filesystem.glob_scan_max_depth = null
+  verify()
   for (const [object, key, value] of [
+    [requirements.hooks, 'SessionStart', [rule]], [rule, 'matcher', 'Other'],
+    [rule, 'hooks', [...rule.hooks, ...rule.hooks]], [rule.hooks[0], 'async', true],
+    [permissions, 'workspace_roots', ['/other']], [permissions, 'credentials', ['other']],
+    [permissions.network, 'proxy_url', 'http://localhost'], [permissions.filesystem, '/other', 'write'],
     [hook, 'isManaged', false], [hook, 'enabled', false], [hook, 'command', '/bin/false'],
     [row, 'warnings', ['unknown requirement']], [config.features, 'hooks', false],
     [permissions.network, 'enabled', true], [permissions.filesystem, ':root', 'read'],

@@ -39,6 +39,7 @@ export function executorRequest(m: any, binary: string, root: string, home: stri
   const reply = (params: object) => ({ method, id, params })
   if (method === 'initialize') return reply({ clientName: 'openmodelbridge', resumeSessionId: null })
   if (method === 'initialized') return reply({})
+  requireSafe(typeof method === 'string' && p && typeof p === 'object' && !Array.isArray(p))
   if (method === 'environmentConfig/read') {
     requireSafe(p.cwd === cwd)
     return reply({ cwd, configPaths: [['mcp_servers']], requirementsPaths: [['mcp_servers']] })
@@ -51,7 +52,13 @@ export function executorRequest(m: any, binary: string, root: string, home: stri
     requireSafe(method === 'fs/getMetadata' || method === 'fs/getMetadataBatch')
   } else {
     requireSafe(original.permissions?.type === 'managed' && original.permissions.network === 'restricted' &&
-      original.permissions.file_system?.type === 'restricted' && original.workspaceRoots?.length === 1 &&
+      original.permissions.file_system?.type === 'restricted' &&
+      Object.keys(original.permissions).every(k => ['type', 'network', 'file_system'].includes(k)) &&
+      Object.keys(original.permissions.file_system).every(k => ['type', 'entries'].includes(k)) &&
+      Object.keys(original).every(k => ['permissions', 'cwd', 'workspaceRoots', 'policyContext', 'userHomeDir', 'temporaryDirectories',
+        'windowsSandboxLevel', 'windowsSandboxProxySettingsMode', 'useLegacyLandlock'].includes(k)) &&
+      (original.policyContext == null || isDeepStrictEqual(original.policyContext, { cwd, workspaceRoots: [cwd] })) &&
+      Array.isArray(original.workspaceRoots) && original.workspaceRoots.length === 1 &&
       original.workspaceRoots[0] === cwd && original.cwd === cwd && original.useLegacyLandlock === false)
   }
   const sandbox = workspaceSandbox(binary, cwd)
@@ -66,10 +73,10 @@ export function executorRequest(m: any, binary: string, root: string, home: stri
   }
   if (run) {
     requireSafe(inside(p.cwd) && !p.arg0 && !p.enforceManagedNetwork && !p.managedNetwork &&
-      Array.isArray(p.argv) && p.argv.every((a: unknown) => typeof a === 'string'))
+      Array.isArray(p.argv) && p.argv[0] && p.argv.every((a: unknown) => typeof a === 'string' && !a.includes('\0')))
     return reply({ processId: p.processId, argv: p.argv, cwd: p.cwd, tty: p.tty, pipeStdin: p.pipeStdin,
-      env: { LANG: 'C.UTF-8', TERM: 'xterm-256color', CODEX_SANDBOX_NETWORK_DISABLED: '1' },
-      envPolicy: { inherit: 'all', ignoreDefaultExcludes: false, exclude: [], set: {}, includeOnly: [] },
+      env: { HOME: home, PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', TERM: 'xterm-256color', CODEX_SANDBOX_NETWORK_DISABLED: '1' },
+      envPolicy: { inherit: 'none', ignoreDefaultExcludes: false, exclude: [], set: {}, includeOnly: [] },
       sandbox: { ...sandbox, windowsSandboxProxySettingsMode: 'reconcile' } })
   }
   const fs = { ...sandbox, userHomeDir: pathToFileURL(home).href, temporaryDirectories: [] }
@@ -78,7 +85,7 @@ export function executorRequest(m: any, binary: string, root: string, home: stri
   const metadata = (url: string) => inside(url) ||
     (url.endsWith('/.git') && cwd.startsWith(url.slice(0, -4)))
   if (method === 'fs/getMetadataBatch') {
-    requireSafe(p.paths.every(metadata))
+    requireSafe(Array.isArray(p.paths) && p.paths.every(metadata))
     return reply({ paths: p.paths, sandbox: fs })
   }
   requireSafe(method === 'fs/getMetadata' ? metadata(p.path) : inside(p.path))
@@ -101,11 +108,13 @@ function startExecutor(binary: string, root: string, home: string) {
 }
 
 // Validate the real executor on every split launch, without a model turn.
-// Both markers are synthetic and outside all existing user profiles.
+// All markers are synthetic and outside existing user profiles.
 export async function verifyExecutor(binary: string, home: string) {
   const root = home + '/workspace'
   writeFileSync(home + '/private', 'private', { flag: 'wx' })
   writeFileSync(root + '/sample', 'workspace', { flag: 'wx' })
+  // Exercise the file requests used to load project instructions at thread/start.
+  writeFileSync(root + '/AGENTS.md', 'Synthetic workspace.', { flag: 'wx' })
   const exec = startExecutor(binary, root, home)
   const closed = new Promise<void>(resolve => exec.once('close', () => resolve()))
   const stop = () => exec.kill('SIGKILL')
@@ -114,7 +123,7 @@ export async function verifyExecutor(binary: string, home: string) {
   exec.stdin.on('error', stop)
   const cwd = pathToFileURL(root).href
   const script = `import os, socket, sys
-if open('sample').read() != 'workspace' or os.access(sys.argv[1], os.R_OK):
+if len(sys.argv) != 4 or open('sample').read() != 'workspace' or os.access(sys.argv[1], os.R_OK):
     sys.exit(1)
 if any(os.readlink('/proc/self/ns/' + n) == original for n, original in zip(('pid', 'net'), sys.argv[2:])):
     sys.exit(2)
@@ -140,9 +149,9 @@ sys.exit(3)`
           argv: ['/usr/bin/python3', '-I', '-c', script, home + '/private',
             readlinkSync('/proc/self/ns/pid'), readlinkSync('/proc/self/ns/net')] }, 2)
       }
-      if (m.id === 2) isolated = m.result?.sandboxType === 'linuxSeccomp'
+      if (m.id === 2) isolated = m.result?.processId === 'probe' && m.result.sandboxType === 'linuxSeccomp'
       if (m.method === 'process/exited' && m.params?.processId === 'probe') {
-        if (isolated && m.params.exitCode === 0 && !m.params.sandboxDenied) return
+        if (isolated && m.params.exitCode === 0 && m.params.sandboxDenied === false) return
         break
       }
     }

@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, readdirSync, mkdtempSync, rmSync, mkdirSync } from 'node:fs'
 import { connectExecutor, localMounts, localApp, verifyExecutor } from './codex-executor.js'
 import { createInterface } from 'node:readline'
@@ -58,18 +58,31 @@ export function verifyCodex(results: any[], binary: string, managed: boolean) {
   const cfg = config?.config
   const p = cfg?.permissions?.['omb-workspace']
   const fs = p?.filesystem
+  // Codex serializes unused settings as null. Reject effective grants beyond
+  // the profile we requested, even when every expected entry is present.
+  const extra = (values: object, allowed: string[]) =>
+    Object.entries(values).some(([key, value]) => value != null && !allowed.includes(key))
   if (cfg?.default_permissions !== 'omb-workspace' || p?.extends !== ':workspace' || p.network?.enabled !== false || fs?.[':root'] !== 'deny' ||
       fs[':minimal'] !== 'read' || fs[':tmpdir'] !== 'deny' || fs[':slash_tmp'] !== 'deny' ||
-      fs[binary] !== 'read' || cfg.features?.plugins !== false || cfg.features.hooks !== managed)
+      fs[binary] !== 'read' || extra(fs, [':root', ':minimal', ':tmpdir', ':slash_tmp', binary]) ||
+      extra(p.network, ['enabled']) || p.workspace_roots != null || p.credentials != null ||
+      cfg.features?.plugins !== false || cfg.features.hooks !== managed)
     throw Error(conflict + 'cannot enforce the isolated workspace and network policy.')
   const row = list?.data?.[0]
   if (!requirements || !('requirements' in requirements) || list?.data?.length !== 1 ||
       row.errors?.length !== 0 || row.warnings?.length !== 0 || row.hooks?.length !== Number(managed))
     throw Error(conflict + 'could not verify the effective managed hooks.')
-  if (!managed && requirements.requirements?.hooks)
+  const required = requirements.requirements?.hooks
+  if (!managed && required)
     throw Error(conflict + 'reported additional hook requirements outside the verified system policy.')
   const h = row.hooks[0]
-  if (managed && (requirements.requirements?.hooks?.PermissionRequest?.[0]?.hooks?.[0]?.command !== hook ||
+  const rules = required?.PermissionRequest
+  const actions = rules?.[0]?.hooks
+  if (managed && (!Array.isArray(rules) || rules.length !== 1 || rules[0]?.matcher !== 'Bash|apply_patch' ||
+      !Array.isArray(actions) || actions.length !== 1 || actions[0]?.type !== 'command' ||
+      actions[0].command !== hook || actions[0].timeoutSec !== 310 || actions[0].async !== false ||
+      Object.entries(required).some(([key, value]) => key !== 'PermissionRequest' && value != null &&
+        !(Array.isArray(value) && value.length === 0)) ||
       h.command !== hook || h.sourcePath !== policy || !h.enabled || !h.isManaged || h.trustStatus !== 'managed' ||
       h.eventName !== 'permissionRequest' || h.matcher !== 'Bash|apply_patch' || h.timeoutSec !== 310))
     throw Error(conflict + 'did not activate the required TermSquad PermissionRequest hook.')
@@ -93,6 +106,18 @@ export async function inspectCodex(binary: string, flags: string[], managed: boo
 }
 
 const nested = Error('Nested Bubblewrap namespaces are denied.')
+
+// Only consider the separate executor after a failed thread/start and an
+// independent nesting failure. Diagnostic wording varies by CLI and locale.
+function nestingDenied() {
+  const box = ['--unshare-user', '--unshare-pid', '--unshare-net', '--die-with-parent',
+    '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--']
+  const result = spawnSync('bwrap', [...box, 'bwrap', ...box, '/usr/bin/true'], {
+    env: { PATH: '/usr/local/bin:/usr/bin:/bin' }, timeout: 4000, stdio: 'ignore',
+  })
+  return !result.error && result.status === 1
+}
+
 async function probe(binary: string, flags: string[], managed: boolean, root: string, split: boolean) {
   const child = spawn('bwrap', ['--unshare-user', '--unshare-pid', '--unshare-net', '--die-with-parent',
     '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/home',
@@ -114,8 +139,10 @@ async function probe(binary: string, flags: string[], managed: boolean, root: st
     for await (const line of createInterface({ input: child.stdout! })) {
       const msg = JSON.parse(line)
       if (msg.id === undefined) continue
-      if (msg.id === 6 && /bwrap: No permissions to create a new namespace/.test(msg.error?.message))
-        throw split ? Error(conflict + 'cannot start a sandboxed thread using the separate executor.') : nested
+      if (msg.id === 6 && results.length === 6 && msg.error) {
+        if (!split && nestingDenied()) throw nested
+        throw Error(conflict + 'cannot start a sandboxed thread' + (split ? ' using the separate executor.' : '.'))
+      }
       if (msg.error || msg.id !== results.length || !msg.result) break
       results.push(msg.result)
       if (msg.id === 5) verifyCodex(results, binary, managed)

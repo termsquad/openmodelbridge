@@ -46,3 +46,30 @@ test('background metadata is scoped and the peer cannot broaden or silently drop
   assert.throws(() => request('process/start', { ...run, enforceManagedNetwork: true }))
   assert.throws(() => request('environmentConfig/read', { cwd: 'file:///other' }))
 })
+
+test('tools receive only fixed environment values and the temporary executor home', () => {
+  const { params } = request('process/start', { ...run, envPolicy: { inherit: 'all' }, env: { HOME: root, PATH: root } })
+  assert.equal(params.envPolicy.inherit, 'none')
+  assert.equal(params.env.PATH, '/usr/bin:/bin')
+  assert.equal(params.env.HOME, '/home/test/empty')
+  assert.equal(params.env.CODEX_SANDBOX_NETWORK_DISABLED, '1')
+})
+
+test('incompatible sandbox changes are rejected without dropping newer restrictions', () => {
+  for (const change of [{ workspaceRoots: { 0: cwd, length: 1 } }, { extraRestrictions: true },
+    { permissions: { ...sandbox.permissions, additionalRules: ['private'] } }]) {
+    assert.throws(() => request('process/start', { ...run, sandbox: { ...sandbox, ...change } }))
+  }
+  assert.throws(() => request('process/start', { ...run, argv: [] }))
+  assert.throws(() => request('fs/getMetadataBatch', { paths: [cwd + '/dir/../.git'] }))
+})
+
+test('project instructions may repeat only the verified policy context', () => {
+  const read = policyContext => request('fs/readFile', {
+    path: cwd + '/AGENTS.md', sandbox: { ...sandbox, policyContext },
+  })
+  const context = { cwd, workspaceRoots: [cwd] }
+  assert.deepEqual(read(context).params.sandbox, sandbox)
+  for (const change of [{ cwd: 'file:///other' }, { workspaceRoots: [cwd, 'file:///other'] }, { extra: true }])
+    assert.throws(() => read({ ...context, ...change }))
+})
