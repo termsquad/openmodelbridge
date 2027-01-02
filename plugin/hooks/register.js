@@ -60,6 +60,24 @@ async function manage($, providers, run) {
 }
 
 export function register(on) {
+  on('tool.call', { tool: 'Bash' }, async ($, event, next) => {
+    const reply = await next(event)
+    if (reply.isError !== true || reply.deny ||
+        reply.text !== 'Exit code 1\nbwrap: Creating new namespace failed: nesting depth or /proc/sys/user/max_*_namespaces exceeded (ENOSPC)')
+      return reply
+    try {
+      const script = '__CLI__'.replace(/cli\.js$/, 'claude-executor.js')
+      // Allow for staging and writeback within Claude's process.run ceiling.
+      // The observer enforces the exact approved timeout on the worker.
+      const child = await $.process.run(['__NODE__', script, 'run'], {
+        stdin: JSON.stringify(event), timeoutMs: 600000,
+      })
+      if (child.exitCode !== 0 || !child.stdout) return reply
+      const { stdout, stderr, code } = JSON.parse(child.stdout)
+      if (code !== 0) return { deny: 'Isolated Bash failed. ' + (stderr || stdout) }
+      return { result: { stdout, stderr, interrupted: false } }
+    } catch { return reply }
+  })
   on('session.start', async ($, event, next) => {
     await $.command.register({ name: 'providers', description: 'Manage model providers' })
     await $.command.register({

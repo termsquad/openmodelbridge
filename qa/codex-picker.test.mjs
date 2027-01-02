@@ -447,3 +447,25 @@ test('transfer consent in the external picker names the exact regional destinati
   await f.client({ id: form.id, result: { action: 'accept', content: { share: 'Share context' } } })
   assert.deepEqual(f.calls, ['codex-start', 'codex-prepare', 'codex-selection'])
 })
+
+test('Declining a custom provider transfer keeps the previous route without claiming it was retired', async () => {
+  const first = 'omb/custom1/charlie'
+  const picker = new CodexPicker(async op => op === 'status'
+    ? { Providers: [{}, { Code: 'custom1', Name: 'Local', Models: ['charlie'] }] } : undefined, undefined, first)
+  const client = m => picker.receive('client', m)
+  const server = m => picker.receive('server', m)
+  await client({ id: 1, method: 'thread/start', params: { ephemeral: false } })
+  await server({ id: 1, result: { thread: { id: threadId, ephemeral: false }, modelProvider: 'omb', model: first } })
+  await client({ id: 2, method: 'model/list' })
+  await server({ id: 2, result: { data: [{ model: first }, { model: next }] } })
+  await client(update)
+  await server(ok(3))
+  await server(effective)
+  await client(save)
+  const form = await server(saved)
+  await client({ id: form.id, result: { action: 'decline' } })
+  const { error } = await client(turn(next))
+  assert.doesNotMatch(error.message, /retired|unavailable/i)
+  assert.match(error.message, /sharing.*\/model.*charlie/i)
+  assert.equal(picker.externalThread, undefined)
+})

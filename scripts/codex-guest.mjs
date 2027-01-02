@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline'
 import { createRequire } from 'node:module'
 import { accountBuild } from '../dist/target.js'
 import { codexModels, codexWorkspacePolicy } from '../dist/codex.js'
+import { connectExecutor } from '../dist/codex-executor.js'
 import { externalServer, nativeCommand } from '../dist/codex-linux.js'
 import { PairedSession } from '../dist/codex-session.js'
 import { CodexCheckpoint } from '../dist/codex-resume.js'
@@ -18,11 +19,13 @@ import { syncPicker } from '../dist/preferences.js'
 import { control, ensure, guard } from '../dist/runtime.js'
 import { codexGuest, selectProfile } from '../dist/platform.js'
 
+const split = accountBuild && process.env.OMB_CODEX_SPLIT === '1'
 const [, , mode, binary, fd, initial] = process.argv
 guard()
 if (!codexGuest && !accountBuild) process.exit(1)
 const { WebSocketServer } = createRequire(import.meta.url)(accountBuild ? './ws/index.js' : 'ws')
 
+if (split) process.once('SIGTERM', () => process.exit(1))
 function controlsFor(session, socket) {
   return new CodexControls(() => session.terminal, m => socket.send(JSON.stringify(m)), control, async () => {
     if (accountBuild) {
@@ -96,7 +99,7 @@ async function preflight() {
   }
 }
 
-const nativeHome = accountBuild ? process.env.HOME + '/.local/share/openmodelbridge-codex/native' : process.env.HOME + '/.codex'
+const nativeHome = accountBuild && initial !== 'off:' ? process.env.HOME + '/.local/share/openmodelbridge-codex/native' : process.env.HOME + '/.codex'
 const nativeEnv = { HOME: process.env.HOME, CODEX_HOME: nativeHome, LANG: 'C.UTF-8', TERM: process.env.TERM,
   PATH: '/usr/local/bin:/usr/bin:/bin' }
 
@@ -176,7 +179,7 @@ async function pair(socket, initial) {
   // account RPCs, account metadata or native configuration to that server.
   socket.pause()
   try {
-    attach('external', externalServer(binary, { get externalThread() { return session?.externalThread } }))
+    attach('external', externalServer(binary, { get externalThread() { return session?.externalThread } }, split))
     await rpc('external', 'initialize', { clientInfo: { name: 'openmodelbridge', version: '1.0' },
       capabilities: { experimentalApi: true } })
     send('external', { method: 'initialized' })
@@ -188,11 +191,17 @@ async function pair(socket, initial) {
     const checkpoint = accountBuild ? new CodexCheckpoint(nativeHome, process.argv[6]) : undefined
     session = new PairedSession(send, rpc, control, models, external, undefined, checkpoint)
     controls = controlsFor(session, socket)
-    const [cmd, ...args] = nativeCommand(binary, nativeHome, ['app-server', '--stdio'], true)
-    attach('native', spawn(cmd, args, { env: nativeEnv, stdio: ['pipe', 'pipe', 'ignore'] }))
+    attach('native', nativeServer())
     socket.on('message', data => receive('client', data))
     socket.resume()
   } catch { close() }
+}
+
+function nativeServer() {
+  const [cmd, ...args] = nativeCommand(binary, nativeHome, ['app-server', '--stdio'], initial !== 'off:', split)
+  const proc = spawn(cmd, args, { env: nativeEnv, stdio: ['pipe', 'pipe', 'ignore', 'pipe'] })
+  if (split) connectExecutor(proc, 3, binary, process.cwd())
+  return proc
 }
 
 function observe() {
@@ -200,10 +209,19 @@ function observe() {
   const server = createServer()
   const sockets = new WebSocketServer({ server, perMessageDeflate: false })
   sockets.once('connection', socket => {
+    if (split && (initial === 'native:' || initial === 'off:')) {
+      const proc = nativeServer()
+      proc.once('exit', () => socket.terminate())
+      proc.stdin.on('error', () => socket.terminate())
+      socket.once('close', () => proc.stdin.end())
+      socket.on('message', data => proc.stdin.write(JSON.stringify(JSON.parse(data.toString())) + '\n'))
+      createInterface({ input: proc.stdout }).on('line', line => socket.send(line))
+      return
+    }
     if (initial.startsWith('paired:')) return pair(socket, initial.slice(7))
     const picker = new CodexPicker(control, undefined, initial)
     const controls = controlsFor(picker, socket)
-    const proc = externalServer(binary, picker)
+    const proc = externalServer(binary, picker, split)
     let queue = Promise.resolve()
     function forward(side, line) {
       queue = queue.then(async () => {

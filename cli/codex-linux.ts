@@ -1,8 +1,11 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { accessSync, constants, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync } from 'node:fs'
+import { accessSync, constants, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync } from 'node:fs'
 import { createServer, Server } from 'node:net'
 import { dirname, join, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { localAppServer } from './codex-local.js'
+import { connectExecutor, localApp, localMounts } from './codex-executor.js'
+import { inspectCodex, managedHooks } from './codex-policy.js'
 import { codexVersion } from './codex.js'
 import { relayCodex } from './codex-relay.js'
 import type { CodexPicker } from './codex-picker.js'
@@ -22,21 +25,40 @@ export function protectedCodexDirectory(path: string) {
       realpathSync(path) !== path) throw Error('Existing Codex profile is unsafe.')
 }
 
-export function checkCodex(binary: string) {
+export async function checkCodex(binary: string) {
   if (/^\/(?:var\/)?tmp\//.test(binary))
     throw Error('Activation blocked. Install Codex outside temporary directories.')
-  if (existsSync('/etc/codex') || !isAbsolute(binary) || realpathSync(binary) !== binary ||
-      !lstatSync(binary).isFile() || lstatSync(binary).mode & 0o022 || binary.startsWith(dir + '/'))
-    throw Error('Activation blocked. Check the original Codex executable and managed policies.')
+  const stat = lstatSync(binary, { bigint: true })
+  if (!isAbsolute(binary) || realpathSync(binary) !== binary || !stat.isFile() ||
+      ![0n, BigInt(process.getuid!())].includes(stat.uid) || stat.mode & 0o022n || binary.startsWith(dir + '/'))
+    throw Error('Activation blocked. Check the original Codex executable, owner and write permissions.')
   const tmp = mkdtempSync('/tmp/omb-version-')
   try {
-    codexVersion(execFileSync(binary, ['--version'], { encoding: 'utf8', timeout: 10000,
+    codexVersion(execFileSync(binary, ['--version'], { cwd: tmp, encoding: 'utf8', timeout: 10000,
       env: { HOME: tmp, PATH: '/usr/local/bin:/usr/bin:/bin' }, stdio: ['ignore', 'pipe', 'pipe'] }).trim())
+    const help = execFileSync(binary, ['--help'], { cwd: tmp, encoding: 'utf8', timeout: 10000,
+      env: { HOME: tmp, PATH: '/usr/local/bin:/usr/bin:/bin' }, stdio: ['ignore', 'pipe', 'pipe'] })
+    if (!help.includes('--remote') || !help.includes('app-server') || !help.includes('resume'))
+      throw Error('Unsupported Codex CLI. OpenModelBridge requires remote, app-server and resume support.')
+    const managed = managedHooks()
+    const split = await inspectCodex(binary, policyFlags(binary, managed), managed)
+    const after = lstatSync(binary, { bigint: true })
+    if (after.dev !== stat.dev || after.ino !== stat.ino || after.ctimeNs !== stat.ctimeNs)
+      throw Error('Activation blocked. Codex changed during compatibility checks. Retry the command.')
+    return split
   } finally { rmSync(tmp, { recursive: true, force: true }) }
 }
 
-export function codexBinary(command: string) {
+export async function codexBinary(command: string) {
   let binary = realpathSync(command)
+  // TermSquad dispatches the same npm CLI through a shell launcher. Only
+  // resolve its fixed local target. Never interpret shell input or use remote mode.
+  if (binary === home + '/.local/bin/codex' && lstatSync(binary).size < 8192) {
+    const wrapper = readFileSync(binary, 'utf8')
+    const target = home + '/.local/share/termsquad/npm/bin/codex'
+    if (wrapper.startsWith('#!/bin/sh\n# TermSquad Codex launcher:') &&
+        wrapper.trimEnd().endsWith(`exec '${target}' "$@"`)) binary = realpathSync(target)
+  }
   if (binary.endsWith('/bin/codex.js')) {
     const root = dirname(dirname(binary))
     const vendor = 'vendor/x86_64-unknown-linux-musl/bin/codex'
@@ -45,7 +67,7 @@ export function codexBinary(command: string) {
     if (!installed) throw Error('Activation blocked. Cannot find the native Codex binary.')
     binary = realpathSync(installed)
   }
-  checkCodex(binary)
+  await checkCodex(binary)
   try { run('/usr/bin/python3', '--version') }
   catch { throw Error('Unsupported platform. Codex requires Python 3 at /usr/bin/python3.') }
   return binary
@@ -72,22 +94,26 @@ function codeModeMount(binary: string) {
   return ['--ro-bind', helper, helper]
 }
 
+function policyFlags(binary: string, managed: boolean) {
+  return ['-c', 'features.hooks=' + managed, '-c', 'features.plugins=false',
+    '-c', 'features.skip_host_skill_discovery=true',
+    '-c', 'default_permissions="omb-workspace"', '-c', 'permissions.omb-workspace.extends=":workspace"',
+    '-c', 'permissions.omb-workspace.filesystem={":root"="deny",":minimal"="read",":tmpdir"="deny",":slash_tmp"="deny",' +
+      JSON.stringify(binary) + '="read"}',
+    '-c', 'permissions.omb-workspace.network.enabled=false']
+}
+
 // Expose the selected profile to Codex without mounting the rest of the user's home.
-export function nativeCommand(binary: string, profile: string, args: string[], server: boolean) {
+export function nativeCommand(binary: string, profile: string, args: string[], server: boolean, split = false) {
   const cwd = process.cwd()
   if (accountBuild) workspace(binary)
-  if (!server && args.some(a => /^(-c|--config|-C|--cd|-s|--sandbox|--dangerously|--yolo|--profile|-p|--remote|--add-dir|--enable)/.test(a)))
+  if (!server && args.some(a => /^(-c|--config|-C|--cd|-s|--sandbox|--dangerously|--yolo|--profile|-p|--remote|--add-dir|--enable|--disable)/.test(a)))
     throw Error('Unsafe native argument.')
   return ['bwrap', '--unshare-user', '--unshare-pid', '--die-with-parent',
     '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/var/tmp',
     '--tmpfs', hiddenRuntime, '--tmpfs', '/home', '--bind', profile, profile, '--ro-bind', binary, binary, ...codeModeMount(binary),
     '--bind', cwd, cwd, '--chdir', cwd,
-    '--', binary, ...args, '-c', 'features.hooks=false', '-c', 'features.plugins=false',
-    '-c', 'features.skip_host_skill_discovery=true',
-    '-c', 'default_permissions="omb-workspace"', '-c', 'permissions.omb-workspace.extends=":workspace"',
-    '-c', 'permissions.omb-workspace.filesystem={":root"="deny",":minimal"="read",":tmpdir"="deny",":slash_tmp"="deny",' +
-      JSON.stringify(binary) + '="read"}',
-    '-c', 'permissions.omb-workspace.network.enabled=false',
+    ...(split ? localMounts : []), '--', ...(split ? localApp : []), binary, ...args, ...policyFlags(binary, managedHooks(profile)),
     ...(server ? ['-c', 'model_provider="openai"', '-c', 'check_for_update_on_startup=false'] : [])]
 }
 
@@ -107,7 +133,7 @@ export function approvedRollout(root: string, id: string) {
   return matches[0]
 }
 
-export function externalServer(binary: string, picker: Pick<CodexPicker, 'externalThread'> & Partial<Pick<CodexPicker, 'externalResume'>>) {
+export function externalServer(binary: string, picker: Pick<CodexPicker, 'externalThread'> & Partial<Pick<CodexPicker, 'externalResume'>>, split = false) {
   guard()
   checkPairShell()
   const profile = accountBuild ? process.env.CODEX_HOME! : home + '/.local/share/openmodelbridge-codex'
@@ -139,6 +165,9 @@ export function externalServer(binary: string, picker: Pick<CodexPicker, 'extern
       history.push(id === resume.id ? '--bind' : '--ro-bind', source, source)
     }
   }
+  // Only the parent sees host UIDs. The user namespace maps system
+  // owners to the overflow UID, so verify ownership before entering it.
+  const hooks = managedHooks(profile)
   const child = spawn('bwrap', [
     '--unshare-user', '--unshare-net', '--unshare-pid', '--die-with-parent',
     '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc',
@@ -151,15 +180,16 @@ export function externalServer(binary: string, picker: Pick<CodexPicker, 'extern
   ], {
     env: { HOME: home, CODEX_HOME: target, PATH: '/usr/local/bin:/usr/bin:/bin',
       LANG: 'C.UTF-8', TMPDIR: '/var/tmp', TERM: 'xterm-256color' },
-    stdio: ['pipe', 'pipe', 'ignore', 'ipc'],
+    stdio: ['pipe', 'pipe', 'ignore', 'ipc', 'pipe'],
   })
+  if (split) connectExecutor(child, 4, binary, cwd)
   const timer = setTimeout(() => child.kill(), 8000)
   child.once('message', (message, handle) => {
     if (message !== 'listener' || !(handle instanceof Server)) return child.kill()
     const close = relayCodex(handle, picker)
     child.once('exit', close)
     clearTimeout(timer)
-    child.send('ready')
+    child.send({ ready: true, hooks, split })
   })
   child.once('exit', () => clearTimeout(timer))
   return child
@@ -196,11 +226,14 @@ if (process.argv[1] === helper) {
   const listener = createServer(socket => socket.destroy())
   listener.listen(19011, '127.0.0.1', () => process.send!('listener', listener))
   process.once('message', message => {
-    if (message !== 'ready') process.exit(1)
+    if (!message || typeof message !== 'object' || !('ready' in message) || message.ready !== true ||
+        !('hooks' in message) || typeof message.hooks !== 'boolean') process.exit(1)
     listener.close(() => {
       process.disconnect!()
       const binary = process.argv[2]
-      process.execve!(binary, [binary, 'app-server', '--stdio'], process.env as Record<string, string>)
+      const args = ['app-server', '--stdio', '-c', 'features.hooks=' + message.hooks, '-c', 'features.plugins=false']
+      if ('split' in message && message.split === true) return localAppServer(4, binary, args)
+      process.execve!(binary, [binary, ...args], process.env as Record<string, string>)
     })
   })
 }

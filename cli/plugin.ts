@@ -42,6 +42,11 @@ export function preparePlugin(dist: string, original: string) {
   writeFileSync(js, source.replaceAll('__NODE__', node).replaceAll('__CLI__', cli)
     .replace('Native subscription (simulated)', privatePair ? 'Check subscription with /status' : 'Native subscription (simulated)'))
 
+  validatePlugin(dist, original)
+}
+
+export function validatePlugin(dist: string, original: string) {
+  const root = join(dist, 'plugin')
   // Never run validation against the user's login, session history or project.
   const home = mkdtempSync(join(dist, '.validation-'))
   const test = join(root, 'commands.test.ts')

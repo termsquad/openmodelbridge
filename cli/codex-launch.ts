@@ -26,7 +26,7 @@ async function run() {
     if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid!() || stat.mode & 0o077) throw Error()
     const { binary } = json(registration)
     if (!isAbsolute(binary) || realpathSync(binary) !== binary || lstatSync(binary).isSymbolicLink()) throw Error()
-    checkCodex(binary)
+    const split = await checkCodex(binary)
     const args = process.argv.slice(2)
     const enabled = integrationMode('codex') === 'on'
     const home = process.env.HOME!
@@ -50,11 +50,11 @@ async function run() {
     workspace(binary)
     if (!enabled) {
       const command = nativeCommand(binary, native, args, false)
-      return spawnSync(command[0], command.slice(1), { stdio: ['inherit', 'inherit', 'inherit', release.fd],
+      if (!split) return spawnSync(command[0], command.slice(1), { stdio: ['inherit', 'inherit', 'inherit', release.fd],
         env: { ...env, CODEX_HOME: native } }).status
     }
     let resume: string[] = []
-    if (args.length) {
+    if (enabled && args.length) {
       if (args.length !== 2 || args[0] !== 'resume') throw Error()
       try {
         const { id } = resumeRecord(args[1])
@@ -73,12 +73,13 @@ async function run() {
         return 1
       }
     }
+    if (!enabled) protectedCodexDirectory(base)
     protectedCodexDirectory(safeDir)
     const profile = mkdtempSync(safeDir + '/session-')
     // Inherit the same open file descriptions, without a gap for reacquisition.
     const locks = releaseThread ? [release.fd, releaseThread.fd] : [release.fd]
-    const result = spawnSync('/usr/bin/python3', ['-I', dir + '/dist/codex-guest.py', '--locked', binary, node, ...resume], {
-      stdio: ['inherit', 'inherit', 'inherit', ...locks], env: { ...env, CODEX_HOME: profile },
+    const result = spawnSync('/usr/bin/python3', ['-I', dir + '/dist/codex-guest.py', enabled ? '--locked' : '--locked-off', binary, node, ...(enabled ? resume : args)], {
+      stdio: ['inherit', 'inherit', 'inherit', ...locks], env: { ...env, OMB_CODEX_SPLIT: split ? '1' : '0', CODEX_HOME: profile },
     })
     return result.status
   } finally {
@@ -90,8 +91,9 @@ async function run() {
 if (process.argv[1]) {
   try {
     process.exitCode = (await run()) ?? 1
-  } catch {
-    console.error('OpenModelBridge blocked Codex. Check the original CLI, profile and workspace. Run codex in a project directory.')
+  } catch (error) {
+    console.error(error instanceof Error && /^(Activation blocked|Unsupported Codex)/.test(error.message)
+      ? error.message : 'OpenModelBridge blocked Codex. Check the original CLI, profile and workspace. Run codex in a project directory.')
     process.exitCode = 1
   }
 }

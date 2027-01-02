@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { isAbsolute } from 'node:path'
 import { isDeepStrictEqual as same } from 'node:util'
 import { preparePlugin } from './plugin.js'
-import { checkVersion, installation, protocol } from './compatibility.js'
+import { checkVersion, detectVersion, installation, protocol } from './compatibility.js'
 import { accountBuild } from './target.js'
 import { codexBinary } from './codex-linux.js'
 import { createInterface } from 'node:readline/promises'
@@ -78,12 +78,12 @@ const labels = { claude: 'Claude Code', codex: 'Codex CLI' }
 type Client = keyof typeof labels
 type Assistant = { client: Client, original: string, file?: string, binary?: string, installed: boolean }
 
-function detect(client: Client, first: boolean): Assistant {
+async function detect(client: Client, first: boolean): Promise<Assistant> {
   const saved = first ? undefined : client === 'codex'
     ? existsSync(registration) && json(registration).binary
     : json(meta).original
   const { original, file } = originalCLI(saved || undefined, client, !first && !saved)
-  const binary = client === 'codex' ? codexBinary(original) : undefined
+  const binary = client === 'codex' ? await codexBinary(original) : undefined
   if (client === 'claude') {
     checkVersion(original)
     checkClaudeSandbox()
@@ -201,7 +201,7 @@ async function configure(request?: Client) {
   try {
     if (!firstInstall) checkLauncher()
     for (const client of clients) {
-      try { options.push(detect(client, firstInstall)) }
+      try { options.push(await detect(client, firstInstall)) }
       catch (error) {
         if (clients.length === 1) throw error
         const reason = error instanceof Error && /^(Activation blocked|Unsupported |Existing )/.test(error.message)
@@ -209,7 +209,7 @@ async function configure(request?: Client) {
         console.log(labels[client] + ' unavailable. ' + reason)
       }
     }
-    if (!options.length) throw Error('Use a supported version of Claude Code or Codex CLI.')
+    if (!options.length) throw Error('Activation blocked. No compatible assistant found. See the checks above.')
     selected = await choose(options)
   } finally { unlock?.() }
   if (!selected.length) return console.log('Setup cancelled.')
@@ -328,7 +328,7 @@ async function installFirst({ client, original, binary }: Assistant, version: st
     }
     installLauncher(file, client)
     launched = true
-    if (!codex) checkVersion(launcherPath())
+    if (!codex) detectVersion(launcherPath())
     if (file) console.log('Added OpenModelBridge to PATH in ' + file + '. Open a new terminal before using ' + client + '.')
   } catch (e) {
     if (launched) removeLauncher()

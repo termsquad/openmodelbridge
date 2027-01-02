@@ -14,7 +14,7 @@ base = 'http://127.0.0.1:19009'
 source = next(original.parent.glob('openmodelbridge-*.tgz'))
 cache = app/'updates.json'
 mode = 'ok'
-version = '0.2.3'
+version = '0.2.4'
 requests = []
 waiting = threading.Event()
 resume = threading.Event()
@@ -59,7 +59,7 @@ def package(version, failure):
                 doc['version'] = version
                 if entry.name == 'package/dist/package.json' and failure.startswith('plugin-') and failure != 'plugin-hash':
                     doc['plugin'] = fingerprint
-                if entry.name == 'package/dist/package.json' and failure in ('pin-only','compatible-claude'):
+                if entry.name == 'package/dist/package.json' and failure == 'pin-only':
                     doc['claude'] = '2.1.355'
                 if failure == 'incompatible':
                     doc['protocol'] = 'unsupported'
@@ -69,8 +69,6 @@ def package(version, failure):
                     doc.pop('dependencies',None)  # No remote SDK resolution for the recovery fixture.
                     manifest = doc
                 data = json.dumps(doc).encode()
-            if failure == 'compatible-claude' and entry.name == 'package/dist/compatibility.js':
-                data = data.replace(b'2.1.354',b'2.1.355')
             if failure == 'rollback' and entry.name == 'package/dist/gateway':
                 data = b'broken gateway'
             if failure == 'no-listener' and entry.name == 'package/dist/gateway':
@@ -221,7 +219,7 @@ automatic()
 automatic()
 assert requests.count('/openmodelbridge/latest')==1,requests
 text = render()
-assert '7 tokens in / 8 tokens out' in text and 'Update available: v0.2.3 · omb update' in text,text
+assert '7 tokens in / 8 tokens out' in text and 'Update available: v0.2.4 · omb update' in text,text
 assert requests.count('/openmodelbridge/latest')==1
 expire()
 automatic()
@@ -359,7 +357,7 @@ def queued_change():
 offer(version,'overlap')
 with ThreadPoolExecutor(1) as pool:
     pending=pool.submit(queued_change)
-    update('Updated OpenModelBridge to v0.2.3')
+    update('Updated OpenModelBridge to v0.2.4')
     pending.result()
 print('PASS: no mutation from the old gateway during handoff')
 assert version_now()==version and control('status')['PID']!=initial['PID']
@@ -371,8 +369,8 @@ print('PASS: independent custom key and manual selection survived handoff')
 preserved=[p.read_bytes() for p in tracked]
 assert 'up to date' in dialog(['omb','update'],'up to date','')
 print('PASS: credentials, preferences, routing, profile, history and no-op update')
-offer('0.2.4')
-update('Updated OpenModelBridge to v0.2.4')
+offer('0.2.5')
+update('Updated OpenModelBridge to v0.2.5')
 assert version_now()==version
 intact()
 control('refresh',Slot=1)
@@ -382,35 +380,33 @@ assert not control('status')['Frozen']
 assert history.read_bytes()==preserved[-2] and settings.read_bytes()==preserved[0]
 print('PASS: inference identity refused and interactive retirement still available')
 
-# Simulate a changed native banner without installing or supporting another real CLI.
+# A changed banner still needs every capability. Same-version replacements
+# also invalidate the cached probe. Never send this banner to the registry.
 original.rename(saved)
 try:
     original.write_text("""#!/bin/sh
-[ "$1" != plugin ] || exec "$0.saved" "$@"
-[ "$1" = --version ] || exit 1
-echo '2.1.355 (Claude Code)'
+if [ "$1" = --version ]; then echo '2.1.355 (Claude Code)'; else exec "$0.saved" "$@"; fi
 """)
     original.chmod(0o755)
-    assert run('claude','--version').returncode != 0
-    assert 'Launch remains blocked' in dialog(['omb','update'],'Launch remains blocked','')
-    for reason in ('ok','pin-only'):
-        offer('0.2.5',reason)
-        update('compatibility')
-        assert version_now()=='0.2.4' and run('claude','--continue').returncode != 0
+    assert run('claude','--version').stdout.startswith('2.1.355 ')
+    assert 'up to date' in dialog(['omb','update'],'up to date','')
+    offer('0.2.6','pin-only')
+    update('compatibility')
+    assert version_now()=='0.2.5'
     preserved=[p.read_bytes() for p in tracked]
-    offer('0.2.5','compatible-claude')
-    update('Updated OpenModelBridge to v0.2.5')
+    offer('0.2.6')
+    update('Updated OpenModelBridge to v0.2.6')
     intact()
     assert run('claude','--version').stdout.startswith('2.1.355 ')
     control('refresh',Slot=1)
-    original.write_text(original.read_text().replace('2.1.355','2.1.354'))
-    assert run('claude','--version').returncode != 0
-    offer('0.2.6')
-    update('Updated OpenModelBridge to v0.2.6')
+    original.write_text("#!/bin/sh\necho '2.1.355 (Claude Code)'\n")
+    assert run('claude','--continue').returncode != 0
 finally:
     saved.replace(original)
+offer('0.2.7')
+update('Updated OpenModelBridge to v0.2.7')
 assert run('claude','--version').stdout.startswith('2.1.354 ')
-print('PASS: Claude version drift, mismatched manifest/runtime rejection and omb recovery')
+print('PASS: CLI capability revalidation, runtime mismatch rejection and omb recovery')
 
 def menu(expected):
     pid,fd=terminal.start('env','IS_DEMO=1','claude')
@@ -439,19 +435,19 @@ def plugin_snapshot():
     return {p.relative_to(app):p.read_bytes() for p in (app/'dist/plugin').rglob('*') if p.is_file()}
 previous_plugin = plugin_snapshot()
 for error in ('hash','missing','path','wrong-name','broken','empty','two-entries'):
-    offer('0.2.7','plugin-'+error)
+    offer('0.2.8','plugin-'+error)
     update('compatibility')
-    assert version_now()=='0.2.6' and control('status')['PID']==prev_pid and plugin_snapshot()==previous_plugin
+    assert version_now()=='0.2.7' and control('status')['PID']==prev_pid and plugin_snapshot()==previous_plugin
 print('PASS: inconsistent or invalid plugin rejected before replacement')
-offer('0.2.7','plugin-rollback')
+offer('0.2.8','plugin-rollback')
 update('previous version was retained')
-assert version_now()=='0.2.6' and control('status')['PID']==prev_pid
+assert version_now()=='0.2.7' and control('status')['PID']==prev_pid
 assert previous_plugin and plugin_snapshot()==previous_plugin
 menu('Manage a provider.')
 preserved=[p.read_bytes() for p in tracked]
-offer('0.2.7','plugin-valid')
+offer('0.2.8','plugin-valid')
 toggle('off')
-update('Updated OpenModelBridge to v0.2.7')
+update('Updated OpenModelBridge to v0.2.8')
 intact()
 assert directory() == directory(original) != str(profile)
 toggle('on')

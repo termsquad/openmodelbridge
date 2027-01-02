@@ -10,6 +10,8 @@ typedef struct {
     int fd;
 } packet;
 
+int bash_filter(void);
+int check_overlay(void);
 int send_packet(int fd, const void *buf, size_t size, int pass);
 int recv_packet(int fd, packet *p);
 int generate_identities(void);

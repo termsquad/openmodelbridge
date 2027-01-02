@@ -4,13 +4,19 @@
 
 ## Requirements
 
-The npm package supports **native Linux x64** with **Claude Code 2.1.354**, **Codex CLI 0.180.0** or both. Codex requires Python 3 at `/usr/bin/python3`. macOS, WSL and native Windows are unsupported.
+The npm package supports **native Linux x64** with Claude Code, Codex CLI or both. The compatibility checks have been exercised with Claude Code 2.1.354 and 2.1.358 and Codex CLI 0.180.0. Other releases must pass the same checks. Codex requires Python 3 at `/usr/bin/python3`. macOS, WSL and native Windows are unsupported.
 
 - Use a dedicated, unprivileged account with its real home under `/home`. Use a clean terminal without inherited provider credentials, endpoint overrides or a custom `CLAUDE_CONFIG_DIR`.
 - Install Node.js 22.15 or later in the 22.x series, or Node.js 24 or later, plus npm, OpenSSL, util-linux `flock`, Bubblewrap and Bash with `mapfile -d` at `/bin/bash`.
 - Claude Code needs `socat` for its mandatory Linux sandbox. OpenModelBridge prefers a compatible system copy and otherwise uses [bundled socat 1.8.1.3](../third-party/socat/README.md) for the Claude process tree only. No administrator access or shell configuration is needed for this helper. A failed integrity or execution check blocks Claude. Codex does not use it.
 - Bubblewrap needs working unprivileged user and network namespaces. Disk swap can stay enabled. The native helper needs OpenSSL 3 and enough locked memory for each process. If Linux refuses the lock, setup and local maintenance remain available. The helper blocks credential entry and authenticated requests.
-- Run `npx openmodelbridge setup` from a clean directory without project-level overrides. Setup checks for conflicting policies. The package includes the compiled gateway and needs no compiler, administrator privileges or TermSquad account.
+- Run `npx openmodelbridge setup` from your home directory or a directory without project-level overrides. Your personal `~/.claude/settings.json` stays in place. Setup checks for conflicting policies. The package includes the compiled gateway and needs no compiler, administrator privileges or TermSquad account.
+
+Codex setup queries the local app-server in an empty profile without network access. It starts an ephemeral thread without sending a turn. If Linux denies nested Bubblewrap namespaces, OpenModelBridge checks whether the installed Codex CLI can run tools through its own local `exec-server`. The app-server stays confined. Each tool runs in a separate sandbox. Setup and each launch verify that a tool can read its workspace, cannot read a private test file, has separate process and network namespaces and cannot open a TCP socket. An unsuccessful check blocks Codex. The CLI may still warn about nested Bubblewrap inside the app-server.
+
+An empty `/etc/codex` is allowed. The TermSquad system permission bridge requires Python's `tomllib`, the root-owned hook executable and a matching enabled managed `PermissionRequest` hook. Additional managed rules that cannot be verified across both provider profiles block Codex. Ask the administrator to review a reported conflict. Leave managed settings intact.
+
+With the managed hook and separate executor, Codex uses its native `untrusted` approval policy. Review command prompts in Codex. Approval leaves the workspace and network restrictions in force.
 
 For compatible installations, close both assistants and use [`omb update`](updates.md#updating-an-existing-installation). For a stopped 0.2.0 gateway, follow the recovery instructions in that guide. For an incompatible private build or the former OpenCCModels package, use its original archive for removal.
 
@@ -28,10 +34,16 @@ The launcher runs the original executable with a separate Claude Code profile at
 
 Each integrated session has its own loopback listener. The launcher checks the network namespace before passing the listener to the host-side relay. Claude trusts the public service certificate. The protected relay holds the private identities and authenticates to the gateway. The original CLI runs inside the private network, so features that require a direct Internet connection may be unavailable.
 
+**Bash on restricted hosts.** On the [tested TermSquad VM](validation/claude-bash.md), Bubblewrap cannot start inside Claude's private namespace. Start Claude in a project directory below your home. Claude still decides whether a command is allowed. The bridge supports authorized foreground calls in Manual, Auto and Accept Edits modes. If Claude cannot authorize a command in Auto Mode, use Shift+Tab to select Manual Mode and review a new request.
+
+Approved commands run in a separate sandbox at `/work`. Use relative paths. Ordinary file changes, build output and local Git commits can persist. On hosts with compatible OverlayFS, a large project can stay writable because only the changed layer needs temporary storage. The bridge checks for conflicts and protected changes before saving. Unsupported projects retain read-only Bash access. See [workspace limits and recovery](validation/claude-bash.md#project-writes).
+
+Bash remains offline. Use local dependencies. Each delegated command gets a fresh temporary home. The default timeout is two minutes. Claude allows up to ten minutes for the entire call, including workspace preparation and saving changes. Background jobs, additional project policies and unknown failure types stay with the native sandbox and can fail on these hosts. Codex has a separate executor.
+
 - `omb claude off` restores the original profile, picker, commands and status line the next time you run `claude`.
 - `omb claude on` returns to the separate profile. Resume and continue see only the selected profile’s history.
 
-Existing sessions keep their profile. The gateway stays alive, and the launcher checks the Claude Code version and applies tool isolation in both modes. If a Claude Code update blocks launch, close existing sessions and try `omb update`. If no compatible release exists, keep the profile intact. See [version recovery](updates.md#recovering-after-a-claude-code-change).
+Existing sessions keep their profile. The gateway stays alive, and the launcher checks Claude Code capabilities and applies tool isolation in both modes. If a Claude Code update blocks launch, close existing sessions and try `omb update`. If no compatible release exists, keep the profile intact. See [version recovery](updates.md#recovering-after-a-claude-code-change).
 
 ## Switching models in Codex
 
@@ -47,7 +59,7 @@ From the same directory, run `codex resume --last` or `codex resume <thread-id>`
 
 Resume requires a completed native turn and intact history from this build. Transferred context may include content missing from the terminal scrollback. Forks, compacted histories and conversations started with only external providers are unsupported.
 
-Use `omb codex off` to return to the original `~/.codex` profile on the next launch and `omb codex on` to restore the dedicated profile. Both modes keep version and isolation checks. Neither changes Claude’s mode, open sessions or shared provider connections.
+Use `omb codex off` to return to the original `~/.codex` profile on the next launch and `omb codex on` to restore the dedicated profile. Both modes keep compatibility and isolation checks. Neither changes Claude’s mode, open sessions or shared provider connections.
 
 ## Connecting providers
 

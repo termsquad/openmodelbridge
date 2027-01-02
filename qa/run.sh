@@ -153,6 +153,7 @@ if [[ ${1:-main} == routing || ${1:-main} == launcher || ${1:-main} == profiles 
 else
   cat qa/interactive.py >> "$lab/measure.py"
 fi
+sudo -n chown root:root "$lab/claude"
 sed -n '/^sudo -n unshare/,$p' experiments/isolation/run.sh | sed '/mkdir -m755 \/etc\/claude-code/d; s|755 /etc/claude-code identity|755 identity|;s|PATH=/usr/local/bin:|PATH=/usr/local/bin:|' > "$lab/isolate"
 case "${1:-main}" in
   main|routing|launcher|profiles) ;;

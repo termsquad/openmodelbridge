@@ -44,7 +44,6 @@ export async function update(recovery = false) {
   const original = json(dir + '/install.json').original
   const currentCLI = () => original ? detectVersion(original) : installed.claude
   const Claude = currentCLI()
-  const blocked = installed.claude !== Claude
   const legacy = recovery && installed.version === '0.2.0'
   const release = legacy ? lockFile('retire') : undefined
   const request = async (Op: string, fields: Record<string, string> = {}) => {
@@ -55,7 +54,6 @@ export async function update(recovery = false) {
     if (result.status !== 0) throw Error('busy')
     return JSON.parse(result.stdout) as Offer
   }
-  if (blocked) console.log('Claude Code ' + Claude + ' requires a compatible update.')
   try {
     if (!legacy) {
       const state = await ensure()
@@ -64,18 +62,13 @@ export async function update(recovery = false) {
     const { Current, Latest, Problem } = await request('latest')
     if (Problem) throw Error(Problem)
     if (!Latest) {
-      if (blocked) {
-        console.error('No newer stable release. Launch remains blocked.')
-        process.exitCode = 1
-        return
-      }
       console.log('OpenModelBridge v' + Current + ' is up to date.')
       return
     }
     console.log('OpenModelBridge v' + Current + ' → v' + Latest)
     if ((await ask('Install this update? [y/N] ')).toLowerCase() !== 'y') return
     if (currentCLI() !== Claude) throw Error('changed')
-    const result = await request('upgrade', { Model: Latest, Claude })
+    const result = await request('upgrade', { Model: Latest, Claude: installed.claude })
     if (result.Problem) throw Error(result.Problem)
     if (json(dir + '/package.json').version !== Latest) throw Error()
     if (legacy) {
@@ -88,7 +81,7 @@ export async function update(recovery = false) {
       migrateTransport()
     }
     console.log('Updated OpenModelBridge to v' + Latest + '.')
-    if (original && json(dir + '/package.json').claude !== detectVersion(original)) {
+    if (original && Claude !== detectVersion(original)) {
       console.error('Launch remains blocked until a compatible release is available.')
       process.exitCode = 1
     }

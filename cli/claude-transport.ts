@@ -3,19 +3,26 @@ import { readlinkSync } from 'node:fs'
 import { createServer, Server } from 'node:net'
 import { dir, node, profileDir } from './platform.js'
 import { ensure } from './runtime.js'
+import { bashListener, needsBashExecutor, serveBash } from './claude-executor.js'
 
 const script = dir + '/dist/claude-transport.js'
 const netns = () => readlinkSync('/proc/self/ns/net')
 
-// Only the bound listener crosses the namespace boundary. The original CLI
+// Only bound listeners cross the namespace boundary. The original CLI
 // gets neither a credential nor a privileged descriptor.
 function inside(original: string, host: string, args: string[]) {
   if (!process.send || netns() === host || process.env.CLAUDE_CONFIG_DIR !== profileDir)
     process.exit(1)
   const listener = createServer(socket => socket.destroy())
-  listener.listen(19003, '127.0.0.1', () => process.send!('listener', listener))
+  const start = () => listener.listen(19003, '127.0.0.1', () => process.send!('listener', listener))
+  const shell = args.shift() === 'split' ? bashListener(args, server => {
+    process.send!('bash', server)
+    start()
+  }) : undefined
+  if (!shell) start()
   process.once('message', message => {
     if (message !== 'ready') process.exit(1)
+    shell?.close()
     listener.close(() => {
       process.disconnect!()
       process.execve!(original, [original, ...args], process.env as Record<string, string>)
@@ -34,16 +41,26 @@ async function outside(original: string, args: string[]) {
     }
   }
   await ensure()
-  const child = spawn('bwrap', [
+  const split = needsBashExecutor(args)
+  delete process.env.OMB_BASH_SESSION
+  const child = spawn(split ? '/usr/bin/bwrap' : 'bwrap', [
     '--unshare-user', '--unshare-net', '--die-with-parent', '--bind', '/', '/',
+    ...(split ? ['--disable-userns'] : []),
     // The root bind is nodev. Node needs /dev/null for ignored child
     // descriptors, including the preference lock and authenticated helper.
     '--dev-bind', '/dev/null', '/dev/null',
-    '--', node, script, 'inside', original, netns(), ...args,
+    '--', node, script, 'inside', original, netns(), split ? 'split' : 'native', ...args,
   ], { stdio: ['inherit', 'inherit', 'inherit', 'ipc'] })
   const timer = setTimeout(() => child.kill(), 8000)
-  child.once('message', (message, handle) => {
-    if (message !== 'listener' || !(handle instanceof Server)) return child.kill()
+  let shell: Server | undefined
+  child.on('message', (message, handle) => {
+    if (!(handle instanceof Server)) return child.kill()
+    if (message === 'bash' && split && !shell) {
+      shell = handle
+      serveBash(handle, args)
+      return
+    }
+    if (message !== 'listener' || split !== !!shell) return child.kill()
     const listener = handle
     listener.on('connection', socket => {
       const relay = spawn(dir + '/dist/protected', ['claude'], {
