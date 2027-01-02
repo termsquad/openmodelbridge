@@ -1,9 +1,9 @@
 import { rows, providerEntries, type Snapshot } from './config.js'
 
-// The picker and app-server protocol are version specific.
 export function codexVersion(banner: string) {
-  if (banner !== 'codex-cli 0.180.0') throw Error('Unsupported Codex CLI. OpenModelBridge requires 0.180.0.')
-  return '0.180.0'
+  const match = /^codex-cli ((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2})$/.exec(banner)
+  if (!match) throw Error('Unsupported Codex CLI. OpenModelBridge requires a recognizable codex-cli executable.')
+  return match[1]
 }
 
 export function codexModels(snapshot: Snapshot) {
@@ -17,7 +17,7 @@ export function codexModels(snapshot: Snapshot) {
   })
 }
 
-// Profile for the pinned Linux CLI. Keep tools out of the parent
+// Profile for the Linux CLI. Keep tools out of the parent
 // profile, control certificates and network, including loopback.
 export function codexWorkspacePolicy(binary: string) {
   if (!/^\/[a-zA-Z0-9._@/-]+\/codex$/.test(binary) || binary.split('/').includes('..'))

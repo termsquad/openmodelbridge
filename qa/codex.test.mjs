@@ -27,9 +27,10 @@ test('native Codex can launch only a trusted sibling Code Mode host', () => {
   } finally { rmSync(root, { recursive: true }) }
 })
 
-test('Codex pin, catalog isolation and launch guard', () => {
+test('Codex identity, catalog isolation and launch guard', () => {
   assert.equal(codexVersion('codex-cli 0.180.0'), '0.180.0')
-  for (const bad of ['codex-cli 0.180.1', '0.180.0', 'codex-cli 0.180.0\nother'])
+  assert.equal(codexVersion('codex-cli 0.180.1'), '0.180.1')
+  for (const bad of ['codex-cli 0.180.01', '0.180.0', 'codex-cli 0.180.0\nother'])
     assert.throws(() => codexVersion(bad))
   const state = { Available: [true,true,false,true], Providers: [{},{ Models: ['a/b'] },{ Models: ['x'] },{ Models: ['a/b'] }] }
   assert.deepEqual(codexModels(state).map(x => x.model), ['omb/ci/a/b','omb/rp/a/b'])
@@ -104,5 +105,33 @@ test('setup and toggle require an independent interactive terminal', () => {
     const result = spawnSync(process.execPath, [file, ...args], { encoding: 'utf8' })
     assert.equal(result.status, 1)
     assert.match(result.stderr, /terminal|Activation blocked/)
+  }
+})
+
+import { verifyCodex } from '../dist/codex-policy.js'
+
+test('effective managed permission hooks and isolation must survive Codex configuration', () => {
+  const command = '/usr/local/bin/termsquad mcp-permission-hook'
+  const hook = { command, sourcePath: '/etc/codex/requirements.toml', eventName: 'permissionRequest',
+    matcher: 'Bash|apply_patch', enabled: true, isManaged: true, trustStatus: 'managed', timeoutSec: 310 }
+  const permissions = { extends: ':workspace', network: { enabled: false },
+    filesystem: { ':root': 'deny', ':minimal': 'read', ':tmpdir': 'deny', ':slash_tmp': 'deny', '/bin/codex': 'read' } }
+  const config = { permissions: { 'omb-workspace': permissions }, default_permissions: 'omb-workspace',
+    features: { hooks: true, plugins: false } }
+  const requirements = { hooks: { PermissionRequest: [{ hooks: [{ command }] }] } }
+  const row = { errors: [], warnings: [], hooks: [hook] }
+  const results = [{ platformOs: 'linux' }, { requirements }, { config }, { data: [row] }, { data: [] }, { data: [] }]
+  const verify = () => verifyCodex(results, '/bin/codex', true)
+  verify()
+  for (const [object, key, value] of [
+    [hook, 'isManaged', false], [hook, 'enabled', false], [hook, 'command', '/bin/false'],
+    [row, 'warnings', ['unknown requirement']], [config.features, 'hooks', false],
+    [permissions.network, 'enabled', true], [permissions.filesystem, ':root', 'read'],
+    [config, 'default_permissions', ':workspace'], [row, 'hooks', []], [results[5], 'data', null],
+  ]) {
+    const saved = object[key]
+    object[key] = value
+    assert.throws(verify, /Codex/)
+    object[key] = saved
   }
 })

@@ -4,7 +4,7 @@ import { guard, checkPairShell, dir, execLocked, launchCommand, selectProfile, n
 import { preferences } from './preferences.js'
 import { json } from './runtime.js'
 import { claudeMode, launchArgs } from './launcher.js'
-import { checkVersion, versionError } from './compatibility.js'
+import { checkVersion } from './compatibility.js'
 
 // Imports by the updater and the locked preflight must not start another launcher.
 if (process.argv[1]) await main()
@@ -37,8 +37,8 @@ export async function main(args?: string[]) {
     } else launchCommand(meta.original, command)
   } catch (error) {
     console.error(
-      error instanceof Error && error.message === versionError
-        ? versionError
+      error instanceof Error && error.message.startsWith('Unsupported Claude Code.')
+        ? error.message
         : 'OpenModelBridge blocked launch. Check the original CLI, settings and routing options.',
     )
     process.exitCode = 1

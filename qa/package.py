@@ -153,6 +153,10 @@ saved = original.with_suffix('.saved')
 original.rename(saved)
 try:
     original.write_text("""#!/bin/sh
+case "$1" in
+    --help|plugin) exec "$0.saved" "$@" ;;
+    --settings) [ "$3" != -p ] || exec "$0.saved" "$@" ;;
+esac
 touch original-called
 if /usr/bin/flock -xn "$HOME/.local/share/openmodelbridge/sessions.lock" true; then
     touch missing-lock
@@ -180,7 +184,7 @@ fi
     original.chmod(0o755)
     for args in [[], ['--resume','fixture'], ['--continue'], ['--help'], ['--version']]:
         result = run('claude', *args)
-        assert result.returncode != 0 and '2.1.354' in result.stderr
+        assert result.returncode != 0 and 'Unsupported Claude Code' in result.stderr
         assert not Path('unexpected-launch').exists()
     assert settings.read_bytes() == snapshot
 finally:
@@ -247,15 +251,17 @@ toggle('off')
 package_cli=Path('node_modules/openmodelbridge/dist/cli.js')
 # Keep the selector open while testing the setup/removal lock in both orders.
 probe = home / '.local/bin/codex'
-probe.write_text('#!/bin/sh\necho codex-cli 0.180.0\n')
-probe.chmod(0o700)
+import shutil
+selector = home / 'selector'
+shutil.copytree(original.parent / 'codex-cli', selector, symlinks=True)
+probe.symlink_to(selector / 'node_modules/.bin/codex')
 for first, prompt, answer, second in [
     ('setup','Which coding assistants',b'\x03','uninstall'),
     ('uninstall','Continue removal',b'cancel\r','setup'),
 ]:
     pid,fd=terminal.start('node',str(package_cli),first)
     try:
-        assert prompt in terminal.read(fd,2)
+        assert prompt in terminal.read(fd,5)
         other,out=terminal.start('node',str(package_cli),second)
         try:
             screen=terminal.read(out,2)
@@ -268,6 +274,7 @@ for first, prompt, answer, second in [
         terminal.stop(pid,fd)
     assert json.loads(settings.read_text())==config and launcher.is_symlink()
 probe.unlink()
+shutil.rmtree(selector)
 print('PASS: setup and uninstall exclude one another in both orders')
 for point in [settings,launcher]:
     dialog(['env','STOP_AFTER='+str(point),'node','--import',str(fault),str(package_cli),'uninstall'],
@@ -331,7 +338,7 @@ original.rename(saved)
 try:
     original.write_text("""#!/bin/sh
 [ -z "${DBUS_SESSION_BUS_ADDRESS+x}${XDG_RUNTIME_DIR+x}" ] || exit 1
-echo '2.1.354 (Claude Code)'
+exec "$(/usr/bin/readlink -f "$0").saved" "$@"
 """)
     original.chmod(0o755)
     assert run(app/'bin/claude','--version').stdout.startswith('2.1.354 ')

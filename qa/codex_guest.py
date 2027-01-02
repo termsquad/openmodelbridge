@@ -401,7 +401,10 @@ while True:
     try:
         wait_for(fd, 'Codex')
         time.sleep(.6)
-        child, = Path(f'/proc/{pid}/task/{pid}/children').read_text().split()
+        # Codex's namespace check can leave an exited bwrap child for
+        # this synthetic subreaper. Never ignore an extra live process.
+        children = Path(f'/proc/{pid}/task/{pid}/children').read_text().split()
+        child, = [c for c in children if Path(f'/proc/{c}/stat').read_text().split()[1:3] != ['(bwrap)', 'Z']]
         assert Path(f'/proc/{child}/exe').resolve().name == 'node'
         os.kill(int(child), 9)
         time.sleep(.3)

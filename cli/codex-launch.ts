@@ -26,7 +26,7 @@ async function run() {
     if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid!() || stat.mode & 0o077) throw Error()
     const { binary } = json(registration)
     if (!isAbsolute(binary) || realpathSync(binary) !== binary || lstatSync(binary).isSymbolicLink()) throw Error()
-    checkCodex(binary)
+    await checkCodex(binary)
     const args = process.argv.slice(2)
     const enabled = integrationMode('codex') === 'on'
     const home = process.env.HOME!
@@ -90,8 +90,9 @@ async function run() {
 if (process.argv[1]) {
   try {
     process.exitCode = (await run()) ?? 1
-  } catch {
-    console.error('OpenModelBridge blocked Codex. Check the original CLI, profile and workspace. Run codex in a project directory.')
+  } catch (error) {
+    console.error(error instanceof Error && /^(Activation blocked|Unsupported Codex)/.test(error.message)
+      ? error.message : 'OpenModelBridge blocked Codex. Check the original CLI, profile and workspace. Run codex in a project directory.')
     process.exitCode = 1
   }
 }

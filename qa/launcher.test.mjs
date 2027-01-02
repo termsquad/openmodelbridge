@@ -42,7 +42,7 @@ test('recovering a second launcher never puts a conflicting executable on PATH',
   assert.equal(existsSync(pending), false)
 })
 
-test('only the exact validated CLI banner is accepted', (t) => {
+test('Claude banners identify versions but cannot establish capabilities', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'omb-version-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const executable = join(dir, 'fixture')
@@ -51,13 +51,13 @@ test('only the exact validated CLI banner is accepted', (t) => {
     `#!/bin/sh\n[ "$1" = --version ] || exit 1\necho '${value}'\n`,
     { mode: 0o700 },
   )
-  assert.throws(() => checkVersion(executable), /requires 2\.1\.354/)
+  assert.throws(() => checkVersion(executable), /Unsupported Claude Code/)
   for (const value of ['2.1.355 (Claude Code)', '2.1.3540 (Claude Code)', '2.1.354 unknown', '']) {
     banner(value)
-    assert.throws(() => checkVersion(executable), /requires 2\.1\.354/)
+    assert.throws(() => checkVersion(executable), /Unsupported Claude Code/)
   }
   banner('2.1.354 (Claude Code)')
-  checkVersion(executable)
+  assert.throws(() => checkVersion(executable), /Required option/)
   banner('2.1.355 (Claude Code)')
   assert.equal(detectVersion(executable), '2.1.355')
   for (const bad of ['02.1.354', '2.1.0354', '2.1.355-beta', '2.1', '2.1.354\nother']) {
@@ -140,4 +140,28 @@ test('launcher preserves ordinary arguments and settings while pinning transport
     ['--settings', '{"env":{"ANTHROPIC_BASE_URL":"https://other.invalid"}}'],
   ])
     assert.throws(() => launchArgs(flags, [], {}))
+})
+
+test('personal Claude settings are not project settings when setup starts at HOME', t => {
+  const home = mkdtempSync(join(tmpdir(), 'omb-home-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const project = join(home, 'work')
+  const original = join(home, 'tools')
+  for (const path of [home, project]) mkdirSync(join(path, '.claude'), { recursive: true })
+  mkdirSync(original)
+  symlinkSync('/usr/bin/true', join(original, 'claude'))
+  const personal = join(home, '.claude/settings.json')
+  writeFileSync(personal, '{"language":"English"}')
+  const probe = cwd => spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import { originalCLI } from '${new URL('../dist/linux.js', import.meta.url)}'; originalCLI()`],
+  { cwd, env: { HOME: home, PATH: home + '/.local/bin:' + original }, encoding: 'utf8' })
+  assert.equal(probe(home).status, 0)
+  assert.equal(probe(project).status, 0)
+  for (const name of ['settings.json', 'settings.local.json']) {
+    const file = join(project, '.claude', name)
+    symlinkSync(personal, file)
+    assert.match(probe(project).stderr, /Project Claude settings/)
+    rmSync(file)
+  }
+  assert.equal(readFileSync(personal, 'utf8'), '{"language":"English"}')
 })

@@ -305,9 +305,13 @@ function editPath(file: string, operation: 'add' | 'check' | 'remove', created =
 }
 
 export function originalCLI(installed?: string, client: 'claude' | 'codex' = 'claude', adding = false) {
-  if (client === 'claude' && (existsSync('/etc/claude-code') ||
-      existsSync('.claude/settings.json') || existsSync('.claude/settings.local.json')))
-    throw Error('Existing policy or project settings require review.')
+  if (client === 'claude') {
+    if (existsSync('/etc/claude-code'))
+      throw Error('Activation blocked. Claude managed settings in /etc/claude-code require review.')
+    if ((process.cwd() !== home && lstatSync('.claude/settings.json', { throwIfNoEntry: false })) ||
+        lstatSync('.claude/settings.local.json', { throwIfNoEntry: false }))
+      throw Error('Activation blocked. Project Claude settings detected. Run setup from your home directory.')
+  }
   if (typeof process.execve !== 'function')
     throw Error('Unsupported platform. Node with execve is required.')
   if (accountBuild && !/^[a-zA-Z0-9_./+-]+$/.test(node))
