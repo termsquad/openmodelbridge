@@ -49,7 +49,7 @@ def connect(lab, runtime, bridge):
     (runtime / 'install.json').write_text(json.dumps(dict(original=str(lab / 'claude'), installed={}, before={})))
     (runtime / 'package.json').write_text('{"protocol":"2","type":"module"}')
     dist = runtime / 'dist'
-    shutil.copytree(lab / 'stage', dist)
+    shutil.copytree(lab / 'stage', dist, dirs_exist_ok=True)
     shutil.copy2(lab / 'gateway', dist / 'gateway')
     (dist / 'omb.js').chmod(0o700)
     # Mirror the verified launcher layout. The fixture never launches Claude.
@@ -64,7 +64,10 @@ def connect(lab, runtime, bridge):
 
     for slot, code in enumerate([b'ci', b'2', b'RouterPlus', b'nexus'], 1):
         assert not bridge('status')['Available'][slot]
-        result = menu([], [('Provider number or name', code), ('API key (hidden)', f'fixture-{slot}'.encode())])
+        steps = [('Provider number or name', code)]
+        if slot == 1:
+            steps += [('passphrase (hidden)', b'isolated fixture phrase'), ('Confirm passphrase', b'isolated fixture phrase')]
+        result = menu([], [*steps, ('API key (hidden)', f'fixture-{slot}'.encode())])
         assert 'in /model.' in result and bridge('status')['Available'][slot]
         assert b'fixture-' not in (runtime / 'state.json').read_bytes()
     expected = ['omb/ci/vendor/shared', 'omb/cc/vendor/shared', 'omb/rp/vendor/shared', 'omb/fw/auto']

@@ -93,6 +93,9 @@ func customDial(ctx context.Context, network, addr string) (net.Conn, error) {
 }
 
 func (s *gateway) request(slot int, r *http.Request) (*http.Response, error) {
+	if s.agent != nil {
+		return s.protectedRequest(slot, r)
+	}
 	if slot < len(codes) {
 		return s.client.Do(r)
 	}

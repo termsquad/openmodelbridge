@@ -51,7 +51,6 @@ import {
   removeLauncher,
   checkLauncher,
   checkPlatform,
-  checkCredentialMemory,
   service,
   provisionService,
   stopGateway,
@@ -299,27 +298,6 @@ async function installFirst({ client, original, binary }: Assistant, version: st
     cpSync(root + 'dist', dir + '/dist', { recursive: true })
     if (accountBuild) symlinkSync('dist/package.json', dir + '/package.json')
     else write(dir + '/package.json', { type: 'module', version, protocol })
-    for (const name of ['client', 'service', 'control'])
-      run(
-        'openssl',
-        'req',
-        '-x509',
-        '-newkey',
-        'ec',
-        '-pkeyopt',
-        'ec_paramgen_curve:prime256v1',
-        '-nodes',
-        '-days',
-        '365',
-        '-subj',
-        '/CN=' + name,
-        '-addext',
-        'subjectAltName=IP:127.0.0.1',
-        '-keyout',
-        dir + '/' + name + '.key',
-        '-out',
-        dir + '/' + name + '.crt',
-      )
     write(dir + '/state.json', { Sessions: {} })
     cpSync(root + 'plugin', dir + '/dist/plugin', { recursive: true })
     if (!codex) preparePlugin(dir + '/dist', original)
@@ -363,6 +341,10 @@ export const slots = privatePair && !accountBuild && !codexGuest ? [1] : account
 
 export async function providerMenu(state: Snapshot) {
   if (state.Frozen) throw Error('Removal pending. Run uninstall to continue or cancel.')
+  if (state.ProtectionBlocked) {
+    console.log('Protected memory unavailable. Provider credentials and inference are blocked.')
+    return
+  }
   if (!privatePair) console.log('Offline laboratory only. Use synthetic credentials.')
   console.log('\nOpenModelBridge · Providers')
   const entries = providerEntries(state, slots)
@@ -387,16 +369,16 @@ export async function providerMenu(state: Snapshot) {
     if (Slot === 2) console.log('Provider API access required. The public catalog cannot verify your key.')
     if (Slot === 3) console.log('RouterPlus may route your request through its upstream providers.')
     if (Slot === 4) console.log('Nexus Auto lets Fireworks choose a model each turn, including via account-level Provider Keys.')
-    checkCredentialMemory()
-    const storage = accountBuild ? await control<string>('storage', { Slot }) : 'memory'
-    if (storage !== 'keyring' && (storage !== 'memory' || state.Providers[Slot].Keyring)) {
+    const storage = await control<string>('storage', { Slot })
+    if (storage !== 'keyring' && storage !== 'file') {
       console.error('Unlock the default Linux keyring and check secret-tool and busctl, then retry omb.')
       throw Error()
     }
     const Keyring = storage === 'keyring'
     console.log(Keyring
-      ? 'Saved keys use Linux Secret Service and survive gateway restarts.'
-      : 'Memory only. Enter credentials again after every gateway restart.')
+      ? 'Encrypted keys use Linux Secret Service.'
+      : 'Encrypted keys use a private file.')
+    if (!state.Unlocked) console.log('Use one passphrase for all providers. Run omb unlock after a gateway restart.')
     if (state.Available[Slot])
       console.log('Enter a replacement key or press Enter to keep the current key.')
     // Only the protected helper reads the terminal and sends the key.
@@ -492,11 +474,10 @@ async function configureProvider(state: Snapshot, Slot: number) {
   if (cfg.NoKey) {
     connectedCode = (await control('connect', { Slot, ...cfg })).Connected
   } else {
-    checkCredentialMemory()
     const storage = await control<string>('storage', { Slot })
-    if (!['memory', 'keyring'].includes(storage)) throw Error()
+    if (!['file', 'keyring'].includes(storage)) throw Error()
     cfg.Keyring = storage === 'keyring'
-    console.log(cfg.Keyring ? 'Saved keys use Linux Secret Service.' : 'Memory only. Reconnect after a gateway restart.')
+    console.log(cfg.Keyring ? 'Encrypted keys use Linux Secret Service.' : 'Encrypted keys use a private file.')
     stdin.pause()
     const result = spawnSync(dir + '/dist/gateway', [dir, '--configure', String(Slot)],
       { stdio: ['pipe', 'pipe', 'inherit'], input: JSON.stringify(cfg), encoding: 'utf8' })

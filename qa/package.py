@@ -218,7 +218,8 @@ print('PASS: exclusive maintenance blocks launch before preference recovery')
 assert run('node',cli,'status-line','on').returncode == 0
 with ThreadPoolExecutor(6) as pool:
     ops = [('providers', ''),('status-line','off'),('status-line','on')]*4
-    assert all(pool.map(lambda args: run('node',cli,*args).returncode==0, ops))
+    results = list(pool.map(lambda args: run('node',cli,*args), ops))
+    assert all(r.returncode == 0 for r in results), [(r.args[-2:],r.returncode,r.stderr[-250:]) for r in results if r.returncode]
 assert run('node',cli,'status-line','on').returncode == 0
 assert json.loads(settings.read_text())==config
 print('PASS: concurrent preferences and recovery after interrupting the settings write')
@@ -226,17 +227,21 @@ pid,fd=terminal.start('omb')
 try:
     assert 'Provider number' in terminal.read(fd,1)
     os.write(fd,b'1\r')
+    assert 'OpenModelBridge passphrase (hidden)' in terminal.read(fd,1)
+    os.write(fd,b'fixture test passphrase\r')
+    assert 'Confirm passphrase (hidden)' in terminal.read(fd,1)
+    os.write(fd,b'fixture test passphrase\r')
     assert 'API key (hidden)' in terminal.read(fd,1)
-    children=Path(f'/proc/{pid}/task/{pid}/children').read_text().split()
-    assert len(children)==1
-    child=Path('/proc')/children[0]
-    assert child.joinpath('comm').read_text().strip()=='gateway'
-    assert any(line.split()[4:6]==['0','0'] for line in (child/'limits').read_text().splitlines() if line.startswith('Max core file size'))
+    workers = [proc for proc in Path('/proc').glob('[0-9]*') if
+               (proc / 'comm').exists() and (proc / 'comm').read_text().strip() == 'protected']
+    assert any('VmLck:' in (proc/'status').read_text() and
+        any(line.split()[4:6]==['0','0'] for line in (proc/'limits').read_text().splitlines() if line.startswith('Max core file size'))
+        for proc in workers)
     os.write(fd,b'\r')
     terminal.read(fd,1)
 finally:
     terminal.stop(pid,fd)
-print('PASS: protected gateway helper owns the key prompt with zero core limits')
+print('PASS: protected native worker owns the key prompt with zero core limits')
 assert 'CheaperInference' in dialog(['omb'],'Provider number or name','')
 toggle('off')
 package_cli=Path('node_modules/openmodelbridge/dist/cli.js')

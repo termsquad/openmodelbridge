@@ -13,7 +13,7 @@ npx openmodelbridge setup
 ```
 
 1. **Choose your assistants.** If both are available, press Enter for both or use the arrow keys and Space to select one.
-2. **Connect a provider.** Choose a number or name and enter your key at the hidden prompt. Press Enter to skip and run `omb` later.
+2. **Connect a provider.** Choose a number or name, create a shared passphrase on first use and enter your key at the hidden prompt. Press Enter to skip and run `omb` later.
 3. **Open a new terminal.** Sign in using the steps below, then type `/model` to switch models.
 
 ### Claude Code setup
@@ -33,7 +33,7 @@ OpenModelBridge supports [17 external providers](docs/guide.md#connecting-provid
 
 The [compatibility matrix](docs/validation/providers.md) identifies which routes have mock coverage and which have been tested with live accounts.
 
-**Never paste API keys into a conversation.** Use `omb` in a private terminal. Run `omb providers` to check whether your keys use the Linux keyring or stay in memory until the gateway stops.
+**Never paste API keys into a conversation.** Use `omb` in a private terminal. Keys persist in the Linux keyring or a private encrypted file on servers without a desktop. Run `omb unlock` once after a gateway restart.
 
 ## Everyday commands
 
@@ -49,6 +49,7 @@ The [compatibility matrix](docs/validation/providers.md) identifies which routes
 | `omb` | Connect a provider, edit a custom endpoint, select plan models or replace a key. |
 | `omb claude off` · `omb codex off` | Use that assistant’s original profile on the next launch. |
 | `omb claude on` · `omb codex on` | Return to its OpenModelBridge profile. |
+| `omb unlock` | Unlock all saved provider connections after a restart. |
 | `omb update` | Check npm `latest` and confirm the update. |
 
 ## Uninstall

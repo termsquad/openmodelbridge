@@ -14,6 +14,7 @@ holder=$(mktemp -d /tmp/omb.XXXXXXXX)
 trap 'rm -rf -- "$root" "$holder"' EXIT
 npm ci --ignore-scripts --omit=optional --no-audit --no-fund
 node_modules/.bin/tsc
+node scripts/build-native.mjs
 mkdir "$root/bin" "$root/scripts"
 cp -R dist "$root/dist"
 printf '{"type":"module"}\n' > "$root/dist/package.json"

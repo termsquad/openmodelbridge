@@ -1,8 +1,11 @@
 import { ask } from './install.js'
 import { detectVersion, installation } from './compatibility.js'
-import { checkLauncher, checkPairShell, dir } from './platform.js'
+import { checkLauncher, checkPairShell, dir, lockFile } from './platform.js'
 import { control, ensure, json } from './runtime.js'
 import { accountBuild } from './target.js'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { migrateTransport } from './migrate-transport.js'
 
 type Offer = { Current: string; Latest: string; Problem: string }
 
@@ -28,7 +31,7 @@ const problems: Record<string, string> = {
   changed: 'The available release changed. Run omb update again.',
 }
 
-export async function update() {
+export async function update(recovery = false) {
   if (!accountBuild || process.argv.length !== 3 || !process.stdin.isTTY ||
       !process.stdout.isTTY || !process.stderr.isTTY || process.env.CLAUDECODE) {
     console.error('Use omb update in an independent interactive terminal.')
@@ -42,10 +45,23 @@ export async function update() {
   const currentCLI = () => original ? detectVersion(original) : installed.claude
   const Claude = currentCLI()
   const blocked = installed.claude !== Claude
+  const legacy = recovery && installed.version === '0.2.0'
+  const release = legacy ? lockFile('retire') : undefined
+  const request = async (Op: string, fields: Record<string, string> = {}) => {
+    if (!legacy) return control<Offer>(Op, fields)
+    const result = spawnSync(fileURLToPath(new URL('./gateway', import.meta.url)), [dir, '--recover'], {
+      input: JSON.stringify({ Op, ...fields }), encoding: 'utf8', timeout: 60000,
+    })
+    if (result.status !== 0) throw Error('busy')
+    return JSON.parse(result.stdout) as Offer
+  }
   if (blocked) console.log('Claude Code ' + Claude + ' requires a compatible update.')
   try {
-    await ensure()
-    const { Current, Latest, Problem } = await control<Offer>('latest')
+    if (!legacy) {
+      const state = await ensure()
+      if (recovery && !state.ProtectionBlocked) migrateTransport()
+    }
+    const { Current, Latest, Problem } = await request('latest')
     if (Problem) throw Error(Problem)
     if (!Latest) {
       if (blocked) {
@@ -59,9 +75,18 @@ export async function update() {
     console.log('OpenModelBridge v' + Current + ' → v' + Latest)
     if ((await ask('Install this update? [y/N] ')).toLowerCase() !== 'y') return
     if (currentCLI() !== Claude) throw Error('changed')
-    const result = await control<Offer>('upgrade', { Model: Latest, Claude })
+    const result = await request('upgrade', { Model: Latest, Claude })
     if (result.Problem) throw Error(result.Problem)
     if (json(dir + '/package.json').version !== Latest) throw Error()
+    if (legacy) {
+      const state = await ensure()
+      if (state.ProtectionBlocked) {
+        console.error('Protected memory unavailable. Run npx openmodelbridge@latest update to finish migration.')
+        process.exitCode = 1
+        return
+      }
+      migrateTransport()
+    }
     console.log('Updated OpenModelBridge to v' + Latest + '.')
     if (original && json(dir + '/package.json').claude !== detectVersion(original)) {
       console.error('Launch remains blocked until a compatible release is available.')
@@ -71,5 +96,7 @@ export async function update() {
     const reason = e instanceof Error ? problems[e.message] : undefined
     console.error(reason || 'Update could not be confirmed. Run omb update to check the installed version.')
     process.exitCode = 1
+  } finally {
+    release?.()
   }
 }

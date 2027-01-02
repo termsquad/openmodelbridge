@@ -57,6 +57,7 @@ jobs:
           node -e 'const p=require("./node_modules/openmodelbridge/package.json"); if (p.private || p.scripts || p.name !== "openmodelbridge") process.exit(1)'
           test "v$(npx --offline openmodelbridge --version)" = "$GITHUB_REF_NAME"
           test -x node_modules/openmodelbridge/dist/gateway
+          test -x node_modules/openmodelbridge/dist/protected
           test -f node_modules/openmodelbridge/dist/plugin.js
           test -f node_modules/openmodelbridge/plugin/hooks/hooks.json
           test -f node_modules/openmodelbridge/plugin/hooks/register.js

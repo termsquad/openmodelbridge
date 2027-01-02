@@ -114,6 +114,43 @@ snapshot = {p: p.read_bytes() for p in tracked}
 assert b'fixture-' not in snapshot[app / 'state.json']
 before = control('status')
 assert before['Available'][1] and before['Sessions']['fixture']['Model'] == 'omb/ci/coder'
+if previous == '0.2.0':
+    import signal
+    import time
+    os.kill(before['PID'], signal.SIGTERM)
+    time.sleep(.5)
+    upgrade = ['node', str(Path('node_modules/openmodelbridge/dist/cli.js').resolve()), 'update']
+    identity = {p: p.read_bytes() for p in app.glob('*.key')}
+    assert len(identity) == 3 and vault.count() == 1
+    assert 'Install this update?' in dialog(upgrade, 'Install this update?', 'n')
+    assert not downloads and all(p.read_bytes() == data for p, data in identity.items())
+    screen = dialog(upgrade, 'Install this update?', 'y')
+    assert f'Updated OpenModelBridge to v{target}' in screen, screen[-250:]
+    assert downloads == [path] and not list(app.glob('*.key'))
+    assert not (app / 'transport-migration.json').exists()
+    assert all(p.read_bytes() == data for p, data in snapshot.items()
+               if p.name not in ('settings.json', 'install.json', 'state.json'))
+    after = vault.status()
+    assert after['Sessions'] == before['Sessions'] and not after['Available'][1]
+    assert vault.count() == 1 and after['Providers'][1]['Keyring']
+    original_items = vault.bus('SearchItems', 'a{ss}', '1', 'application', 'openmodelbridge')
+    pid, fd = terminal.start('omb', 'unlock')
+    try:
+        screen = terminal.read(fd, 3)
+        assert 'Legacy keyring entries remain pending' in screen
+        assert 'passphrase (hidden)' not in screen and 'API key (hidden)' not in screen
+    finally:
+        terminal.stop(pid, fd)
+    state = vault.status()
+    assert not state['Unlocked'] and not state['Available'][1] and not state.get('Storage')
+    assert state['Providers'][1]['Keyring'] and not state['Providers'][1].get('Sealed')
+    assert vault.bus('SearchItems', 'a{ss}', '1', 'application', 'openmodelbridge') == original_items
+    assert not (app / 'credentials.enc').exists()
+    assert run('claude', '--version').stdout.startswith('2.1.354 ')
+    assert run('codex', '--version').stdout.startswith('codex-cli 0.180.0')
+    print('PASS stopped 0.2.0 recovery and deferred plaintext migration without prompting or clearing')
+    server.shutdown()
+    raise SystemExit(0)
 assert 'Install this update?' in dialog(['omb', 'update'], 'Install this update?', 'n')
 assert not downloads and control('status')['PID'] == before['PID']
 screen = dialog(['omb', 'update'], 'Install this update?', 'y')

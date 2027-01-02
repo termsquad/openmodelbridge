@@ -14,7 +14,7 @@ base = 'http://127.0.0.1:19009'
 source = next(original.parent.glob('openmodelbridge-*.tgz'))
 cache = app/'updates.json'
 mode = 'ok'
-version = '0.2.1'
+version = '0.2.2'
 requests = []
 waiting = threading.Event()
 resume = threading.Event()
@@ -139,16 +139,57 @@ class Registry(BaseHTTPRequestHandler):
         try: self.wfile.write(data)
         except OSError: pass
 
+def connection(role='control'):
+    import socket
+    local, remote = socket.socketpair()
+    def setup_fd():
+        os.dup2(remote.fileno(), 3)
+    client = sp.Popen([app/'dist/protected',role],cwd=app, preexec_fn=setup_fd,
+                      close_fds=False, stdin=sp.DEVNULL, stdout=sp.DEVNULL)
+    remote.close()
+    local.settimeout(12)
+    conn = http.client.HTTPConnection('127.0.0.1', 19003, timeout=12)
+    conn.sock = local
+    return conn,client
+
 def control(op, **extra):
-    ctx=ssl.create_default_context(cafile=str(app/'service.crt'))
-    ctx.load_cert_chain(app/'control.crt',app/'control.key')
-    conn=http.client.HTTPSConnection('127.0.0.1',19003,context=ctx,timeout=8)
-    conn.request('POST','/control',json.dumps(dict(Op=op,**extra)))
-    res=conn.getresponse()
-    assert res.status==200, (op,res.status)
-    result=json.load(res)
-    conn.close()
-    return result
+    if op=='connect':
+        assert 'Key' in extra
+        pid,fd=terminal.start('omb')
+        try:
+            def send(prompt, answer):
+                text=''
+                for _ in range(60):
+                    text+=terminal.read(fd,.15)
+                    if prompt in text:break
+                assert prompt in text, text[-180:]
+                os.write(fd,answer.encode()+b'\r')
+            code=str(extra.get('Slot',18))
+            send('Provider number',code)
+            if code=='18':
+                send('Provider name','Local')
+                send('URL',extra['Base'])
+                send('manual model IDs','m')
+                send('without an API key','n')
+            if not (app/'credentials.enc').exists():
+                send('passphrase (hidden)','synthetic local vault phrase')
+                send('Confirm passphrase','synthetic local vault phrase')
+            send('API key (hidden)',extra['Key'])
+            if code=='18':send('Model IDs from your provider','vendor/fixture')
+            text=terminal.read(fd,2)
+            assert 'refused' not in text, text[-180:]
+        finally:
+            terminal.stop(pid,fd)
+        return control('status')
+    conn,client=connection()
+    try:
+        conn.request('POST','/control',json.dumps(dict(Op=op,**extra)))
+        res=conn.getresponse()
+        assert res.status==200, (op,res.status)
+        return json.load(res)
+    finally:
+        conn.close()
+        client.wait(timeout=5)
 
 def render():
     return sp.check_output(['node',app/'dist/cli.js','render'],input=json.dumps({
@@ -180,7 +221,7 @@ automatic()
 automatic()
 assert requests.count('/openmodelbridge/latest')==1,requests
 text = render()
-assert '7 tokens in / 8 tokens out' in text and 'Update available: v0.2.1 · omb update' in text,text
+assert '7 tokens in / 8 tokens out' in text and 'Update available: v0.2.2 · omb update' in text,text
 assert requests.count('/openmodelbridge/latest')==1
 expire()
 automatic()
@@ -191,14 +232,17 @@ assert 'independent interactive terminal' in dialog(
 assert 'Install this update?' in dialog(['omb','update'],'Install this update?', 'n')
 assert not any(r.endswith('.tgz') for r in requests)
 # A model-facing mTLS identity cannot trigger a check or an installation.
-client=ssl.create_default_context(cafile=str(app/'service.crt'))
-client.load_cert_chain(app/'client.crt',app/'client.key')
 seen=len(requests)
 for op in ('latest','upgrade'):
-    conn=http.client.HTTPSConnection('127.0.0.1',19003,context=client,timeout=5)
-    conn.request('POST','/control',json.dumps(dict(Op=op,Model=version)))
-    assert conn.getresponse().status in (403,404)
-    conn.close()
+    conn,client=connection('client')
+    try:
+        conn.request('POST','/control',json.dumps(dict(Op=op,Model=version)))
+        assert conn.getresponse().status in (403,404)
+    except (http.client.RemoteDisconnected,ConnectionResetError):
+        pass
+    finally:
+        conn.close()
+        client.wait(timeout=5)
 assert len(requests)==seen
 print('PASS: shared cache, six-hour expiry, status, non-interactive refusal and cancellation')
 
@@ -228,7 +272,7 @@ for slot, code in enumerate(['cc','rp','fw'], 2):
     initial=control('connect',Slot=slot,Key='synthetic-'+code)
 initial = control('connect', Name='Local', Base='http://127.0.0.1:19121/v1',
                   Key='synthetic-local', Manual=True, Selected=['vendor/fixture'])
-assert initial['Connected'] == 'custom1'
+assert initial['Providers'][18]['Code'] == 'custom1'
 assert initial['Available']==[True]*5+[False]*13+[True]
 with ThreadPoolExecutor(4) as pool:
     ops=[('providers',''),('status-line','on'),('providers',''),('status-line','on')]
@@ -247,13 +291,14 @@ history.parent.mkdir(parents=True,exist_ok=True)
 history.write_text('synthetic history')
 auth=profile/'fixture-auth'
 auth.write_text('synthetic identity')
-tracked=[settings,stock,app/'state.json',app/'install.json',history,auth]
+tracked=[settings,stock,app/'state.json',app/'install.json',app/'credentials.enc',history,auth]
 preserved=[p.read_bytes() for p in tracked]
 def intact():
     assert preserved==[p.read_bytes() for p in tracked]
     assert launcher.is_symlink() and (home/'.local/bin/omb').is_symlink()
     assert 'synthetic-' not in (app/'state.json').read_text()
     assert control('status')['Available']==[True]*5+[False]*13+[True]
+    assert control('status')['Unlocked']
     assert run('claude','--version').returncode==0
 
 for failure,reason in [('download','Download failed'),('corrupt','integrity'),('incompatible','compatibility'),
@@ -293,26 +338,28 @@ print('PASS: interrupted download and offline use')
 # Submit a mutation over an existing connection to the retiring gateway
 # while the permanent path smoke test runs. It must not outlive the snapshot.
 def queued_change():
-    ctx=ssl.create_default_context(cafile=str(app/'service.crt'))
-    ctx.load_cert_chain(app/'control.crt',app/'control.key')
-    conn=http.client.HTTPSConnection('127.0.0.1',19003,context=ctx,timeout=10)
+    conn,client=connection()
     conn.request('POST','/control','{"Op":"status"}')
     assert json.load(conn.getresponse())['PID']==initial['PID']
+    conn.close()
+    client.wait(timeout=5)
+    conn,client=connection()
     for _ in range(1200):
         if (app/'overlap').exists():break
         time.sleep(.01)
     assert (app/'overlap').exists()
-    conn.request('POST','/control','{"Op":"disable","Slot":1}')
     try:
+        conn.request('POST','/control','{"Op":"disable","Slot":1}')
         assert conn.getresponse().status!=200
     except (http.client.RemoteDisconnected,ConnectionResetError):
         pass
     finally:
         conn.close()
+        client.wait(timeout=5)
 offer(version,'overlap')
 with ThreadPoolExecutor(1) as pool:
     pending=pool.submit(queued_change)
-    update('Updated OpenModelBridge to v0.2.1')
+    update('Updated OpenModelBridge to v0.2.2')
     pending.result()
 print('PASS: no mutation from the old gateway during handoff')
 assert version_now()==version and control('status')['PID']!=initial['PID']
@@ -324,8 +371,8 @@ print('PASS: independent custom key and manual selection survived handoff')
 preserved=[p.read_bytes() for p in tracked]
 assert 'up to date' in dialog(['omb','update'],'up to date','')
 print('PASS: credentials, preferences, routing, profile, history and no-op update')
-offer('0.2.2')
-update('Updated OpenModelBridge to v0.2.2')
+offer('0.2.3')
+update('Updated OpenModelBridge to v0.2.3')
 assert version_now()==version
 intact()
 control('refresh',Slot=1)
@@ -347,19 +394,19 @@ echo '2.1.355 (Claude Code)'
     assert run('claude','--version').returncode != 0
     assert 'Launch remains blocked' in dialog(['omb','update'],'Launch remains blocked','')
     for reason in ('ok','pin-only'):
-        offer('0.2.3',reason)
+        offer('0.2.4',reason)
         update('compatibility')
-        assert version_now()=='0.2.2' and run('claude','--continue').returncode != 0
+        assert version_now()=='0.2.3' and run('claude','--continue').returncode != 0
     preserved=[p.read_bytes() for p in tracked]
-    offer('0.2.3','compatible-claude')
-    update('Updated OpenModelBridge to v0.2.3')
+    offer('0.2.4','compatible-claude')
+    update('Updated OpenModelBridge to v0.2.4')
     intact()
     assert run('claude','--version').stdout.startswith('2.1.355 ')
     control('refresh',Slot=1)
     original.write_text(original.read_text().replace('2.1.355','2.1.354'))
     assert run('claude','--version').returncode != 0
-    offer('0.2.4')
-    update('Updated OpenModelBridge to v0.2.4')
+    offer('0.2.5')
+    update('Updated OpenModelBridge to v0.2.5')
 finally:
     saved.replace(original)
 assert run('claude','--version').stdout.startswith('2.1.354 ')
@@ -378,7 +425,11 @@ def menu(expected):
         terminal.read(fd,.4)
         os.write(fd,b'\r')
         screen+=terminal.read(fd,2)
-        assert expected.replace(' ','') in screen.replace(' ',''),screen[-480:]
+        assert expected.replace(' ','') in screen.replace(' ',''), [
+            marker for marker in ('bwrap','blocked','protected','Error','failed','Unable','Cannot',
+                                    'OpenModelBridge','Claude','trust','plugin','provider','auth','API',
+                                    'Sign in','network','permission','sandbox','startup','IPC','node')
+            if marker.lower() in screen.lower()]
     finally:
         terminal.stop(pid,fd)
         time.sleep(.3)
@@ -388,19 +439,19 @@ def plugin_snapshot():
     return {p.relative_to(app):p.read_bytes() for p in (app/'dist/plugin').rglob('*') if p.is_file()}
 previous_plugin = plugin_snapshot()
 for error in ('hash','missing','path','wrong-name','broken','empty','two-entries'):
-    offer('0.2.5','plugin-'+error)
+    offer('0.2.6','plugin-'+error)
     update('compatibility')
-    assert version_now()=='0.2.4' and control('status')['PID']==prev_pid and plugin_snapshot()==previous_plugin
+    assert version_now()=='0.2.5' and control('status')['PID']==prev_pid and plugin_snapshot()==previous_plugin
 print('PASS: inconsistent or invalid plugin rejected before replacement')
-offer('0.2.5','plugin-rollback')
+offer('0.2.6','plugin-rollback')
 update('previous version was retained')
-assert version_now()=='0.2.4' and control('status')['PID']==prev_pid
+assert version_now()=='0.2.5' and control('status')['PID']==prev_pid
 assert previous_plugin and plugin_snapshot()==previous_plugin
 menu('Manage a provider.')
 preserved=[p.read_bytes() for p in tracked]
-offer('0.2.5','plugin-valid')
+offer('0.2.6','plugin-valid')
 toggle('off')
-update('Updated OpenModelBridge to v0.2.5')
+update('Updated OpenModelBridge to v0.2.6')
 intact()
 assert directory() == directory(original) != str(profile)
 toggle('on')

@@ -1,6 +1,8 @@
 import { readFileSync, writeFileSync, renameSync } from 'node:fs'
 
-import { request } from 'node:https'
+import { request } from 'node:http'
+import { spawn, spawnSync } from 'node:child_process'
+import { Socket } from 'node:net'
 
 import { setTimeout as wait } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
@@ -16,18 +18,37 @@ export function write(file: string, data: unknown) {
   writeFileSync(temp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
   renameSync(temp, file)
 }
+// The native client owns both sides of the TLS handshake. Node only
+// receives a private socket carrying public control or inference metadata.
+export function protectedConnection(role: 'client' | 'control'): Socket {
+  const helper = spawn(dir + '/dist/protected', [role], {
+    cwd: dir, env: { PATH: '/usr/bin:/bin', LANG: 'C' },
+    stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
+  })
+  const stream = helper.stdio[3] as Socket
+  helper.on('error', () => stream.destroy())
+  helper.on('exit', code => { if (code) stream.destroy() })
+  stream.on('close', () => helper.kill())
+  return stream
+}
+
 export function control<T = Snapshot>(Op: string, extra: Settings = {}): Promise<T> {
   return new Promise((resolve, reject) => {
+    if (spawnSync(dir + '/dist/protected', ['check'], { stdio: 'ignore' }).status !== 0) {
+      const local = spawnSync(dir + '/dist/gateway', [dir, '--maintenance'], {
+        input: JSON.stringify({ Op, ...extra }), encoding: 'utf8', timeout: 60000,
+      })
+      if (local.status !== 0) return reject(Error('Protected memory unavailable.'))
+      return resolve(JSON.parse(local.stdout))
+    }
     const req = request(
       {
         host: '127.0.0.1',
         port: 19003,
         path: '/control',
         method: 'POST',
-        ca: readFileSync(dir + '/service.crt'),
-        cert: readFileSync(dir + '/control.crt'),
-        key: readFileSync(dir + '/control.key'),
-        agent: false,
+        createConnection: () => protectedConnection('control'),
+        headers: { Connection: 'close' },
         // Each configured provider has a bounded discovery request.
         timeout: Op === 'speed' ? 250 : Op === 'upgrade' ? 60000 : Op === 'catalog' ? 180000 : 18000,
       },

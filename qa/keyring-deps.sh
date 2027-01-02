@@ -8,7 +8,8 @@ for p in dbus-bin dbus-daemon dbus-session-bus-common gnome-keyring libgck-1-0 l
   pkg=$(apt-cache show "$p")
   rel=$(awk '/^Filename: /{print $2;exit}' <<<"$pkg")
   sha=$(awk '/^SHA256: /{print $2;exit}' <<<"$pkg")
-  curl --retry 2 -fsSL "https://archive.ubuntu.com/ubuntu/$rel" -o "$p.deb"
+  curl --retry 2 -fsSL "https://archive.ubuntu.com/ubuntu/$rel" -o "$p.deb" ||
+    curl --retry 2 -fsSL "https://snapshot.ubuntu.com/ubuntu/20260915T000000Z/$rel" -o "$p.deb"
   echo "$sha  $p.deb" | sha256sum -c -
   sudo -n dpkg-deb -x "$p.deb" keyring-deps
 done

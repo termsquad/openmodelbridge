@@ -1,11 +1,10 @@
 // The listener belongs to the external app-server's private network namespace.
 // Only the observer holds the client identity and connects to the host gateway.
-import { readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage } from 'node:http'
-import { request } from 'node:https'
+import { request } from 'node:http'
 import { Server } from 'node:net'
 import { pipeline } from 'node:stream'
-import { dir } from './platform.js'
+import { protectedConnection } from './runtime.js'
 import type { CodexPicker } from './codex-picker.js'
 
 const blocked = ['authorization', 'proxy-authorization', 'cookie', 'x-api-key', 'chatgpt-account-id',
@@ -22,11 +21,6 @@ export function codexRequestAllowed(req: Pick<IncomingMessage, 'method' | 'url' 
 }
 
 export function relayCodex(listener: Server, picker: Pick<CodexPicker, 'externalThread'>) {
-  const identity = {
-    ca: readFileSync(dir + '/service.crt'),
-    cert: readFileSync(dir + '/client.crt'),
-    key: readFileSync(dir + '/client.key'),
-  }
   const server = createServer({ headersTimeout: 5000, requestTimeout: 15000 }, (req, res) => {
     const reject = (status: number) => {
       if (res.headersSent) return res.destroy()
@@ -36,9 +30,10 @@ export function relayCodex(listener: Server, picker: Pick<CodexPicker, 'external
     const thread = picker.externalThread
     if (!thread || !codexRequestAllowed(req, thread)) return reject(403)
     const upstream = request({
-      ...identity, agent: false, host: '127.0.0.1', port: 19003, minVersion: 'TLSv1.3',
+      createConnection: () => protectedConnection('client'), host: '127.0.0.1', port: 19003,
       method: 'POST', path: '/v1/responses', timeout: 600000,
       headers: { 'Content-Type': 'application/json', 'Thread-Id': thread,
+        ...(req.headers['content-length'] ? { 'Content-Length': req.headers['content-length'] } : {}),
         ...(req.headersDistinct['user-agent']?.length === 1 ? { 'User-Agent': req.headers['user-agent'] } : {}) },
     }, reply => {
       if (reply.statusCode !== 200 || reply.headers['content-type'] !== 'text/event-stream') {

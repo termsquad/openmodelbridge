@@ -20,9 +20,16 @@ npm install --prefix "$lab/consumer" --omit=optional --ignore-scripts --no-audit
 du -sh "$lab/consumer/node_modules"
 mkdir "$lab/standalone"
 cp qa/package.py qa/update.py "$lab/"
-if [[ ${2:-package} == migration ]]; then
+if [[ ${2:-package} == latency ]]; then
+  sed -i '/^setup()$/,$d' "$lab/package.py"
+  cat qa/latency.py >> "$lab/package.py"
+elif [[ ${2:-package} == protected || ${2:-package} == blocked ]]; then
+  sed -i '/^setup()$/,$d' "$lab/package.py"
+  cat "qa/$2.py" >> "$lab/package.py"
+elif [[ ${2:-package} == migration ]]; then
   mkdir "$lab/old"
   case "${3:-0.1.0-experimental.9}" in
+    0.2.0) integrity='pH++2Md1GvU4hsl3rZa+1cdFP48hE5V5WgeGidv/tHbmGZ8iWuQynt1JVNcGg74L80HBHpnSTKaMIYTIB0nS4Q==' ;;
     0.1.0-experimental.9) integrity='nr9zeIBBEGRQHWq/93bHWu2xEfXiJD0Ns4oKFWveuMQgEdqdC5f8w8DyjgdGiIGBejSLu2PYbIvAuuF9el5gTA==' ;;
     0.1.0-experimental.10) integrity='1CQLG3uhLVRiyyfWC3qLigBx2k55PUUqpmmK/86of0JT4ow22GvZLPAqpwXuPxDt0nfDWmdWO2AVkdV5Ok6Qvw==' ;;
     0.2.0-beta.1) integrity='gxgLkoGR8Erkm8R5erhFm+uzIdNGhwINcZKsI968ILKYrQgiIgzYCPFHSu8yOdiZefSqgWGDKuZyjB1Oqb1SNg==' ;;

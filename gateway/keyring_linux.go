@@ -21,7 +21,7 @@ const (
 // Only the account gateway can contact the standard local user bus. Never
 // inherit an address, loader settings or a provider environment from a caller.
 func keyring(op string, code string, key string) (string, bool) {
-	if labBuild || pairHome != "@account" || codexHome != "" || !validCredentialCode(code) {
+	if labBuild || pairHome != "@account" || codexHome != "" || !validCredentialCode(code) && code != "vault" {
 		return "", false
 	}
 	uid := os.Getuid()
@@ -86,13 +86,13 @@ func keyring(op string, code string, key string) (string, bool) {
 	case "available":
 		return "", item != ""
 	case "lookup":
-		if item == "" {
+		if item == "" || code != "vault" {
 			return "", false
 		}
 		out, ok := run(secretTool, "", append([]string{"lookup"}, attrs...)...)
 		defer clear(out)
 		return string(out), ok
-	case "probe", "store", "clear":
+	case "probe", "store", "clear", "absent":
 		var alias []string
 		var locked *bool
 		if !query(&alias, "call", service, root, "org.freedesktop.Secret.Service", "ReadAlias", "s", "default") ||
@@ -103,6 +103,9 @@ func keyring(op string, code string, key string) (string, bool) {
 		}
 		if op == "probe" {
 			return "keyring", true
+		}
+		if op == "absent" {
+			return "", code == "vault" && item == ""
 		}
 		if op == "clear" {
 			if item == "" {

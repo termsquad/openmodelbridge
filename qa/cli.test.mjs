@@ -211,10 +211,10 @@ test('speed bar keeps the last measurement across idle and cumulative usage chan
   }
 })
 
-test('private validation refuses inherited identities, shared homes and active swap', async () => {
+test('private validation refuses inherited identities and shared homes independently of swap', async () => {
   const linux = await import('../dist/linux.js')
   const tmp = '/tmp/omb.abcdefgh/home'
-  assert.equal(linux.cleanPair(tmp, tmp, {}, false), true)
+  assert.equal(linux.cleanPair(tmp, tmp, {}), true)
   for (const name of [
     'ANTHROPIC_AUTH_TOKEN',
     'ANTHROPIC_API_KEY',
@@ -223,11 +223,10 @@ test('private validation refuses inherited identities, shared homes and active s
     'CLAUDE_CONFIG_DIR',
     'CLAUDE_CODE_USE_BEDROCK',
   ]) {
-    assert.equal(linux.cleanPair(tmp, tmp, { [name]: 'fixture' }, false), false)
+    assert.equal(linux.cleanPair(tmp, tmp, { [name]: 'fixture' }), false)
   }
-  assert.equal(linux.cleanPair(tmp, tmp, {}, true), false)
-  assert.equal(linux.cleanPair('/home/user', '/home/user', {}, false), false)
-  assert.equal(linux.cleanPair(tmp, '/tmp/omb.ijklmnop/home', {}, false), false)
+  assert.equal(linux.cleanPair('/home/user', '/home/user', {}), false)
+  assert.equal(linux.cleanPair(tmp, '/tmp/omb.ijklmnop/home', {}), false)
 })
 
 test('provider prompt accepts only a listed number, name or short code', async () => {

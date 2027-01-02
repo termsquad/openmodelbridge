@@ -113,6 +113,8 @@ test('launcher preserves ordinary arguments and settings while pinning transport
   assert.ok(settings.env.NO_PROXY.includes('internal'))
   assert.equal(settings.modelOverrides['omb/ci/shared'], 'omb/ci/shared')
   assert.equal(settings.env.ANTHROPIC_API_KEY, undefined)
+  assert.equal(settings.env.CLAUDE_CODE_CLIENT_KEY, undefined)
+  assert.equal(settings.env.CLAUDE_CODE_CLIENT_CERT, undefined)
   const custom = launchArgs(
     ['--settings', '{"theme":"dark","env":{"MY_OPTION":"1"}}', '--continue'],
     [],
@@ -133,6 +135,7 @@ test('launcher preserves ordinary arguments and settings while pinning transport
     ['--setting-sources=project'],
     ['--settings', './personal.json'],
     ['--settings', '{"env":{"CLAUDE_CONFIG_DIR":"/tmp/alternate"}}'],
+    ['--settings', '{"env":{"CLAUDE_CODE_CLIENT_KEY":"/tmp/alternate"}}'],
     ['--settings', '{}', '--settings', '{}'],
     ['--settings', '{"env":{"ANTHROPIC_BASE_URL":"https://other.invalid"}}'],
   ])

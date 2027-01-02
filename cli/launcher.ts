@@ -84,7 +84,7 @@ export function launchArgs(args: string[], models: string[] | null, env: NodeJS.
     )
       throw Error()
   }
-  if ('CLAUDE_CONFIG_DIR' in vars) throw Error()
+  if ('CLAUDE_CONFIG_DIR' in vars || Object.keys(vars).some(k => k.startsWith('CLAUDE_CODE_CLIENT_'))) throw Error()
   for (const [k, v] of Object.entries(route)) if (k in vars && vars[k] !== v) throw Error()
   const bypass = [
     vars.NO_PROXY,

@@ -17,6 +17,17 @@ sed -n '/^install_go() (/,/^)/p' experiments/isolation/run.sh > "$lab/toolchain.
 npm install --prefix "$lab/cli" --no-audit --no-fund --fetch-retries=1 @anthropic-ai/claude-code@2.1.354 &
 cli=$!
 install_go
+pkg=$(apt-cache show libssl-dev)
+rel=$(awk '/^Filename: /{print $2;exit}' <<<"$pkg")
+sha=$(awk '/^SHA256: /{print $2;exit}' <<<"$pkg")
+curl --retry 2 -fsSL "https://archive.ubuntu.com/ubuntu/$rel" -o "$lab/ssl.deb"
+echo "$sha  $lab/ssl.deb" | sha256sum -c -
+dpkg-deb -x "$lab/ssl.deb" "$lab/ssl"
+export CPATH="$lab/ssl/usr/include:$lab/ssl/usr/include/x86_64-linux-gnu"
+for library in libssl libcrypto; do
+  ln -s "/usr/lib/x86_64-linux-gnu/$library.so.3" "$lab/ssl/usr/lib/x86_64-linux-gnu/$library.so.3"
+done
+export LIBRARY_PATH="$lab/ssl/usr/lib/x86_64-linux-gnu"
 export GOROOT="$lab/toolchain/usr/lib/go-1.22"
 (cd gateway && "$lab/toolchain/usr/lib/go-1.22/bin/go" build -tags omb_lab -o "$lab/compiled" .) &
 compile=$!
@@ -24,9 +35,9 @@ wait "$cli"
 cp -L "$lab/cli/node_modules/.bin/claude" "$lab/claude"
 export GOROOT="$lab/toolchain/usr/lib/go-1.22"
 export PATH="$GOROOT/bin:$PATH"
-cp experiments/local/terminal.py experiments/isolation/probe.py "$lab"
+cp experiments/local/terminal.py experiments/isolation/probe.py qa/protected_client.py "$lab"
 chmod 644 "$lab/probe.py" "$lab/terminal.py"
-sed -e '/^init()$/,$d' -e 's|"client.key"|"identity/client.key"|g' -e 's|else "private/ci"|else "identity/sample.txt"|' -e 's|shell="CHECK_DENIED" in last|shell="PROBE_COMPLETE" in last|' experiments/local/measure.py > "$lab/measure.py"
+sed -e '/^init()$/,$d' -e 's|else "private/ci"|else "identity/sample.txt"|' -e 's|shell="CHECK_DENIED" in last|shell="PROBE_COMPLETE" in last|' experiments/local/measure.py > "$lab/measure.py"
 sed '/^def enroll/,$d' experiments/isolation/suite.py >> "$lab/measure.py"
 sed '/^def dialog/,$d' docs/validation/reassessment/qa/resume.py >> "$lab/measure.py"
 
@@ -35,6 +46,12 @@ sed -i 's|occ/|omb/|g;s|occ[.]|omb.|g' "$lab/measure.py" "$lab/probe.py"
 sed -i 's|PATH=str(LAB)+|PATH=str(LAB/"home/.local/bin")+":"+str(LAB)+|' "$lab/measure.py"
 wait "$deps"
 node_modules/.bin/tsc
+node scripts/build-native.mjs
+gcc -O2 -Wall -Werror -o "$lab/locked" qa/locked.c gateway/native/memory.c -lssl -lcrypto
+gcc -O2 -Wall -Werror -o "$lab/vault" qa/vault.c gateway/native/memory.c gateway/native/vault.c -lcrypto
+"$lab/locked"
+"$lab/vault"
+if (ulimit -l 0 && dist/protected check); then exit 1; fi
 wait "$compile"
 cp "$lab/compiled" dist/gateway
 if [[ ${1:-main} == migration || ${1:-main} == update ]]; then
@@ -45,7 +62,7 @@ else
   (cd gateway && gofmt -w *.go && go test ./... && go vet ./...)
 fi
 cp gateway/*.go export/gateway/
-if [[ ${1:-main} == package || ${1:-main} == update || ${1:-main} == migration || ${1:-main} == codex-package || ${1:-main} == keyring || ${1:-main} == expanded ]]; then
+if [[ ${1:-main} == latency || ${1:-main} == blocked || ${1:-main} == protected || ${1:-main} == package || ${1:-main} == update || ${1:-main} == migration || ${1:-main} == codex-package || ${1:-main} == keyring || ${1:-main} == expanded ]]; then
   cp -r scripts package-lock.json export/
   if [[ $1 == codex-package || $1 == keyring || $1 == expanded ]]; then
     if [[ $1 == expanded ]]; then
@@ -63,6 +80,8 @@ if [[ ${1:-main} == package || ${1:-main} == update || ${1:-main} == migration |
       -e 's|https://api.fireworks.ai|http://127.0.0.1:19007|' \
       -e 's|https://api.routerplus.com|http://127.0.0.1:19006|' gateway/state.go
     sed -i '/^function authenticated()/i nativeEnv.CODEX_CA_CERTIFICATE = nativeHome + "/workspace.crt"' scripts/codex-guest.mjs
+  elif [[ $1 == protected ]]; then
+    sed -i -e 's|https://api.anthropic.com|http://127.0.0.1:19009|' -e 's|https://api.cheaperinference.com|http://127.0.0.1:19009|' gateway/state.go
   elif [[ $1 == update ]]; then
     # This disposable test build must never leave the guest.
     sed -i 's|https://registry.npmjs.org|http://127.0.0.1:19009|' gateway/update.go
@@ -93,7 +112,12 @@ ln -s "$lab/app/node_modules/.bin/openmodelbridge" "$lab/openmodelbridge"
 ln -s "$lab/app/node_modules" "$lab/node_modules"
 sed -i 's/"x-untrusted":"drop-me"/"x-untrusted":"drop-me","x-claude-code-session-id":"bench-"+model.replace(chr(47),"-")/' "$lab/measure.py"
 sed -i 's|identity/sample.txt|home/.local/share/openmodelbridge/sample.txt|g' "$lab/measure.py"
-sed -i -e 's|identity/client.key|home/.local/share/openmodelbridge/client.key|' -e "s|lab/'service.crt'|lab/'home/.local/share/openmodelbridge/service.crt'|" -e "s|lab/'client.crt'|lab/'home/.local/share/openmodelbridge/client.crt'|" "$lab/probe.py"
+# The direct benchmark still uses the disposable lab certificate, not a
+# gateway identity. Its private key lives under the lab identity directory.
+sed -i 's|ctx.load_cert_chain("client.crt","client.key")|ctx.load_cert_chain("client.crt","identity/client.key")|' "$lab/measure.py"
+sed -i 's|    env.update(extra or {})|    env.pop("ANTHROPIC_API_KEY",None)\n    env.update(extra or {})|' "$lab/measure.py"
+sed -i 's|        EVENTS.append(dict(slot=slot|        if slot == 0 and "authorization" in self.headers:\n            correct = self.headers.get("authorization") == "Bearer " + AUTH[0] and "x-api-key" not in self.headers and "x-untrusted" not in self.headers\n        EVENTS.append(dict(slot=slot|' "$lab/measure.py"
+sed -i -e 's|identity/client.key|home/.local/share/openmodelbridge/identity/client.identity|' -e "s|lab/'service.crt'|lab/'home/.local/share/openmodelbridge/identity/service.crt'|" -e "s|lab/'client.crt'|lab/'home/.local/share/openmodelbridge/identity/client.crt'|" "$lab/probe.py"
 sed -i 's/model_ok=model == (MODELS\[0\] if not slot else "shared")/model_ok=model in ((MODELS[0], "claude-sonnet-5-6") if not slot else (expected_ci if slot==1 else "shared",))/' "$lab/measure.py"
 sed -i 's/EVENTS.append(dict(slot=slot/EVENTS.append(dict(original="ORIGINAL_ONLY_MARKER" in str(body),markers=[n for n in range(5) if "TURN_MARKER_"+str(n) in str(body)],prompt="TURN_MARKER_" in last,prior="TURN_MARKER_0" in str(body),slot=slot/' "$lab/measure.py"
 sed -i 's/IS_DEMO="1"/CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION="0", CLAUDE_CODE_DISABLE_AUTO_TITLE="1", IS_DEMO="1"/' "$lab/measure.py"
