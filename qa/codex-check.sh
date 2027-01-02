@@ -32,6 +32,7 @@ export PATH="$GOROOT/bin:$PATH"
 build=$!
 wait "$deps"
 node_modules/.bin/tsc
+node scripts/build-native.mjs
 node --test qa/*.test.mjs
 wait "$cli"
 wait "$build"
@@ -51,7 +52,7 @@ if [[ $probe == confined* ]]; then
 fi
 mkdir "$guest" "$lab/project"
 if [[ $probe == paired ]]; then cp qa/codex_auth.py "$lab/"; fi
-cp qa/codex.py qa/codex_fixed.py experiments/local/terminal.py "$lab/"
+cp qa/codex.py qa/codex_fixed.py qa/protected_client.py experiments/local/terminal.py dist/protected "$lab/"
 cp dist/{config,codex,codex-picker,codex-linux,codex-relay,runtime,platform,linux,target}.js "$lab/"
 if [[ $probe == confined* ]]; then cp "$lab/stage/linux.js" "$lab/"; fi
 echo '{"type":"module"}' > "$lab/package.json"

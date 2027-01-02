@@ -28,6 +28,7 @@ env -i HOME="$HOME" PATH="$exec_path" LANG=C.UTF-8 bash -euo pipefail -s -- "$la
 lab=$1
 npm ci --ignore-scripts --omit=optional --no-audit --no-fund
 node_modules/.bin/tsc
+node scripts/build-native.mjs
 node --test qa/*.test.mjs
 (cd gateway && go test ./... && go vet ./...)
 # Bind both halves to this exact disposable home. Never use omb_lab here.

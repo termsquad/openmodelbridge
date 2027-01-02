@@ -21,9 +21,10 @@ class ToolProbe:
         self.requested = False
         self.complete = False
         self.text_seen = threading.Event()
-        paths = [runtime / 'client.key', runtime / 'control.key', profile / 'config.toml',
+        paths = [runtime / 'identity/client.identity', runtime / 'identity/control.identity',
+                 runtime / 'credentials.enc', profile / 'config.toml',
                  Path.home() / '.codex/auth.json']
-        assert all(path.is_file() for path in paths)
+        assert all(path.exists() for path in paths)
         Path('example.txt').write_text('before')
         Path('check_workspace.py').write_text(f'''
 import errno

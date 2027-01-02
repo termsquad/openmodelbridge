@@ -58,8 +58,8 @@ export async function update(recovery = false) {
   if (blocked) console.log('Claude Code ' + Claude + ' requires a compatible update.')
   try {
     if (!legacy) {
-      await ensure()
-      if (recovery) migrateTransport()
+      const state = await ensure()
+      if (recovery && !state.ProtectionBlocked) migrateTransport()
     }
     const { Current, Latest, Problem } = await request('latest')
     if (Problem) throw Error(Problem)
@@ -79,7 +79,12 @@ export async function update(recovery = false) {
     if (result.Problem) throw Error(result.Problem)
     if (json(dir + '/package.json').version !== Latest) throw Error()
     if (legacy) {
-      await ensure()
+      const state = await ensure()
+      if (state.ProtectionBlocked) {
+        console.error('Protected memory unavailable. Run npx openmodelbridge@latest update to finish migration.')
+        process.exitCode = 1
+        return
+      }
       migrateTransport()
     }
     console.log('Updated OpenModelBridge to v' + Latest + '.')

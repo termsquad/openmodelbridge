@@ -38,3 +38,36 @@ func TestEncryptedFile(t *testing.T) {
 		t.Fatal("accepted symlink")
 	}
 }
+
+func TestStorageSelection(t *testing.T) {
+	g := newGateway(t.TempDir())
+	mode := "memory"
+	g.vault = func(op, code, key string) (string, bool) {
+		if op != "probe" {
+			t.Fatal("storage selection accessed a credential")
+		}
+		return mode, mode != ""
+	}
+	if g.storage() != "file" {
+		t.Fatal("headless account cannot use the encrypted file")
+	}
+	g.Providers[cheaper].Keyring = true
+	if g.storage() != "unavailable" {
+		t.Fatal("switched a legacy keyring to file storage")
+	}
+	mode = "keyring"
+	if g.storage() != "keyring" {
+		t.Fatal("available keyring was ignored")
+	}
+	g.Storage = "keyring"
+	for _, mode = range []string{"memory", ""} {
+		if g.storage() != "unavailable" {
+			t.Fatal("lost the keyring assignment during an outage")
+		}
+	}
+	g.Storage = "file"
+	mode = "keyring"
+	if g.storage() != "file" {
+		t.Fatal("changed the original file assignment")
+	}
+}

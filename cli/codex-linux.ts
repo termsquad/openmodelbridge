@@ -174,7 +174,8 @@ if (process.argv[1] === helper) {
   guard()
   checkPairShell()
   const profile = process.env.CODEX_HOME!
-  for (const path of [accountBuild ? dir + '/install.json' : dir, dir + '/client.key', dir + '/control.key',
+  for (const path of [accountBuild ? dir + '/install.json' : dir, dir + '/identity', dir + '/credentials.enc',
+    dir + '/client.key', dir + '/control.key',
     home + '/.codex', home + '/.local/share/openmodelbridge-codex/native', profile + '/auth.json'])
     if (lstatSync(path, { throwIfNoEntry: false })) process.exit(1)
   if (chain.length) {

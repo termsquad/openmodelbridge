@@ -36,6 +36,9 @@ async function outside(original: string, args: string[]) {
   await ensure()
   const child = spawn('bwrap', [
     '--unshare-user', '--unshare-net', '--die-with-parent', '--bind', '/', '/',
+    // The root bind is nodev. Node needs /dev/null for ignored child
+    // descriptors, including the preference lock and authenticated helper.
+    '--dev-bind', '/dev/null', '/dev/null',
     '--', node, script, 'inside', original, netns(), ...args,
   ], { stdio: ['inherit', 'inherit', 'inherit', 'ipc'] })
   const timer = setTimeout(() => child.kill(), 8000)

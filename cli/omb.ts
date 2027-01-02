@@ -50,7 +50,11 @@ async function main() {
           spawnSync(dir + '/dist/gateway', [dir, '--unlock', '0'], { stdio: 'inherit' }).status !== 0)
         throw Error()
       if (!codexGuest) await syncPicker()
+      const current = await control('status')
+      if (!current.Unlocked) throw Error()
       console.log('Provider credentials unlocked.')
+      if (current.Providers.some(p => p.Keyring && !p.Sealed))
+        console.log('Legacy keyring entries remain pending. Retry omb unlock in a supported migration environment.')
     } else if (providers) {
       if (!codexGuest) installation()
       const state = await ensure()

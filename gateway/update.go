@@ -317,6 +317,15 @@ func (s *gateway) updateControl(w http.ResponseWriter, r *http.Request, a action
 			w.Header().Set("Content-Length", "2")
 			w.Write([]byte("{}"))
 			http.NewResponseController(w).Flush()
+			// The native worker receives a parent-death signal. Wait for
+			// the queued response to cross TLS before exiting the gateway.
+			if conn, ok := r.Context().Value(connContextKey{}).(*securedConn); ok {
+				conn.Close()
+				select {
+				case <-conn.done:
+				case <-time.After(4 * time.Second):
+				}
+			}
 			os.Exit(0)
 		}
 	}

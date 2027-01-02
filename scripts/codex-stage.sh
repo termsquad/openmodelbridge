@@ -8,12 +8,8 @@ root=$(cd "$(dirname "$0")/.." && pwd -P)
 runtime="$HOME/.local/share/openmodelbridge"
 mkdir "$HOME" "$root/workspace"
 mkdir -p "$HOME/tmp" "$runtime/dist" "$root/commands"
-cp "$root/dist/gateway" "$runtime/dist/"
+cp "$root/dist/gateway" "$root/dist/protected" "$runtime/dist/"
 cd "$runtime"
-for name in service control client; do
-  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj "/CN=$name" \
-    -addext subjectAltName=IP:127.0.0.1 -keyout "$name.key" -out "$name.crt" 2>/dev/null
-done
 printf '{"Sessions":{}}\n' > state.json
 printf '{"service":false}\n' > install.json
 sed -i 's/export const codexGuest = false/export const codexGuest = true/' "$root/dist/linux.js"

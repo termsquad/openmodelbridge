@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <openssl/crypto.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -59,9 +60,10 @@ static int hidden(int tty, const char *label, unsigned char *buf, int phrase) {
     if (tcsetattr(tty, TCSAFLUSH, &mode)) return -1;
     int count = 0;
     unsigned char ch = 0;
+    struct pollfd ready = {.fd = tty, .events = POLLIN};
     if (write(tty, label, strlen(label)) != (ssize_t)strlen(label)) count = -1;
     while (count >= 0) {
-        if (read(tty, &ch, 1) != 1) { count = -1; break; }
+        if (poll(&ready, 1, 120000) != 1 || read(tty, &ch, 1) != 1) { count = -1; break; }
         if (ch == '\r' || ch == '\n') break;
         if (ch == 8 || ch == 127) {
             if (count) buf[--count] = 0;

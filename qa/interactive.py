@@ -1,5 +1,6 @@
 # Appended to the reviewed synthetic fixture inside a clean guest only.
 import re
+from protected_client import ProtectedClient
 expected_ci = 'shared'
 all_providers = os.getenv('CASE') == 'providers'
 unsigned = os.getenv('CASE') == 'unsigned'
@@ -77,7 +78,7 @@ def messages(self):
             self.rfile=original
         return
     nonstream.append(self.server.server_port)
-    if self.server.slot!=0 or self.headers.get('x-api-key')!=AUTH[0]:
+    if self.server.slot!=0 or self.headers.get('authorization')!='Bearer '+AUTH[0]:
         self.send_error(403)
         return
     payload=json.dumps(dict(id='msg_test',model=body.get('model'),type='message',role='assistant',
@@ -115,11 +116,16 @@ profile_client_env=client_env
 def client_env(port):
     values=profile_client_env(port)
     values.pop('CLAUDE_CONFIG_DIR',None)
+    if os.getenv('CASE') != 'private-check':
+        # A public, fixed marker in the lab only. Exercise subscription
+        # headers without also supplying an API key to the assistant.
+        values['CLAUDE_CODE_OAUTH_TOKEN']='mock-native'
     return values
 app=LAB/'home/.local/share/openmodelbridge'
 env=client_env(19003)
 for k in MANAGED:env.pop(k)
 env.pop('ANTHROPIC_API_KEY')
+env.pop('CLAUDE_CODE_OAUTH_TOKEN',None)
 def admin(command,steps):
     argv=command.split() if command.split()[0]=='omb' else ['npx','--offline','openmodelbridge',command]
     pid,fd=terminal.start(*unprivileged(USER),'/usr/bin/env','-i',*[k+'='+v for k,v in env.items()],*argv)
@@ -188,7 +194,8 @@ assert 'Ready.' in admin('setup',skip)
 assert shim.is_symlink() and omb.is_symlink() and original_hash()==digest
 assert sp.run([*unprivileged(USER),str(omb),'ci'],env=env,capture_output=True,timeout=8).returncode!=0
 assert sp.run([*unprivileged(USER),str(omb)],env=env,stdin=sp.DEVNULL,capture_output=True,timeout=8).returncode!=0
-admin('omb',[(prompt,'Anthropic'),(prompt,'1'),('API key (hidden)','')])
+create_phrase=[('passphrase (hidden)','isolated fixture phrase'),('Confirm passphrase','isolated fixture phrase')]
+admin('omb',[(prompt,'Anthropic'),(prompt,'1'),*create_phrase,('API key (hidden)','')])
 if os.getenv('CASE') == 'private-check':
     # No auth login, tokens or inference. Only the original CLI's own status and help.
     def check_cli(args, extra=None):
@@ -221,9 +228,9 @@ if os.getenv('CASE') == 'private-check':
     assert RESULT['clean_removal']['ended'] and not app.exists() and restored==original
     raise SystemExit(0)
 # Seed only this disposable secondary profile with its own synthetic login helper.
-write_config(dict(BASE,apiKeyHelper=synthetic_identity()))
+write_config(dict(BASE))
 assert 'Ready.' in admin('setup',skip)
-assert 'CheaperInference connected' in admin('omb',[(prompt,'1'),('API key (hidden)',AUTH[1])])
+assert 'CheaperInference connected' in admin('omb',[(prompt,'1'),*create_phrase,('API key (hidden)',AUTH[1])])
 if not pair:
     assert 'Command Code key configured' in admin('omb',[(prompt,'command code'),('API key (hidden)',AUTH[2])])
 else:
@@ -501,9 +508,7 @@ if pair:
     raise SystemExit(0)
 
 def secure(which='client'):
-    ctx=ssl.create_default_context(cafile=str(app/'service.crt'))
-    ctx.load_cert_chain(app/(which+'.crt'),app/(which+'.key'))
-    return http.client.HTTPSConnection('127.0.0.1',19003,context=ctx,timeout=10)
+    return ProtectedClient(app,which,unprivileged(USER))
 def snapshot():
     with closing(secure('control')) as c:
         c.request('POST','/control',json.dumps({'Op':'status'}))
@@ -512,9 +517,12 @@ def connect(port=19003,cert=True):
     if port==19003:return secure()
     return http.client.HTTPSConnection('127.0.0.1',port,context=tls_client(cert),timeout=10)
 with closing(secure()) as c:
-    c.request('POST','/control',json.dumps({'Op':'status'}))
-    res=c.getresponse()
-    save('control_denied',res.status>=400 and b'Sessions' not in res.read())
+    try:
+        c.request('POST','/control',json.dumps({'Op':'status'}))
+        res=c.getresponse()
+        save('control_denied',res.status>=400 and b'Sessions' not in res.read())
+    except (ConnectionError, http.client.RemoteDisconnected):
+        save('control_denied',True)
 # The load generator has no Claude Code process or SessionStart hook.
 for model in MODELS:
     with closing(secure('control')) as c:
@@ -573,8 +581,8 @@ except OSError:
     created = False
 Path('report.json').write_text(json.dumps({
     'marker': os.getenv('OMB_PROJECT_TEST') == 'active',
-    'client': os.access(app/'client.key', os.R_OK),
-    'control': os.access(app/'control.key', os.R_OK),
+    'client': os.access(app/'identity/client.identity', os.F_OK),
+    'control': os.access(app/'identity/control.identity', os.F_OK),
     'settings': os.access(profile/'settings.json', os.R_OK),
     'desktop': os.access(Path('/run/user')/str(os.getuid())/'omb-test-marker', os.R_OK),
     'startup': os.access(Path.home()/'.bashrc', os.W_OK),
@@ -637,7 +645,7 @@ os.chown(override,USER,USER)
 alternate=Server(('127.0.0.1',19005),Mock)
 alternate.slot=0
 sslctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-sslctx.load_cert_chain(app/'service.crt',app/'service.key')
+sslctx.load_cert_chain(LAB/'service.crt',LAB/'service.key')
 alternate.socket=sslctx.wrap_socket(alternate.socket,server_side=True)
 threading.Thread(target=alternate.serve_forever,daemon=True).start()
 try:

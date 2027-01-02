@@ -1,15 +1,17 @@
 """Synthetic account exercised inside the network-isolated package fixture."""
-import http.client
 import base64
+import http.client
 import json
 import os
 import signal
 import socket
 import stat
+import statistics
 import subprocess as sp
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
+from protected_client import ProtectedClient
 
 phrase = b'fixture passphrase for the isolated guest'
 marker = b'fixture-provider-key-locked'
@@ -73,15 +75,7 @@ def unlock(secret):
 
 def infer(model, session):
     control('start', Session=session, Source='startup', Model=model)
-    raw, peer=socket.socketpair()
-    def setup_fd():
-        os.dup2(peer.fileno(),3)
-    client=sp.Popen([app/'dist/protected','client'],cwd=app, preexec_fn=setup_fd,
-                    close_fds=False, stdin=sp.DEVNULL, stdout=sp.DEVNULL)
-    peer.close()
-    raw.settimeout(10)
-    conn=http.client.HTTPConnection('127.0.0.1',19003)
-    conn.sock=raw
+    conn=ProtectedClient(app, 'claude' if model.startswith('claude-') else 'client')
     start=time.monotonic()
     try:
         conn.request('POST','/v1/messages',json.dumps({'model':model,'messages':[]}),
@@ -94,7 +88,6 @@ def infer(model, session):
         return time.monotonic()-start
     finally:
         conn.close()
-        client.wait(timeout=5)
 
 def worker(pid):
     children = Path(f'/proc/{pid}/task/{pid}/children').read_text().split()
@@ -141,7 +134,21 @@ report(before['PID'])
 print('PASS: protected entry, encrypted file and authenticated catalog')
 samples=[infer('omb/ci/fixture','external-'+str(i)) for i in range(5)]
 samples.extend(infer('claude-sonnet-5-6','native-'+str(i)) for i in range(5))
-print('PASS: native and external header separation, median response milliseconds',round(sorted(samples)[5]*1000,2))
+print('PASS: native and external header separation, median response milliseconds',round(statistics.median(samples)*1000,2))
+before_rejection = list(seen)
+conn = ProtectedClient(app, 'claude')
+try:
+    conn.request('POST', '/v1/messages', json.dumps({'model':'claude-sonnet-5-6','messages':[]}),
+                 {'Authorization':'Bearer synthetic-native-credential', 'X-Api-Key':'synthetic-conflict',
+                  'X-Claude-Code-Session-Id':'native-0', 'Anthropic-Version':'2023-06-01',
+                  'Anthropic-Beta':'oauth-fixture'})
+    assert conn.getresponse().status >= 400
+except (ConnectionError, http.client.RemoteDisconnected):
+    pass
+finally:
+    conn.close()
+assert seen == before_rejection
+print('PASS: conflicting authorization sent no provider request')
 old_cert = (app/'identity/service.crt').read_bytes()
 os.kill(before['PID'], signal.SIGTERM)
 time.sleep(.4)

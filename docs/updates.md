@@ -14,6 +14,12 @@ The updater checks `latest` immediately and accepts only a newer stable release.
 
 For a stopped 0.2.0 gateway that cannot start, use `npx openmodelbridge@latest update` once the protected release is available. The recovery command requires the gateway and session locks, checks the registry and validates the candidate. It retains the old identity files through the new gateway's authenticated startup and records the settings migration for retry. A stopped gateway has already lost any keys that existed only in RAM. Existing keyring items remain available for migration with `omb unlock` under the conditions in the [key storage guide](guide.md#key-storage).
 
+## Local identities
+
+The protected broker generates a fresh service, control and inference identity on each gateway start. It keeps the private keys in locked memory. Public certificates and private Unix socket paths live under the active `identity` link. The control socket requires its own client certificate. The bootstrap checks the caller's account, installed executable and role before handing the matching identity to a protected client.
+
+Certificates last one year. After 335 days the gateway attempts an idle renewal, retrying hourly when sessions are active or renewal fails. A restart regenerates all three identities. An update or renewal prepares a separate generation and validates it through the authenticated control path. A failed activation restores the previous link and keeps the original broker and unlock state. Existing sessions may need to reopen after a gateway crash. A new gateway cannot recover a lost in-memory master key without the passphrase.
+
 ## Recovering after a Claude Code change
 
 `omb update` can check for a release even when a recognized Claude Code version differs from the installed pin. The updater runs the recorded original executable with `--version` before the lookup and again after confirmation. It accepts only the expected three-number Claude Code banner. It sends this version to the local control endpoint. The registry never receives it.

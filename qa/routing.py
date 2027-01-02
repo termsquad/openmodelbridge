@@ -40,7 +40,7 @@ class Receiver(Mock):
         return ok
 
 
-def listener(port, cert="service", directory=app):
+def listener(port, cert="service", directory=LAB):
     server = Server(("127.0.0.1", port), Receiver)
     server.slot = 0
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -98,9 +98,7 @@ def check(name, flags=(), slot=1, extra=None):
 
 
 def installed_pid():
-    ctx = ssl.create_default_context(cafile=str(app / "service.crt"))
-    ctx.load_cert_chain(app / "control.crt", app / "control.key")
-    with closing(http.client.HTTPSConnection("127.0.0.1", 19003, context=ctx, timeout=3)) as c:
+    with closing(ProtectedClient(app, 'control', unprivileged(USER))) as c:
         c.request("POST", "/control", json.dumps({"Op": "status"}))
         return json.load(c.getresponse())["PID"]
 

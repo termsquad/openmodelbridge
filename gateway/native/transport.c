@@ -122,6 +122,11 @@ static int inbound(SSL *tls, int local, packet *auth, size_t *remaining) {
             auth->data[0] = api ? 'X' : 'B';
             memcpy(auth->data + 1, value, auth->size - 1);
             const char *placeholder = api ? "X-Api-Key: mock-native" : "Authorization: Bearer mock-native";
+            // The loopback Codex fixture checks a fixed public sentinel.
+            // Never forward the original field, even on a laboratory build.
+            if (bearer && !strncmp(path, "/v1/responses ", 14) &&
+                next - value == 14 && !memcmp(value, "synthetic-only", 14))
+                placeholder = "Authorization: Bearer synthetic-only";
             if (!write_all(local, (unsigned char *)placeholder, strlen(placeholder))) goto done;
         } else if (!write_all(local, (unsigned char *)line, next - line)) goto done;
         if (!write_all(local, (const unsigned char *)"\r\n", 2)) goto done;
@@ -176,6 +181,10 @@ int relay(int fd, int mode) {
     SSL *tls = SSL_new(ctx);
     SSL *local = NULL;
     if (front) {
+        // Node hands the accepted socket to this process in nonblocking
+        // mode. The relay owns it exclusively and uses blocking OpenSSL I/O.
+        int flags = fcntl(fd, F_GETFL);
+        if (flags < 0 || fcntl(fd, F_SETFL, flags & ~O_NONBLOCK)) return 1;
         SSL_CTX_set_verify(front, SSL_VERIFY_NONE, NULL);
         local = SSL_new(front);
         if (!local || !SSL_set_fd(local, fd) || SSL_accept(local) != 1) return 1;

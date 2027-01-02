@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 import signal
+import shutil
 import socket
 import ssl
 import subprocess
@@ -13,6 +14,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from codex_fixed import FixedProbe, ROUTE
+from protected_client import ProtectedClient
+import terminal
 
 assert os.getuid() and [n for _, n in socket.if_nameindex()] == ['lo']
 home = Path.home()
@@ -49,10 +52,8 @@ fixed = None
 
 
 def bridge(op=None, payload=None, thread_id=None, auth=None, expected=200, sink=None, **fields):
-    ctx = ssl.create_default_context(cafile=str(runtime / 'service.crt'))
     name = 'control' if op else 'client'
-    ctx.load_cert_chain(runtime / (name + '.crt'), runtime / (name + '.key'))
-    with closing(http.client.HTTPSConnection('127.0.0.1', 19003, context=ctx, timeout=5)) as conn:
+    with closing(ProtectedClient(runtime, name)) as conn:
         if op:
             conn.request('POST', '/control', json.dumps(dict(Op=op, **fields)))
         else:
@@ -396,7 +397,7 @@ def check():
         try:
             bridge('status')
             break
-        except ConnectionRefusedError:
+        except (ConnectionError, http.client.RemoteDisconnected):
             time.sleep(.05)
     if confined:
         from codex_omb import connect, disconnect
@@ -405,7 +406,17 @@ def check():
         snapshot = bridge('status')
     else:
         for slot in range(1, 5):
-            snapshot = bridge('connect', Slot=slot, Key='fixture-' + str(slot))
+            pid, fd = terminal.start(str(lab / 'gateway'), str(runtime), '--connect', str(slot))
+            try:
+                prompts = ['passphrase (hidden)', 'Confirm passphrase'] if slot == 1 else []
+                for label in prompts + ['API key (hidden)']:
+                    assert label in terminal.read(fd, 1)
+                    reply = f'fixture-{slot}' if label.startswith('API') else 'isolated fixture phrase'
+                    os.write(fd, reply.encode() + b'\r')
+                assert os.waitpid(pid, 0)[1] == 0
+            finally:
+                os.close(fd)
+        snapshot = bridge('status')
     script = """
 import { codexVersion, codexModels, codexWorkspacePolicy } from './codex.js'
 import { readFileSync } from 'node:fs'
@@ -497,12 +508,14 @@ console.log(JSON.stringify({ rows: codexModels(JSON.parse(readFileSync(0,'utf8')
     print('PASS: external thread continuity, independent credentials and routing', calls)
 
 
-for name in ['client', 'control', 'service', *(['workspace'] if account else [])]:
+for name in ['workspace'] if account else []:
     subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
                     '-nodes', '-days', '1', '-subj', '/CN=' + name, '-addext', 'subjectAltName=IP:127.0.0.1',
                     *(['-addext', 'basicConstraints=critical,CA:FALSE'] if name == 'workspace' else []),
                     '-keyout', name + '.key', '-out', name + '.crt'], check=True, cwd=runtime, stderr=subprocess.DEVNULL)
 (runtime / 'state.json').write_text('{"Sessions":{}}')
+(runtime / 'dist').mkdir()
+shutil.copy2(lab / 'protected', runtime / 'dist/protected')
 for port in [19011, *ports, *([19012] if account else [])]:
     server = ThreadingHTTPServer(('127.0.0.1', port), Mock)
     if port == 19012:

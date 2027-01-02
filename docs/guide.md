@@ -11,7 +11,7 @@ The npm package supports **native Linux x64** with **Claude Code 2.1.354**, **Co
 - Bubblewrap needs working unprivileged user and network namespaces. Disk swap can stay enabled. The native helper needs OpenSSL 3 and enough locked memory for each process. If Linux refuses the lock, setup and local maintenance remain available. The helper blocks credential entry and authenticated requests.
 - Run `npx openmodelbridge setup` from a clean directory without project-level overrides. Setup checks for conflicting policies. The package includes the compiled gateway and needs no compiler, administrator privileges or TermSquad account.
 
-For compatible installations, close both assistants and use [`omb update`](updates.md#updating-an-existing-installation). This includes the previously published previews. For an incompatible private build or the former OpenCCModels package, use its original archive for removal.
+For compatible installations, close both assistants and use [`omb update`](updates.md#updating-an-existing-installation). For a stopped 0.2.0 gateway, follow the recovery instructions in that guide. For an incompatible private build or the former OpenCCModels package, use its original archive for removal.
 
 ## Choosing assistants
 
@@ -23,7 +23,9 @@ Setup uses `~/.local/bin` when the names are available and it takes precedence o
 
 ## Launching Claude Code
 
-The launcher runs the original executable with a separate Claude Code profile at `~/.local/share/openmodelbridge-claude`. Sign in there through Claude Code. Keep the profile under launcher control. Never export its path globally or open it directly with the original binary.
+The launcher runs the original executable with a separate Claude Code profile at `~/.local/share/openmodelbridge-claude`. Sign in there through Claude Code. The launcher can start the official login before creating the private network namespace. You can also run `claude auth login` separately. Keep the profile under launcher control. Never export its path globally or open it directly with the original binary.
+
+Each integrated session has its own loopback listener. The launcher checks the network namespace before passing the listener to the host-side relay. Claude trusts the public service certificate. The protected relay holds the private identities and authenticates to the gateway. The original CLI runs inside the private network, so features that require a direct Internet connection may be unavailable.
 
 - `omb claude off` restores the original profile, picker, commands and status line the next time you run `claude`.
 - `omb claude on` returns to the separate profile. Resume and continue see only the selected profile’s history.
@@ -107,14 +109,14 @@ A new URL, region or access type creates a new route and requires fresh credenti
 
 ### Key storage
 
-Run `omb unlock` once after a gateway or system restart. Reopen Codex to reload the catalog. Claude and Codex sessions share the unlocked gateway. Keep the passphrase somewhere safe. Losing it prevents recovery of the encrypted keys.
+Run `omb unlock` once after a gateway or system restart. Reopen Codex to reload the catalog. Claude and Codex sessions share the unlocked gateway. Choose a long passphrase of at least 12 printable ASCII characters. Keep it somewhere safe. Losing it prevents recovery of the encrypted keys.
 
 - **Linux keyring** uses an unlocked persistent Secret Service collection, `secret-tool`, `busctl` and the standard user bus. Unlock the collection when required. An unavailable collection keeps its existing storage assignment.
 - **Encrypted file** is the default on a server without Secret Service. OpenModelBridge writes `~/.local/share/openmodelbridge/credentials.enc` with mode `0600` using an atomic replacement. Both destinations store the same encrypted records. The passphrase stays out of the file and keyring.
 
 A protected native process handles the hidden prompt, key derivation and encryption. It uses PBKDF2-HMAC-SHA256 with 600,000 iterations and a random salt to protect a random master key. AES-256-GCM protects individual keys and authenticates the provider route and destination. The master key stays in locked memory until the gateway stops. Disconnect removes the saved entry. Disable keeps it.
 
-For older keyring entries, `omb unlock` migrates the existing keys when the host has no swap or only verified RAM-backed zram and the policy stays stable. Disk swap or unknown backing leaves those entries pending. The new encrypted entry must pass verification before the legacy item is removed.
+For older keyring entries, `omb unlock` migrates the existing keys when the host has no swap or only verified RAM-backed zram and the policy stays stable. The old Secret Service path can expose plaintext to pageable processes. Disk swap, including encrypted disk swap, or unknown backing leaves those entries pending. The new encrypted entry must pass verification before the legacy item is removed. New encrypted connections can use the existing keyring while migration is pending.
 
 ## Status line
 
@@ -139,6 +141,7 @@ Cache usage and token counts come from Claude Code. The input total includes cac
 - **Context leaves your machine.** The gateway runs on loopback. The selected provider receives your request, which can include earlier instructions, messages, code and tool results. OpenModelBridge runs no remote relay.
 - **Credentials stay separate.** Each assistant manages its own sign-in. The local gateway forwards Claude’s live subscription authorization only to Anthropic. External requests carry the selected provider’s key. See [key storage](#key-storage).
 - **Swap protection covers OpenModelBridge processes.** The helper disables core dumps and locks existing writable memory and future mappings before handling secrets. It keeps private mTLS identities and authorization headers out of Node and Go. The original assistants, terminal, host, hypervisor, hibernation images and snapshots have their own security boundaries. A compromised provider can reflect content in its response.
+- **Linux applies a per-process limit.** Each native helper locks writable and anonymous mappings with `mlock2` and uses `mlockall(MCL_FUTURE | MCL_ONFAULT)` for new mappings. The gateway requires these locks even on hosts with encrypted swap. A failed lock blocks the affected credential path. Later allocation failures can interrupt a request. See the [Linux manual](https://man7.org/linux/man-pages/man2/mlock.2.html) and [validation results](validation/locked-memory.md).
 - **Use trusted projects.** Unrestricted hooks, host-capable plugins, MCP servers, bypass modes and arbitrary programs running as your account fall outside the tested protections. The sandbox can limit network-dependent tools. External turns may require manual tool approval even in Auto Mode.
 - **Resume the original conversation.** Forks and branches are unsupported. In Claude Code, an unverified session ID, a missing startup hook or a gateway restart before the first turn can block inference. Start a fresh session if the original cannot be verified.
 - **Returning to Claude.** The gateway can omit unsigned reasoning from completed external turns in the outgoing copy. Saved history, signed reasoning, visible replies and tool exchanges stay intact. If that would empty a message or change an unfinished tool turn, the request stops. Finish the turn with the previous provider or start a new conversation.

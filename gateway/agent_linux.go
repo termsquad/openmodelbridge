@@ -28,6 +28,7 @@ type agent struct {
 	terminals sync.Map
 	root      string
 	done      chan struct{}
+	workers   chan struct{}
 }
 
 func pair(kind int) (*os.File, *os.File, error) {
@@ -59,7 +60,7 @@ func startAgent(candidate bool) (*agent, error) {
 		local.Close()
 		return nil, err
 	}
-	a := &agent{pipe: local, done: make(chan struct{})}
+	a := &agent{pipe: local, done: make(chan struct{}), workers: make(chan struct{}, 32)}
 	go func() { cmd.Wait(); close(a.done) }()
 	var ready [1]byte
 	if n, err := local.Read(ready[:]); err != nil || n != 1 || ready[0] != '1' {
@@ -251,6 +252,7 @@ type securedConn struct {
 	net.Conn
 	agent *os.File
 	admin bool
+	done  chan struct{}
 }
 
 func (s *securedConn) Close() error {
@@ -261,7 +263,18 @@ func (s *securedConn) Close() error {
 	return err
 }
 
-func transport(cmd *exec.Cmd, remote *os.File, admin bool) (*securedConn, error) {
+func (a *agent) transport(cmd *exec.Cmd, remote *os.File, admin bool) (*securedConn, error) {
+	select {
+	case a.workers <- struct{}{}:
+	default:
+		return nil, errProtection
+	}
+	started := false
+	defer func() {
+		if !started {
+			<-a.workers
+		}
+	}()
 	channel, child, err := pair(unix.SOCK_SEQPACKET)
 	if err != nil {
 		return nil, err
@@ -285,8 +298,14 @@ func transport(cmd *exec.Cmd, remote *os.File, admin bool) (*securedConn, error)
 		conn.Close()
 		return nil, err
 	}
-	go cmd.Wait()
-	return &securedConn{Conn: conn, agent: channel, admin: admin}, nil
+	started = true
+	done := make(chan struct{})
+	go func() {
+		cmd.Wait()
+		<-a.workers
+		close(done)
+	}()
+	return &securedConn{Conn: conn, agent: channel, admin: admin, done: done}, nil
 }
 
 type securedListener struct {
@@ -310,7 +329,7 @@ func (l *securedListener) Accept() (net.Conn, error) {
 		if l.admin {
 			name = "admin"
 		}
-		conn, err := transport(child(name), remote, l.admin)
+		conn, err := l.agent.transport(child(name), remote, l.admin)
 		remote.Close()
 		if err != nil {
 			continue
@@ -366,7 +385,7 @@ func (s *gateway) protectedRequest(slot int, r *http.Request) (*http.Response, e
 		}
 		role = "fixture"
 	}
-	conn, err := transport(child(role, r.URL.Hostname()), fd, false)
+	conn, err := s.agent.transport(child(role, r.URL.Hostname()), fd, false)
 	if err != nil {
 		return nil, errProtection
 	}

@@ -129,6 +129,11 @@ func (s *gateway) unlock(tty *os.File, create bool) bool {
 	if !create {
 		for _, p := range s.Providers {
 			if p.Keyring && !p.Sealed {
+				// Do not create an empty store or request a new phrase
+				// when the old service cannot safely release its item.
+				if !memoryOnlySwap(os.ReadFile) {
+					return false
+				}
 				create = true
 				break
 			}
@@ -163,6 +168,11 @@ func (s *gateway) migrateKeyring() bool {
 			continue
 		}
 		if s.Storage != "keyring" || !memoryOnlySwap(os.ReadFile) {
+			// A pending legacy item must not block other encrypted
+			// connections. Keep it unavailable and retry on unlock.
+			if s.Storage == "keyring" {
+				return true
+			}
 			return false
 		}
 		store, err := s.loadStore()
